@@ -170,3 +170,79 @@ test('Rex 运行时红果分段仍能解析弹幕正文', async () => {
     diggCount: 3,
   }]);
 });
+
+test('Rex 运行时红果签名详情走 Widget.http 并保留完整 100 集', async () => {
+  const context = await loadRexRuntime();
+  const seriesId = '7671966197985856542';
+  const html = `<script>{"seriesDetail":{"episode_cnt":100,"accessible_episode_cnt":5,"series_cover":"https://example.test/cover.jpg","series_episode_info":{"episode_cnt":100,"episode_total_cnt":100},"vid_list":["v1_web-token"]}}</script>`;
+  const videoList = Array.from({ length: 100 }, (_, index) => ({
+    vid: `70000000000000${String(index + 1).padStart(5, '0')}`,
+    vid_index: index + 1,
+    duration: index === 69 ? 60 : 90,
+    comment_count: index === 69 ? 1037 : 2,
+  }));
+  const signedCalls = [];
+  const webCalls = [];
+  context.Widget.http.get = async (url) => {
+    if (String(url).includes(`/detail?series_id=${seriesId}`)) {
+      return { status: 200, data: html };
+    }
+    if (String(url).includes('/api/pc/danmaku')) {
+      webCalls.push(String(url));
+      return {
+        status: 200,
+        data: {
+          isSuccess: true,
+          data: {
+            items: [{ id: 'c1', offset_time_ms: '500', content: '网页令牌弹幕' }],
+            has_more: true,
+            next_offset: 0,
+            next_query_time_ms: '30000',
+          },
+        },
+      };
+    }
+    assert.fail(`Unexpected GET request: ${url}`);
+  };
+  context.Widget.http.post = async (url, body, options) => {
+    assert.doesNotMatch(url, /rom_version=|%2b/i);
+    signedCalls.push({ url, body, headers: options.headers });
+    return {
+      statusCode: 200,
+      data: {
+        code: 0,
+        data: {
+          [seriesId]: {
+            video_data: {
+              episode_cnt: 100,
+              video_list: videoList,
+            },
+          },
+        },
+      },
+    };
+  };
+
+  const source = vm.runInContext('new HongguoSource()', context);
+  const details = await source.getEpisodes(seriesId);
+  assert.strictEqual(signedCalls.length, 1);
+  assert.strictEqual(typeof signedCalls[0].body, 'string');
+  assert.strictEqual(JSON.parse(signedCalls[0].body).series_id, seriesId);
+  for (const header of ['x-ss-stub', 'X-Argus', 'X-Gorgon', 'X-Khronos', 'X-Ladon']) {
+    assert.ok(signedCalls[0].headers[header], `${header} must reach Widget.http.post`);
+  }
+  assert.strictEqual(details.episodes.length, 100);
+  assert.strictEqual(details.episodes[69].vid, '7000000000000000070');
+  assert.strictEqual(details.episodes[69].duration, 60);
+  assert.strictEqual(details.resolvedCount, 100);
+
+  const webComments = await source.getDanmuForEpisode({
+    seriesId,
+    vid: 'v1_web-token',
+    duration: 60,
+  });
+  assert.strictEqual(webComments.length, 1);
+  assert.strictEqual(webComments[0].text, '网页令牌弹幕');
+  assert.ok(webCalls.length > 0);
+  assert.match(webCalls[0], /item_id=v1_web-token/);
+});

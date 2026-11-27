@@ -2,6 +2,8 @@ import { searchAnime, getBangumi, getComment, getSegmentComment, matchSeason } f
 import { Globals } from '../danmu_api/configs/globals.js';
 import { log } from '../danmu_api/utils/log-util.js';
 import { simplized } from '../danmu_api/utils/zh-util.js';
+import { findTitleById, findUrlById } from '../danmu_api/utils/cache-util.js';
+import { getSourceByKey } from '../danmu_api/sources/registry.js';
 
 const wv = typeof widgetVersion !== 'undefined' ? widgetVersion : Globals.VERSION;
 WidgetMetadata = {
@@ -1232,6 +1234,29 @@ function shouldRefreshSegmentResponse(resJson, record) {
   return resJson.comments.length === 0 && cacheAge >= FORWARD_SEGMENT_EMPTY_RETRY_MIN_AGE_MS;
 }
 
+async function assertHongguoEpisodeConsistency(commentId, requestedEpisode) {
+  const expected = Number(requestedEpisode);
+  if (!Number.isFinite(expected) || expected <= 0) return;
+
+  const url = findUrlById(commentId);
+  const match = String(url || "").match(/^hongguo:v1:([^:]+):([^:]+):(\d+)(?:#|$)/);
+  if (!match) return;
+  const vid = decodeURIComponent(match[2]);
+  if (vid === "__unresolved__") return;
+
+  const source = getSourceByKey("hongguo");
+  if (!source) return;
+  const details = await source.getEpisodes(decodeURIComponent(match[1]));
+  const actual = details.episodes.find(episode => episode.vid === vid || episode.webVid === vid)?.index;
+  if (!actual) {
+    throw new Error(`红果分集映射无效: 请求第${expected}集，commentId=${commentId} 未出现在剧集列表中`);
+  }
+  if (Number(actual) !== expected) {
+    const title = findTitleById(commentId) || "";
+    throw new Error(`红果分集映射不一致: 请求第${expected}集，commentId=${commentId} 实际指向第${actual}集${title ? ` (${title})` : ""}`);
+  }
+}
+
 async function getCommentsByIdCore(params) {
   const { commentId, link, videoUrl, season, episode, tmdbId, type, title, segmentTime, sourceOrder, otherServer, customSourceApiUrl, vodServers, vodReturnMode, vodRequestTimeout, bilibiliCookie, doubanCookie,
          platformOrder, episodeTitleFilter, enableAnimeEpisodeFilter, strictTitleMatch, titleMappingTable, animeTitleFilter, animeTitleSimplified, blockedWords, groupMinute, 
@@ -1242,6 +1267,7 @@ async function getCommentsByIdCore(params) {
                     danmuLimit, danmuSimplifiedTraditional, danmuOffset, convertTopBottomToScroll, convertColor, colorPool, proxyUrl, tmdbApiKey, likeSwitch, hongguoMergeAllEpisodes);
 
   if (!commentId) return null;
+  await assertHongguoEpisodeConsistency(commentId, episode);
 
   const cached = await readSegmentCache(params);
   if (cached.fresh && String(cached.record.commentId) === String(commentId)) {
@@ -1267,6 +1293,7 @@ async function getDanmuWithSegmentTimeCore(params) {
 
   let cached = await readSegmentCache(params);
   if (!cached.record) return null;
+  await assertHongguoEpisodeConsistency(cached.record.commentId, episode);
 
   let record = cached.record;
   let refreshed = false;
