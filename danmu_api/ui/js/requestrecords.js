@@ -248,6 +248,7 @@ const idValueCollapseLength = 180;
 
 // 结构化取值的字段中文名，界面以中文为主、原始键名以次要样式保留给开发者
 const idFieldLabels = {
+    legacyRequestTitle: '清理前剧名', requestTitle: '翻译前剧名',
     // 搜索与匹配
     q: '搜索词', keyword: '搜索词', season: '季', episode: '集', year: '年份', animeId: '剧集 ID',
     fileName: '文件名', sources: '检索源', rawCount: '原始候选', removedBy: '剔除',

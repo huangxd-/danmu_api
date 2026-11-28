@@ -1,5 +1,5 @@
 import { globals } from '../configs/globals.js';
-import { getSearchCache, updateLocalCaches } from '../utils/cache-util.js';
+import { getSearchCache, setSearchCache, updateLocalCaches, removeRelatedSearchCaches } from '../utils/cache-util.js';
 import { jsonResponse } from '../utils/http-util.js';
 import { log } from '../utils/log-util.js';
 import { createPhaseTimer, markStepActive, recordConfigEffect, traceStep } from '../utils/pipeline-trace.js';
@@ -11,22 +11,38 @@ import {
   refreshFavorite,
   removeFavorite,
   resolveFavoriteForKeyword,
+  resolveFileFavorite,
+  fileFavoriteKey,
+  favoriteSeasonConstraint,
   stripSeasonSuffix
 } from '../utils/favorite-util.js';
-import { extractTitleSeasonEpisode, searchAnime } from './dandan-api.js';
+import { extractTitleSeasonEpisode, resolveFileTitleMapping, validateFavoriteRefresh, searchAnime } from './dandan-api.js';
 import { createFavoriteSchedule } from '../utils/favorite-schedule-util.js';
 
 const favoriteRefreshLocks = new Set();
 
-async function resolveTitleForFavorite(fileName) {
-  const { cleanFileName } = parseFileName(fileName);
-  let { title, season, episode, year } = await extractTitleSeasonEpisode(cleanFileName);
-
-  title = globals.resolveTitleMapping(title) || title;
+function prepareFavoriteTitle(title) {
   if (globals.animeTitleSimplified) title = simplized(title);
   if (globals.titleNoiseFilter) title = title.replace(globals.titleNoiseFilter, '').trim();
+  return title;
+}
 
-  return { title, season, episode, year };
+async function resolveTitleForFavorite(fileName) {
+  const { cleanFileName } = parseFileName(fileName);
+  const parsed = await extractTitleSeasonEpisode(cleanFileName);
+  let { title, season, episode, year } = parsed;
+
+  const mapped = resolveFileTitleMapping(parsed);
+  title = prepareFavoriteTitle(mapped || title);
+
+  const fileIdentity = !mapped && year && season > 0 && episode > 0 ? { title, year } : null;
+  const legacyTitles = !mapped && parsed.legacyRequestTitle
+    ? [...new Set([prepareFavoriteTitle(parsed.legacyRequestTitle), parsed.legacyRequestTitle])] : [];
+  const existing = fileIdentity ? resolveFileFavorite(title, year, season, legacyTitles) : null;
+  const favoriteName = existing?.keyword || (fileIdentity ? fileFavoriteKey(title, year) : title);
+  const constraint = favoriteSeasonConstraint(favoriteName, existing?.entry);
+  if (fileIdentity && constraint !== null) fileIdentity.season = constraint;
+  return { title, season, episode, year, fileIdentity, favoriteName, existing };
 }
 
 function buildFavoriteSearchUrl(baseUrl, keyword, season, episode) {
@@ -55,27 +71,20 @@ export async function persistFavorites() {
   }
 }
 
-function removeRelatedSearchCaches(keyword) {
-  if (!(globals.searchCache instanceof Map)) return;
-  const baseTitle = stripSeasonSuffix(keyword);
-  for (const key of globals.searchCache.keys()) {
-    if (stripSeasonSuffix(key) === baseTitle) globals.searchCache.delete(key);
-  }
-}
-
-async function findSearchEntry(cacheKey, title, season, episode, url) {
+async function findSearchEntry(cacheKey, title, season, episode, url, year = null, existing = null) {
+  if (existing) return existing.entry;
   const detailsMap = new Map();
-  const cachedResults = getSearchCache(cacheKey, detailsMap);
+  const cachedResults = year ? null : getSearchCache(cacheKey, detailsMap);
   if (cachedResults !== null) {
     return { results: cachedResults, details: detailsFromMap(detailsMap) };
   }
 
   const searchUrl = buildFavoriteSearchUrl(url, title, season, episode);
-  const searchResponse = await searchAnime(searchUrl, null, null, detailsMap, null, false, null);
+  const searchResponse = await searchAnime(searchUrl, null, null, detailsMap, null, false, null, year ? { year, titles: [] } : null);
   const searchData = await searchResponse.json();
   if (!searchData?.success || !Array.isArray(searchData.animes) || searchData.animes.length === 0) return null;
 
-  const stored = globals.searchCache instanceof Map ? globals.searchCache.get(cacheKey) : null;
+  const stored = !year && globals.searchCache instanceof Map ? globals.searchCache.get(cacheKey) : null;
   return {
     results: stored?.results || searchData.animes,
     details: stored?.details || detailsFromMap(detailsMap)
@@ -97,6 +106,8 @@ export async function handleFavoriteAdd(req, url) {
     let title;
     let season = null;
     let episode = null;
+    let year = null;
+    let fileContext = null;
     if (requestedKeyword) {
       title = requestedKeyword;
       if (globals.animeTitleSimplified) {
@@ -118,7 +129,8 @@ export async function handleFavoriteAdd(req, url) {
         }
       }
     } else {
-      ({ title, season, episode } = await resolveTitleForFavorite(fileName));
+      fileContext = await resolveTitleForFavorite(fileName);
+      ({ title, season, episode, year } = fileContext);
     }
     if (!title) {
       phase('收藏·参数解析', { status: 'fail', reason: '无法从文件名解析出剧名', inputs: { fileName } });
@@ -133,7 +145,7 @@ export async function handleFavoriteAdd(req, url) {
 
     markStepActive('收藏·缓存查找');
     const cacheKey = cacheKeyFor(title, season);
-    const entry = await findSearchEntry(cacheKey, title, season, episode, url);
+    const entry = await findSearchEntry(cacheKey, title, season, episode, url, season > 0 && episode > 0 ? year : null, fileContext?.existing);
     if (!entry?.results?.length) {
       phase('收藏·缓存查找', {
         status: 'miss', reason: '未找到该剧集的搜索结果，无法收藏',
@@ -149,8 +161,9 @@ export async function handleFavoriteAdd(req, url) {
       outputs: { 可用候选数: entry.results.length },
     });
 
-    const favoriteName = requestedKeyword || stripSeasonSuffix(cacheKey);
-    addFavorite(favoriteName, entry.results, entry.details);
+    const favoriteName = requestedKeyword || fileContext.favoriteName;
+    const saved = fileContext?.existing ? fileContext.existing.entry : addFavorite(favoriteName, entry.results, entry.details);
+    if (fileContext?.fileIdentity) saved.fileIdentity = fileContext.fileIdentity;
     await persistFavorites();
     markStepActive('收藏·写入');
     phase('收藏·写入', {
@@ -268,7 +281,8 @@ export async function handleFavoriteRemove(req) {
 
     if (body?.fileName && !body?.keyword && !body?.title) {
       const parsed = await resolveTitleForFavorite(keyword);
-      keyword = cacheKeyFor(parsed.title, parsed.season);
+      if (parsed.fileIdentity && !parsed.existing) return jsonResponse({ success: false, message: '未找到该收藏' }, 404);
+      keyword = parsed.favoriteName;
     }
 
     const resolved = resolveFavoriteForKeyword(keyword);
@@ -277,7 +291,7 @@ export async function handleFavoriteRemove(req) {
       return jsonResponse({ success: false, message: '未找到该收藏' }, 404);
     }
 
-    removeRelatedSearchCaches(resolved.keyword);
+    removeRelatedSearchCaches(resolved.keyword, { searchTitle: resolved.entry.fileIdentity?.title });
     await persistFavorites();
     phase('收藏·删除', {
       status: 'ok',
@@ -299,23 +313,29 @@ async function refreshFavoriteResolved(fileName, requestedKeyword, url) {
     let episode = null;
     let cacheKey;
     if (fileName) {
-      ({ title, season, episode } = await resolveTitleForFavorite(fileName));
-      cacheKey = cacheKeyFor(title, season);
+      const parsed = await resolveTitleForFavorite(fileName);
+      ({ title, season, episode } = parsed);
+      cacheKey = parsed.favoriteName;
     } else {
       const resolved = resolveFavoriteForKeyword(requestedKeyword);
       cacheKey = resolved?.keyword || requestedKeyword;
-      title = stripSeasonSuffix(cacheKey);
+      title = resolved?.entry.fileIdentity?.title || stripSeasonSuffix(cacheKey);
     }
 
-    if (!resolveFavoriteForKeyword(cacheKey)) {
+    const resolved = resolveFavoriteForKeyword(cacheKey);
+    if (!resolved) {
       const error = new Error('未找到该收藏');
       error.status = 404;
       throw error;
     }
+    const previousEntry = resolved.entry;
+    const identity = previousEntry.fileIdentity;
+    const constraint = identity ? favoriteSeasonConstraint(resolved.keyword, previousEntry) : null;
+    if (constraint !== null) season = constraint;
 
     const detailsMap = new Map();
     const searchUrl = buildFavoriteSearchUrl(url, title, season, episode);
-    const searchResponse = await searchAnime(searchUrl, null, null, detailsMap, null, true, null);
+    const searchResponse = await searchAnime(searchUrl, null, null, detailsMap, null, true, null, identity ? { deferCacheWrite: true } : null);
     const searchData = await searchResponse.json();
     if (!searchData?.success || !Array.isArray(searchData.animes) || searchData.animes.length === 0) {
       const error = new Error('刷新失败：未找到该剧集搜索结果');
@@ -323,9 +343,22 @@ async function refreshFavoriteResolved(fileName, requestedKeyword, url) {
       throw error;
     }
 
-    const stored = globals.searchCache instanceof Map ? globals.searchCache.get(cacheKey) : null;
-    refreshFavorite(cacheKey, stored?.results || searchData.animes, stored?.details || detailsFromMap(detailsMap));
-    const animeTitle = searchData.animes[0]?.animeTitle || title;
+    const validationEntry = identity && constraint !== null
+      ? { ...previousEntry, fileIdentity: { ...identity, season: constraint } } : previousEntry;
+    const results = validateFavoriteRefresh(validationEntry, searchData.animes, detailsMap, season, episode);
+    if (!results.length) throw Object.assign(new Error('刷新失败：无法确认原收藏的剧名、季度和年份版本，已保留旧快照'), { status: 404 });
+    if (globals.favoriteCache.get(resolved.keyword) !== previousEntry) throw Object.assign(new Error('收藏在刷新期间发生变化，请重试'), { status: 409 });
+    if (identity) {
+      const identities = new Set(results.map(anime => `${anime.source}:${anime.bangumiId || anime.animeId}`));
+      for (const [key, anime] of detailsMap) {
+        if (!identities.has(`${anime.source}:${anime.bangumiId || anime.animeId}`)) detailsMap.delete(key);
+      }
+      removeRelatedSearchCaches(title, { matchOnly: true });
+      setSearchCache(cacheKeyFor(title, season), results, detailsMap);
+    }
+    const stored = !identity && globals.searchCache instanceof Map ? globals.searchCache.get(cacheKeyFor(title, season)) : null;
+    refreshFavorite(cacheKey, stored?.results || results, stored?.details || detailsFromMap(detailsMap));
+    const animeTitle = results[0]?.animeTitle || title;
     return { cacheKey, animeTitle };
 }
 
@@ -364,7 +397,7 @@ export async function handleFavoriteRefresh(req, url) {
       result = await refreshFavoriteByKeyword(requestedKeyword, url);
     } else {
       const parsed = await resolveTitleForFavorite(fileName);
-      const lockKey = resolveFavoriteForKeyword(cacheKeyFor(parsed.title, parsed.season))?.keyword;
+      const lockKey = parsed.fileIdentity ? parsed.existing?.keyword : resolveFavoriteForKeyword(parsed.favoriteName)?.keyword;
       if (!lockKey) {
         phase('收藏·刷新', { status: 'miss', reason: '未找到该收藏', inputs: { fileName } });
         return jsonResponse({ success: false, message: '未找到该收藏' }, 404);

@@ -9,7 +9,8 @@ import {
   isCommentCacheValid, getCommentCache, setCommentCache, findAnimeIdByCommentId, findTitleById,
   setPreferByAnimeId, getPreferAnimeId, hasLegacySeasonPreference, setPreferForTitle, storeAnimeIdsToMap,
   cleanupExpiredIPs, removeEarliestAnime, removeEpisodeByUrl, getEpisodeIdFloor,
-  canPersistCacheKey, mergeAddAnimeError, queryCacheKeys, cacheSnapshotValue, restoreQueryCache,
+  canPersistCacheKey, mergeAddAnimeError, queryCacheKeys, cacheSnapshotValue, restoreQueryCache, getExactMatchCache,
+  matchSearchCacheKey, setMatchSearchCache, removeRelatedSearchCaches, setSearchCache,
 } from '../../utils/cache-util.js';
 import { createTrace, getInterfaceDetail, replaceTraceRecords, getTraceRecords, clearTraceRecords } from '../../utils/pipeline-trace.js';
 
@@ -31,6 +32,50 @@ const makeAnime = (animeId, { source = 'tencent', links = [], title = `番剧${a
   animeTitle: title,
   source,
   links,
+});
+
+test('match 清理旧键缓存只按精确键读取，不扫描、过期回写或跨季复用', () => {
+  reset({ SEARCH_CACHE_MINUTES: '3' });
+  const key = '剧名 (2019) -_S1';
+  const anime = makeAnime(576);
+  const entry = { results: [anime], details: [anime], timestamp: Date.now() };
+  Globals.searchCache.set(key, entry);
+  Globals.searchCache.values = () => { throw new Error('不得扫描普通缓存'); };
+  Globals.favoriteCache.entries = () => { throw new Error('不得扫描收藏'); };
+  const details = new Map();
+  assert.deepStrictEqual(getExactMatchCache(key, details), { results: [anime], favorite: false });
+  assert.strictEqual(resolveAnimeByIdFromDetailStore(576, details), anime);
+  for (const other of ['剧名_S1', '剧名 (2019) -_S2', '剧名 (2020) -_S1']) assert.strictEqual(getExactMatchCache(other, details), null);
+  entry.timestamp = 1;
+  assert.strictEqual(getExactMatchCache(key, new Map()), null);
+  assert.strictEqual(Globals.searchCache.get(key), entry);
+  Globals.favoriteCache.set(key, { ...entry });
+  assert.deepStrictEqual(getExactMatchCache(key, new Map()), { results: [anime], favorite: true });
+  Globals.favoriteCache.set(key, { results: null });
+  assert.strictEqual(getExactMatchCache(key, new Map()), null);
+});
+
+test('匹配专用缓存按真实元数据失效，兼容旧标题且不误删同名前缀', () => {
+  reset();
+  const anime = makeAnime(576);
+  const details = new Map([['576', anime]]);
+  for (const year of [2019, 2020]) {
+    for (const season of [1, 2]) setMatchSearchCache('剧名', year, season, [anime], details, [`剧名 (${year}) -`]);
+  }
+  setMatchSearchCache('剧名外传', 2019, 1, [anime], details);
+  setSearchCache('剧名_S1', [anime], details);
+  setSearchCache('剧名', [anime], details);
+  setSearchCache('["match","剧名",2021,1]', [anime], details);
+  removeRelatedSearchCaches('剧名 (2019) -_S1', { matchOnly: true });
+  assert.equal(Globals.searchCache.has(matchSearchCacheKey('剧名', 2019, 1)), false);
+  assert.equal(Globals.searchCache.has(matchSearchCacheKey('剧名', 2019, 2)), false);
+  assert.equal(Globals.searchCache.has(matchSearchCacheKey('剧名', 2020, 1)), true);
+  assert.equal(Globals.searchCache.has('剧名_S1'), true);
+  removeRelatedSearchCaches('剧名', { matchOnly: true });
+  assert.equal(Globals.searchCache.has(matchSearchCacheKey('剧名', 2020, 1)), false);
+  assert.equal(Globals.searchCache.has('剧名_S1'), true);
+  removeRelatedSearchCaches('剧名_S2');
+  assert.deepEqual([...Globals.searchCache.keys()], [matchSearchCacheKey('剧名外传', 2019, 1), '["match","剧名",2021,1]']);
 });
 
 test('cache-util 弹幕缓存：命中返回评论、低于最小条数或过期则作废', () => {

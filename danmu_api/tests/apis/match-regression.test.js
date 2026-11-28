@@ -9,7 +9,7 @@ import {
   MATCH_REGRESSION_COUNT, MATCH_REGRESSION_SEED, createMatchRegressionScenarios, createMatchRegressionRunner
 } from '../helpers/match-regression.js';
 
-const fixture = JSON.parse(readFileSync(new URL('../fixtures/match-regression-575.json', import.meta.url), 'utf8'));
+const fixture = JSON.parse(readFileSync(new URL('../fixtures/match-regression-seed-575.json', import.meta.url), 'utf8'));
 
 function indexedEntry(entries, index) {
   assert.ok(Number.isInteger(index) && index >= 0 && index < entries.length, `非法夹具索引 ${index}`);

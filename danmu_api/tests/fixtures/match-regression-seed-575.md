@@ -26,7 +26,7 @@ npm test
 
 ## JSON 结构
 
-`match-regression-575.json` 无损去重重复字段，解码不读取当前业务模型或当前输出：
+`match-regression-seed-575.json` 无损去重重复字段，解码不读取当前业务模型或当前输出：
 
 - `responseTemplate` 保存共同 HTTP 状态及响应字段，`matchTemplate` 保存共同匹配字段。
 - `titles`、`episodeTitles`、`types`、`urls` 为固定字典。
