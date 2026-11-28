@@ -2471,6 +2471,197 @@ async function selectAnimeMatch({ season, episode, year, searchData, title, req,
   return { resAnime, resEpisode, spilloverMatched: isSpillover, platformAttempts };
 }
 
+function stripMatchReleaseYear(title, year) {
+  return String(title || '').trim().replace(/[\s._-]+$/, '')
+    .replace(new RegExp(`(?:[（(]\\s*${year}\\s*[)）]|[.\\s]${year})$`), '').trim();
+}
+
+const COMPATIBILITY_SEASON_PATTERN = /第\s*([0-9零一二三四五六七八九十百千壹贰貳叁參肆伍陆陸柒捌玖拾佰仟]+)\s*[季期部]|(?<![a-z0-9])(?:s(?:eason)?|part)\s*(\d+)(?=$|[^a-z0-9]|e(?:p(?:isode)?)?\s*\d)|(?<![a-z0-9])(\d+)(?:st|nd|rd|th)\s*season(?![a-z0-9])|([\u2160-\u217B])/gi;
+const COMPATIBILITY_EPISODE_SEASON_PATTERN = new RegExp(COMPATIBILITY_SEASON_PATTERN.source.replace('[季期部]', '季'), 'gi');
+const COMPATIBILITY_EXCLUDED_SERIES_PATTERN = /(?<![A-Za-z])(?:movie|film|ova|oad|spin[- ]?off)(?![A-Za-z])|剧场版|劇場版|电影|電影|特别篇|特別篇|特别版|特別版|外传|外傳|番外/i;
+
+function compatibilitySeasonNumber(chinese, numeric, ordinal, roman) {
+  if (roman) {
+    const code = roman.codePointAt(0);
+    return code - (code >= 0x2170 ? 0x2170 : 0x2160) + 1;
+  }
+  return convertChineseNumber((chinese || numeric || ordinal).replace(/贰/g, '貳').replace(/叁/g, '參').replace(/陆/g, '陸'));
+}
+
+function extractCompatibilityEpisodeNumber(title) {
+  const clean = stripEpisodePlatform(title ?? '').replace(COMPATIBILITY_EPISODE_SEASON_PATTERN, ' ');
+  const explicit = clean.match(/(?<![a-z])(?:episode|ep|e)\s*([0-9]+)/i) || clean.match(/第\s*([0-9]+)\s*[集话回期]/);
+  return explicit ? Number(explicit[1]) : extractEpisodeNumberFromTitle(clean, true);
+}
+
+function matchesCompatibilityEpisodeSeason(title, season) {
+  const clean = stripEpisodePlatform(title ?? '');
+  for (const match of clean.matchAll(COMPATIBILITY_EPISODE_SEASON_PATTERN)) {
+    if (compatibilitySeasonNumber(...match.slice(1, 5)) !== season) return false;
+  }
+  return true;
+}
+
+function countCompatibilityEpisodes(episodes) {
+  const seenTitles = new Set();
+  const seenNumbers = new Set();
+  let count = 0;
+  for (const episode of episodes) {
+    const title = episode.episodeTitle ?? episode.title ?? '';
+    if (seenTitles.has(title)) continue;
+    seenTitles.add(title);
+    const number = extractEpisodeNumberFromTitle(title);
+    if (number === null) {
+      count++;
+      continue;
+    }
+    if (!seenNumbers.has(number)) {
+      seenNumbers.add(number);
+      count++;
+    }
+  }
+  return count;
+}
+
+function matchesYearCompatibilityTitle(anime, queryKey, season, year) {
+  const seasons = new Set();
+  let hasMatchingTitle = false;
+  const aliases = Array.isArray(anime.aliases) ? anime.aliases : [];
+  for (const name of [anime.animeTitle, ...aliases]) {
+    const raw = String(name || '');
+    const displayType = raw.match(/【([^】]*)】\s*from\s+[^【】]+$/i)?.[1];
+    if (displayType && COMPATIBILITY_EXCLUDED_SERIES_PATTERN.test(displayType)) return false;
+    const clean = stripMatchReleaseYear(raw.replace(/【[^】]*】\s*from\s+[^【】]+$/i, ''), year);
+    const key = normalizeTitleForMatch(clean).toLowerCase();
+    if (!key) continue;
+    let hasExplicitSeason = false;
+    const base = clean.replace(COMPATIBILITY_SEASON_PATTERN, (_marker, chinese, numeric, ordinal, roman) => {
+      hasExplicitSeason = true;
+      seasons.add(compatibilitySeasonNumber(chinese, numeric, ordinal, roman));
+      return '';
+    });
+    let baseKey = normalizeTitleForMatch(base).toLowerCase();
+    if (!hasExplicitSeason && key !== queryKey) {
+      const suffix = baseKey.match(/(?<!\d)(\d{1,2})$|([一二三四五六七八九十壹贰叁肆伍陆柒捌玖拾]+)$/);
+      if (suffix && baseKey.slice(0, suffix.index) === queryKey) {
+        const suffixSeason = convertChineseNumber(suffix[0]);
+        if (suffixSeason > 0) {
+          seasons.add(suffixSeason);
+          baseKey = queryKey;
+        }
+      }
+    }
+    if (baseKey !== queryKey && COMPATIBILITY_EXCLUDED_SERIES_PATTERN.test(base)) return false;
+    if (key === queryKey || baseKey === queryKey) hasMatchingTitle = true;
+  }
+  return hasMatchingTitle && seasons.size === 1 && seasons.has(season);
+}
+
+function resolveCompatibilityTargetEpisodes(episodes, episode) {
+  const numberedEpisodes = [];
+  const numbers = [];
+  for (const candidateEpisode of episodes) {
+    const number = extractCompatibilityEpisodeNumber(candidateEpisode.episodeTitle ?? candidateEpisode.title ?? '');
+    if (number === null) continue;
+    numberedEpisodes.push(candidateEpisode);
+    numbers.push(number);
+  }
+  const groups = groupEpisodeAlternatives(numberedEpisodes, false, (_candidateEpisode, index) => numbers[index]);
+  return groups
+    .filter(group => group.number === episode && group.explicit)
+    .flatMap(group => group.indices.map(index => ({
+      episode: numberedEpisodes[index],
+      platform: extractEpisodeTitle(numberedEpisodes[index].episodeTitle ?? numberedEpisodes[index].title ?? '')
+    })));
+}
+
+function selectCompatibilityEpisode(targetVariants, platform, sourceFallback, isPreferred) {
+  if (!platform) return targetVariants[0]?.episode || null;
+  const ranked = targetVariants.map(variant => ({
+    ...variant,
+    score: getPlatformMatchScore(variant.platform || sourceFallback, platform)
+  })).sort((left, right) => right.score - left.score);
+  return ranked[0]?.score > 0 ? ranked[0].episode : (isPreferred ? targetVariants[0]?.episode || null : null);
+}
+
+function isSingleCompatibilityCandidate(anime, episodeCount) {
+  if (anime?.source === 'local') return false;
+  return Math.max(Number(anime?.episodeCount) || 0, episodeCount) <= 1;
+}
+
+function matchSeriesPremiereYear({ animes, title, season, episode, year, dynamicPlatformOrder, preferAnimeId, detailStore, preference }) {
+  markStepActive('匹配·首播年份兼容');
+  const startedAt = Date.now();
+  const queryKey = normalizeTitleForMatch(stripMatchReleaseYear(title, year)).toLowerCase();
+  const eligible = [];
+  const years = new Set();
+  let partialScan = false;
+  let candidateCount = 0;
+  for (const anime of animes) {
+    const candidateYear = extractYear(anime.animeTitle);
+    if (!queryKey || !candidateYear || candidateYear <= year || isMovieMatchCandidate(anime)) continue;
+    if (COMPATIBILITY_EXCLUDED_SERIES_PATTERN.test(`${anime.type || ''} ${anime.typeDescription || ''}`)) continue;
+    if (!matchesYearCompatibilityTitle(anime, queryKey, season, candidateYear)) continue;
+    const data = getBangumiDataForMatch(anime, detailStore);
+    if (!data?.success || !data.bangumi?.episodes) continue;
+    const episodes = filterEpisodesByTitle(data.bangumi.episodes).filter(candidateEpisode =>
+      matchesCompatibilityEpisodeSeason(candidateEpisode.episodeTitle ?? candidateEpisode.title ?? '', season));
+    const targetVariants = resolveCompatibilityTargetEpisodes(episodes, episode);
+    if (targetVariants.length === 0) continue;
+    candidateCount++;
+    years.add(candidateYear);
+    if (years.size > 1) {
+      partialScan = true;
+      break;
+    }
+    eligible.push({
+      anime,
+      targetVariants,
+      singleEpisode: isSingleCompatibilityCandidate(anime, countCompatibilityEpisodes(episodes))
+    });
+  }
+
+  const candidateYears = [...years];
+  const platformAttempts = [];
+  let best = null;
+  if (candidateYears.length === 1) {
+    for (const platform of [...new Set([...dynamicPlatformOrder, null])]) {
+      const candidates = [];
+      let bestScore = -Infinity;
+      for (const { anime, targetVariants, singleEpisode } of eligible) {
+        const isPreferred = globals.rememberLastSelect && preferAnimeId != null &&
+          (String(anime.bangumiId) === String(preferAnimeId) || String(anime.animeId) === String(preferAnimeId));
+        const sourceFallback = preference ? animePlatform(anime) : null;
+        const matchedEpisode = selectCompatibilityEpisode(targetVariants, platform, sourceFallback, isPreferred);
+        if (!matchedEpisode) continue;
+        const score = (platform ? scoreAnimePlatform(anime, platform, extractEpisodeTitle(matchedEpisode.episodeTitle), Boolean(preference)) : 1)
+          + (isPreferred ? 9999 : 0) + (singleEpisode ? -100 : 100);
+        candidates.push({
+          title: anime.animeTitle, animeId: anime.animeId, source: anime.source,
+          episodeTitle: matchedEpisode.episodeTitle, score, stage: '参与评分',
+          detail: `首播年份兼容：${year} → ${candidateYears[0]}，严格匹配 S${season}E${episode}${isPreferred ? '，手动优选 +9999' : ''}`
+        });
+        if (score > bestScore) {
+          best = { resAnime: anime, resEpisode: matchedEpisode };
+          bestScore = score;
+        }
+      }
+      platformAttempts.push({ platform: platform || '默认', selected: Boolean(best), candidates });
+      if (best) break;
+    }
+  }
+
+  const reason = best ? '首播年份兼容命中' : candidateYears.length > 1 ? '首播年份兼容存在多个年份版本，停止扫描并保留未匹配' : '首播年份兼容无合格候选';
+  log('info', `[system] [match] ${reason}`, { title, season, episode, year, candidateYears, animeId: best?.resAnime.animeId });
+  traceStep('匹配·首播年份兼容', startedAt, {
+    status: best ? 'hit' : 'empty', reason,
+    inputs: { title, season, episode, year },
+    outputs: { candidateCount, candidateYears, partialScan, matched: Boolean(best), animeId: best?.resAnime.animeId }
+  });
+  markStepActive('匹配·搜索与候选评分');
+  return { resAnime: null, resEpisode: null, ...best, spilloverMatched: false, platformAttempts };
+}
+
 async function executeMatchAttempt({ req, title, preference, season, episode, year, preferredPlatform, preferAnimeId, preferSource, offsets, mapping }) {
   const dynamicPlatformOrder = createDynamicPlatformOrder(mapping?.targetPlatform, preferredPlatform, preference?.platform);
   const targetPlatform = dynamicPlatformOrder.length > 0 ? dynamicPlatformOrder[0] : null;
@@ -2509,6 +2700,7 @@ async function executeMatchAttempt({ req, title, preference, season, episode, ye
   }
   candidatePasses.push({ searchData: targetSearchData, year: mapping ? null : year, label: 'fallback' });
 
+  const failedPlatformAttempts = [];
   for (const pass of candidatePasses) {
     if (mapping && pass.label === 'fallback' && (mapping.targetYear || mapping.targetType)) {
       log('info', `[system] [auto-match-mapping] Relaxing target qualifiers for "${mapping.targetDisplayTitle}" while keeping the target title`);
@@ -2532,11 +2724,22 @@ async function executeMatchAttempt({ req, title, preference, season, episode, ye
       }
       return { ...selected, title, season, episode, cacheWarning, candidateCount: targetCandidates.length };
     }
+    failedPlatformAttempts.push(...selected.platformAttempts);
+  }
+
+  if (!mapping && year && season > 1 && episode > 0 && offsets?.[String(season)] === undefined) {
+    const selected = matchSeriesPremiereYear({
+      animes: targetCandidates, title, season, episode, year, dynamicPlatformOrder, preferAnimeId, detailStore, preference
+    });
+    failedPlatformAttempts.push(...selected.platformAttempts);
+    if (selected.resAnime && selected.resEpisode) {
+      return { ...selected, title, season, episode, cacheWarning, candidateCount: targetCandidates.length, platformAttempts: failedPlatformAttempts };
+    }
   }
 
   return {
     resAnime: null, resEpisode: null, spilloverMatched: false, title, season, episode, cacheWarning,
-    candidateCount: targetCandidates.length, platformAttempts: [],
+    candidateCount: targetCandidates.length, platformAttempts: failedPlatformAttempts,
   };
 }
 

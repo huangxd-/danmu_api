@@ -99,6 +99,8 @@ LogVar 弹幕 API 服务器
   - 配置redis可持久化原有查询信息和永久收藏；搜索结果与弹幕缓存仍只保存在实例内存中，不会写入 Redis
   - 本地和Docker部署支持实时保存缓存到文件（挂载.cache目录即可）
 - **部署支持**：支持本地运行、Docker 容器化、Vercel 一键部署、Netlify 一键部署、EdgeOne Makers 一键部署、Cloudflare 一键部署、Hugging Face Spaces部署和 Docker 一键启动。
+- **续季首播年份兼容**：`POST /api/v2/match` 默认兼容 Plex / Sonarr 等文件名沿用整部剧首播年份的情况，例如 `Classroom of the Elite (2017) - S03E01` 对应第三季 `(2024)`。仅在原匹配流程全部失败后尝试，要求剧名或别名一致、季号一致、目标集有明确集号，且候选年份晚于文件名年份。支持 `S03`、`Season 3`、`3rd Season`、`第三季`、Unicode 罗马数字等季号；主标题与别名的明确季号有冲突时拒绝补偿，普通别名中的数字不作为季号。分集本身标明其他季或多个冲突季号时也会排除，不把重复平台链接或综艺上中下期当作新集。类型或标题中的电影、剧场版、特别篇、外传等标记不能借基础别名绕过；请求本身是“电影少女”等完整剧名且候选一致时不按标题关键词误排除。英文名需要源提供对应别名或使用现有中文翻译功能。不增加搜索或 AI 调用，也不会替换已有命中结果。
+  - 多个不同年份的合格候选仍返回未匹配，确认歧义后立即停止扫描；接口详情中的候选数是停止前确认的数量，不代表全部结果。同一年份的多个源按现有平台和手动优选规则选择。补偿仅对目标季集生效，不扩展跨季顺延，不作用于第一季、显式季集映射目标或当前季有手动集数偏移的请求。歧义场景可通过 `AUTO_MATCH_MAPPING_TABLE` 指定目标剧名、年份和季集；年份不是作品唯一标识，单个新版候选或同年同名的不同版本仍不能完全排除误匹配。
 - **手动选择记忆**：支持记住之前搜索title时手动选择的anime，并在后续的match自动匹配时优选该anime，支持记住集episode，下次自动匹配时会对集进行偏移【实验性】。
 - **手动搜索支持输入播放链接获取弹幕**：支持手动搜索的播放器输入爱优腾芒哔咪狐乐西埋巴Ani红播放链接可获取弹幕，如`senplayer`。
   - 支持空格分隔多个链接合并弹幕，例如：`https://www.iqiyi.com/v_xxx.html https://v.qq.com/x/cover/xxx.html`
@@ -183,6 +185,8 @@ LogVar 弹幕 API 服务器
    > 也不访问外网/Redis，fork PR 同样会跑）；CI 使用 Node 24，**运行测试需要 Node ≥ 22.3**——
    > `configs/cache-persistence.test.js` 与 `configs/cache-backends.test.js` 的子进程依赖 `--experimental-test-module-mocks`。
    > 全新 clone 里没有 `config/.env`（仅跟踪 `config/.env.example`），相关用例会自行临时生成并清理，无需手工准备。
+
+   > `apis/match-regression.test.js` 固化了种子 `575` 的 3000 组离线匹配场景：1703 个旧命中保持完整响应一致，13 个经过验证的年份补偿结果单独列入白名单，其余请求保持未匹配；同时检查搜索/详情/AI 调用次数。该测试随 `npm test` 执行，使用固定预期，不依赖运行时 Git 或 `HEAD`。基准来源与维护方式见 [匹配回归基准说明](danmu_api/tests/fixtures/match-regression-575.md)。
 
 5. **测试 API**：
    使用 Postman 或 curl 测试：

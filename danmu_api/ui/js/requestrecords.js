@@ -275,7 +275,7 @@ const idFieldLabels = {
     segmentStart: '片段起点（秒）', segmentEnd: '片段终点（秒）',
     linkOffset: '链接偏移', linkOffsetPercent: '链接偏移按百分比', ruleOffset: '规则偏移', percent: '按百分比', matchedTitle: '参与匹配的剧名',
     // 弹幕候选与收藏
-    keywords: '检索关键词', candidateKeywords: '候选关键词', candidateCount: '候选数',
+    keywords: '检索关键词', candidateKeywords: '候选关键词', candidateCount: '候选数', candidateYears: '候选年份', partialScan: '因版本歧义停止扫描',
     favoriteName: '收藏名', topScore: '最高匹配分',
     favoriteSupported: '收藏功能可用', schedule: '刷新计划', refreshSchedule: '已生效的刷新计划',
     合并组: '合并组', 单源保留: '单源保留', 结果: '结果', 副源: '副源', 说明: '说明',
