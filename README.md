@@ -206,6 +206,9 @@ LogVar 弹幕 API 服务器
    > 正式 Forward 插件不会读取服务器的 `config/.env`：请在插件全局配置中填写 `dandanplayAccount`（弹弹play账号）和 `dandanplayPassword`（密码），两项同时填写后通过 NipaPlay 中转服务获取弹幕；缺任一项时插件保留匿名镜像回退，只有 Rex live 强制跳过。CLI 将上述环境变量映射到这两个正式插件参数，四个入口使用相同配置链，不再临时覆盖 `Globals.init()`。有效密码原样传递；账号密码和令牌不会额外写入插件业务缓存，插件配置由宿主管理。
    > Forward 不包含本地 Bangumi Data 数据集、下载器或文件缓存；构建时将其查询替换为空结果，保留上游已返回的剧集及现有 metadata 补集逻辑。服务端仍使用真实 Bangumi Data 实现。
 
+   > Forward 构建使用专用 Widget HTTP 适配器，共享 URL、查询参数和响应工具，不再带入服务端 HTTP 实现及 `pako`。GET/POST 原样透传宿主选项（包括编码、Base64/zlib 和重定向）；B 站搜索前缀检查在 Widget 完整下载后执行，不依赖 Node 流。所有现有源、OpenCC 简繁转换词典和爱奇艺 Brotli 解压均保留。
+   > 默认 `npm run build-forward-widget` 输出 UTF-8 压缩发布版，保留函数/类名、全局入口、元数据和业务日志；`npm run build-forward-widget:debug` 输出可读且带脱敏回传的 debug 版。两版使用相同依赖裁剪，安装时仍只需对应的单个 `.js` 文件。构建打印最终字节数，并生成旁置 `.js.meta.json`（依赖图及 `finalBytes`，无需安装）；发布版超过 1,000,000 字节或包含外部模块导入时构建失败。此次基准由 1,503,801 字节缩至约 82 万字节，后续以实际构建输出为准。
+
    > 运行结束后，`SUMMARY` 计数下方会分别列出成功源（PASS）、失败源（FAIL）和跳过源（SKIP），各组保持源选择顺序；空组显示“无”，无需回翻并行日志查找结果。
 
    | 验证范围 | 源 |

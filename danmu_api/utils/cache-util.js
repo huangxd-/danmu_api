@@ -7,11 +7,15 @@ import { bumpTraceSequence, getTraceRecords, replaceTraceRecords } from "./pipel
 let fs, path;
 let nodeModulesPromise;
 async function loadFileCacheModules() {
-  nodeModulesPromise ||= Promise.all([import('fs'), import('path')]).catch(error => {
-    nodeModulesPromise = null;
-    throw error;
-  });
-  [fs, path] = await nodeModulesPromise;
+  if (globalThis.__FORWARD_WIDGET__ === true) {
+    throw new Error('Forward does not support filesystem caches');
+  } else {
+    nodeModulesPromise ||= Promise.all([import('fs'), import('path')]).catch(error => {
+      nodeModulesPromise = null;
+      throw error;
+    });
+    [fs, path] = await nodeModulesPromise;
+  }
 }
 
 // =====================
