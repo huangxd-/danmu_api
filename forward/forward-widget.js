@@ -2,7 +2,8 @@ import { searchAnime, getBangumi, getComment, getSegmentComment, matchSeason } f
 import { Globals } from '../danmu_api/configs/globals.js';
 import { log } from '../danmu_api/utils/log-util.js';
 import { simplized } from '../danmu_api/utils/zh-util.js';
-import { findTitleById, findUrlById } from '../danmu_api/utils/cache-util.js';
+import { resolveEpisodeContextById } from '../danmu_api/utils/cache-util.js';
+import { parseHongguoEpisodeId } from '../danmu_api/sources/hongguo.js';
 import { getSourceByKey } from '../danmu_api/sources/registry.js';
 
 const wv = typeof widgetVersion !== 'undefined' ? widgetVersion : Globals.VERSION;
@@ -1192,9 +1193,14 @@ async function removeSegmentCache(params, commentId = null) {
   }
 }
 
-async function fetchAndCacheSegmentList(commentId, params) {
-  const response = await getComment(`${PREFIX_URL}/api/v2/comment/${commentId}`, "json", true);
-  const resJson = await response.json();
+async function fetchAndCacheSegmentList(commentId, params, previousRecord = null) {
+  const binding = assertHongguoEpisodeConsistency(commentId, params.episode, previousRecord);
+  const boundUrl = binding && matchesHongguoSegmentBinding(previousRecord?.segmentList, binding)
+    ? previousRecord.segmentList[0].url.split('#', 1)[0]
+    : null;
+  const resJson = boundUrl
+    ? { comments: await getSourceByKey('hongguo').getComments(boundUrl, 'hongguo', true) }
+    : await (await getComment(`${PREFIX_URL}/api/v2/comment/${commentId}`, "json", true)).json();
   if (resJson?.success === false || (resJson?.errorCode && Number(resJson.errorCode) !== 0)) {
     throw new Error(resJson?.errorMessage || `Failed to fetch segment list for comment ${commentId}`);
   }
@@ -1222,6 +1228,12 @@ async function fetchAndCacheSegmentList(commentId, params) {
     cachedAt: Date.now(),
     segmentList,
   };
+  if (binding) {
+    if (!matchesHongguoSegmentBinding(segmentList, binding)) {
+      throw new Error('红果分段与已确认的选集映射不一致');
+    }
+    record.hongguoEpisodeBinding = binding;
+  }
   forwardSegmentMemoryCache.set(key, record);
   try {
     await Widget.storage.set(key, record);
@@ -1260,27 +1272,51 @@ function shouldRefreshSegmentResponse(resJson, record) {
   return resJson.comments.length === 0 && cacheAge >= FORWARD_SEGMENT_EMPTY_RETRY_MIN_AGE_MS;
 }
 
-async function assertHongguoEpisodeConsistency(commentId, requestedEpisode) {
+function getHongguoEpisodeIdentity(url) {
+  try {
+    const identity = parseHongguoEpisodeId(url);
+    return identity.vid === '__unresolved__' ? null : identity;
+  } catch {
+    return null;
+  }
+}
+
+function matchesHongguoSegmentBinding(segments, binding) {
+  if (typeof binding?.seriesId !== 'string' || !binding.seriesId || typeof binding?.vid !== 'string' || !binding.vid) return false;
+  return Array.isArray(segments) && segments.length > 0 && segments.every(segment => {
+    const identity = getHongguoEpisodeIdentity(segment.url);
+    return segment.type === 'hongguo' && identity && identity.seriesId === binding.seriesId && identity.vid === binding.vid;
+  });
+}
+
+function assertHongguoEpisodeConsistency(commentId, requestedEpisode, record = null) {
   const expected = Number(requestedEpisode);
-  if (!Number.isFinite(expected) || expected <= 0) return;
+  if (!Number.isSafeInteger(expected) || expected <= 0 || globals.hongguoMergeAllEpisodes) return null;
 
-  const url = findUrlById(commentId);
-  const match = String(url || "").match(/^hongguo:v1:([^:]+):([^:]+):(\d+)(?:#|$)/);
-  if (!match) return;
-  const vid = decodeURIComponent(match[2]);
-  if (vid === "__unresolved__") return;
-
-  const source = getSourceByKey("hongguo");
-  if (!source) return;
-  const details = await source.getEpisodes(decodeURIComponent(match[1]));
-  const actual = details.episodes.find(episode => episode.vid === vid || episode.webVid === vid)?.index;
-  if (!actual) {
-    throw new Error(`红果分集映射无效: 请求第${expected}集，commentId=${commentId} 未出现在剧集列表中`);
+  const matchingRecord = record && String(record.commentId) === String(commentId) ? record : null;
+  let binding = matchingRecord?.hongguoEpisodeBinding;
+  if (!binding || !Number.isSafeInteger(binding.episode) || binding.episode <= 0
+      || !matchesHongguoSegmentBinding(matchingRecord.segmentList, binding)) {
+    binding = null;
+    const id = String(commentId);
+    const localEpisode = globals.episodeIds.find(item => String(item.id) === id)
+      || globals.animes.flatMap(anime => anime.links || []).find(item => String(item.id) === id)
+      || resolveEpisodeContextById(commentId)?.link;
+    if (String(localEpisode?.url || '').startsWith('hongguo:series:v1:')) return null;
+    const identity = getHongguoEpisodeIdentity(localEpisode?.url);
+    const titleMatch = String(localEpisode?.title || '').match(/^【hongguo】\s*第(\d+)集(?:\s|$|（)/);
+    const episode = Number(titleMatch?.[1]);
+    if (identity && Number.isSafeInteger(episode) && episode > 0
+        && (!matchingRecord || matchesHongguoSegmentBinding(matchingRecord.segmentList, identity))) {
+      binding = { seriesId: identity.seriesId, vid: identity.vid, episode };
+    } else if (identity || matchingRecord?.segmentList.some(segment => segment.type === 'hongguo')) {
+      log('warn', `[Forward] 红果选集缺少可验证的本地集号，沿用已有视频ID: commentId=${commentId}`);
+    }
   }
-  if (Number(actual) !== expected) {
-    const title = findTitleById(commentId) || "";
-    throw new Error(`红果分集映射不一致: 请求第${expected}集，commentId=${commentId} 实际指向第${actual}集${title ? ` (${title})` : ""}`);
+  if (binding && binding.episode !== expected) {
+    throw new Error(`红果分集映射不一致: 请求第${expected}集，commentId=${commentId} 本地选集指向第${binding.episode}集`);
   }
+  return binding;
 }
 
 async function getCommentsByIdCore(params) {
@@ -1293,16 +1329,16 @@ async function getCommentsByIdCore(params) {
                     danmuLimit, danmuSimplifiedTraditional, danmuOffset, convertTopBottomToScroll, convertColor, colorPool, proxyUrl, tmdbApiKey, likeSwitch, hongguoMergeAllEpisodes, dandanplayAccount, dandanplayPassword);
 
   if (!commentId) return null;
-  await assertHongguoEpisodeConsistency(commentId, episode);
-
   const cached = await readSegmentCache(params);
+  const previousRecord = cached.record && String(cached.record.commentId) === String(commentId) ? cached.record : null;
+  assertHongguoEpisodeConsistency(commentId, episode, previousRecord);
   if (cached.fresh && String(cached.record.commentId) === String(commentId)) {
     log("info", "[Forward] Using fresh segment cache:", cached.key);
     return cached.record.segmentList;
   }
 
   await removeSegmentCache(params, commentId);
-  const { segmentList } = await fetchAndCacheSegmentList(commentId, params);
+  const { segmentList } = await fetchAndCacheSegmentList(commentId, params, previousRecord);
   log("info", "[Forward] segmentList:", segmentList);
   await updateCaches();
   return segmentList;
@@ -1319,13 +1355,13 @@ async function getDanmuWithSegmentTimeCore(params) {
 
   let cached = await readSegmentCache(params);
   if (!cached.record) return null;
-  await assertHongguoEpisodeConsistency(cached.record.commentId, episode);
+  assertHongguoEpisodeConsistency(cached.record.commentId, episode, cached.record);
 
   let record = cached.record;
   let refreshed = false;
   if (!cached.fresh) {
     try {
-      const refreshResult = await fetchAndCacheSegmentList(record.commentId, params);
+      const refreshResult = await fetchAndCacheSegmentList(record.commentId, params, record);
       if (refreshResult.record) record = refreshResult.record;
       refreshed = true;
     } catch (error) {
@@ -1336,7 +1372,7 @@ async function getDanmuWithSegmentTimeCore(params) {
   let segment = findSegmentAtTime(record.segmentList, segmentTime);
   if (!segment && !refreshed) {
     try {
-      const refreshResult = await fetchAndCacheSegmentList(record.commentId, params);
+      const refreshResult = await fetchAndCacheSegmentList(record.commentId, params, record);
       if (refreshResult.record) {
         record = refreshResult.record;
         segment = findSegmentAtTime(record.segmentList, segmentTime);
@@ -1357,7 +1393,7 @@ async function getDanmuWithSegmentTimeCore(params) {
   if (!refreshed && shouldRefreshSegmentResponse(resJson, record)) {
     log("warn", "[Forward] Segment response is stale or invalid; refreshing segment list once.");
     try {
-      const refreshResult = await fetchAndCacheSegmentList(record.commentId, params);
+      const refreshResult = await fetchAndCacheSegmentList(record.commentId, params, record);
       refreshed = true;
       if (refreshResult.record) {
         record = refreshResult.record;

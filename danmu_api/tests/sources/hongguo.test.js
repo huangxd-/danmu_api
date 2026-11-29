@@ -11,8 +11,75 @@ import {
   createHongguoEpisodeId, parseHongguoEpisodeId, createHongguoSeriesId, parseHongguoSeriesId,
   isHongguoSeriesId, isHongguoPlayerUrl, parseHongguoPlayerUrl, HongguoEpisodeUnresolved,
 } from '../../sources/hongguo.js';
+import HongguoSource from '../../sources/hongguo.js';
 
 const hongguoSource = getSourceByKey('hongguo');
+
+test('hongguo empty episode failures are not cached and recover on the next request', async context => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  context.mock.method(console, 'error', () => {});
+  const source = new HongguoSource();
+  let recovered = false;
+  let webCalls = 0;
+  let apiCalls = 0;
+  context.mock.method(globalThis, 'fetch', async () => {
+    webCalls++;
+    if (!recovered) throw new Error('web offline');
+    return new Response('<html></html>');
+  });
+  source.request = async () => {
+    apiCalls++;
+    if (!recovered) throw new Error('api offline');
+    return { data: { video_data: { video_list: [{ vid: '7000000000000000001', vid_index: 1, duration: 60 }] } } };
+  };
+  assert.equal((await source.getEpisodes('fixture')).episodes.length, 0);
+  assert.equal(source.episodeListCache.has('fixture'), false);
+  recovered = true;
+  const details = await source.getEpisodes('fixture');
+  assert.equal(details.episodes.length, 1);
+  assert.equal(details.resolvedCount, 1);
+  assert.equal(await source.getEpisodes('fixture'), details);
+  assert.deepEqual({ webCalls, apiCalls }, { webCalls: 2, apiCalls: 2 });
+});
+
+test('hongguo rejects empty, partial, expired and insufficient episode caches', async context => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  context.mock.method(console, 'error', () => {});
+  const now = 1795946181000;
+  context.mock.method(Date, 'now', () => now);
+  const valid = { index: 1, vid: '7000000000000000001', duration: 60 };
+  const fixtures = [
+    { value: { episodes: [], resolvedCount: 0 } },
+    { value: { episodes: [valid, { vid: '__unresolved__' }], resolvedCount: 1 } },
+    { value: { episodes: [{ vid: '__unresolved__' }], resolvedCount: 1 } },
+    { value: { episodes: [valid], resolvedCount: 0 } },
+    { value: { episodes: [valid], resolvedCount: 1 }, timestamp: now - 5 * 60_000 },
+    { value: { episodes: [valid], resolvedCount: 1 }, timestamp: now + 1 },
+    { value: { episodes: [valid], resolvedCount: 1 }, fallback: 2 },
+  ];
+  context.mock.method(globalThis, 'fetch', async () => new Response('<html></html>'));
+  for (const fixture of fixtures) {
+    const source = new HongguoSource();
+    source.episodeListCache.set('fixture', { timestamp: now, ...fixture });
+    let requests = 0;
+    source.request = async () => { requests++; return { data: {} }; };
+    const result = await source.getEpisodes('fixture', fixture.fallback || 0);
+    assert.equal(requests, 1);
+    assert.equal(result.episodes.length, fixture.fallback || 0);
+    assert.equal(result.resolvedCount, 0);
+    assert.equal(source.episodeListCache.has('fixture'), false);
+  }
+  const source = new HongguoSource();
+  let requests = 0;
+  source.request = async () => {
+    requests++;
+    return { data: { video_data: { episode_cnt: 2, video_list: [{ vid: valid.vid, vid_index: 1, duration: 60 }] } } };
+  };
+  assert.equal((await source.getEpisodes('partial')).resolvedCount, 1);
+  assert.equal(source.episodeListCache.has('partial'), false);
+  await source.getEpisodes('partial');
+  assert.equal(requests, 2);
+});
 
 test('hongguo Widget signed URLs omit optional rom_version before signing', async (t) => {
   const originalWidget = globalThis.Widget;

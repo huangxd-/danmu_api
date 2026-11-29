@@ -1149,9 +1149,15 @@ export default class HongguoSource extends BaseSource {
   async getEpisodes(seriesId, fallbackEpisodeCount = 0) {
     const cacheKey = String(seriesId);
     const cached = this.episodeListCache.get(cacheKey);
-    if (cached && Date.now() - cached.timestamp < 5 * 60_000 && cached.value.episodes.length >= fallbackEpisodeCount) {
+    const cachedEpisodes = cached?.value?.episodes;
+    const cacheAge = cached ? Date.now() - cached.timestamp : -1;
+    if (Array.isArray(cachedEpisodes) && cachedEpisodes.length > 0
+        && cached.value.resolvedCount === cachedEpisodes.length
+        && cachedEpisodes.every(episode => isUsableHongguoVid(episode?.vid))
+        && cacheAge >= 0 && cacheAge < 5 * 60_000 && cachedEpisodes.length >= fallbackEpisodeCount) {
       return cached.value;
     }
+    this.episodeListCache.delete(cacheKey);
 
     const body = {
       biz_param: {
@@ -1247,7 +1253,7 @@ export default class HongguoSource extends BaseSource {
       resolvedCount,
       source,
     };
-    if (resolvedCount === episodes.length) {
+    if (episodes.length > 0 && resolvedCount === episodes.length) {
       this.episodeListCache.set(cacheKey, { value: result, timestamp: Date.now() });
     } else {
       this.episodeListCache.delete(cacheKey);
