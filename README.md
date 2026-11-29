@@ -202,18 +202,24 @@ LogVar 弹幕 API 服务器
    > Rex JSC 脚本统一位于 `forward/rex-jsc-*`。运行前构建一次 bundle，并用 `swiftc` 将 harness 编译为临时可执行文件（编译失败直接终止）。`npm run test:rex-jsc:live` 默认最多 4 个源并行，可通过 `--concurrency <正安全整数>` 调整，`1` 为串行。各源仍使用独立进程、JSC 上下文和临时内存存储；传入沙箱的同一非空 `PROXY_URL` 按配置值精确匹配并互斥执行，不同代理和直连源可以并行，不拆解代理规则。覆盖范围见下表：所有启用的弹幕源均执行 `full-chain`，不再用固定链接/ID 绕过搜索与详情；搜索型采集源仍只验证搜索，不能算作弹幕全链路通过。
    > 每个源输出 `RUN / PASS / FAIL / SKIP` 及耗时，运行日志按启动/完成顺序输出，最终 JSON 报告保持源选择顺序并记录并发配置；失败或超时后继续其他源，任一实际执行项失败则命令非零退出。`vod`、`other` 按测试策略固定跳过，即使已配置地址或通过 `--sources` 显式选中也不请求；此外缺少必要配置和 Forward 不支持的本地源会跳过。跳过项不启动进程、不占并发额度。其余源的网络故障、空弹幕和脚本异常不会自动跳过。单源从启动起计时，上限 180 秒，超时终止该子进程并释放其代理锁；宿主单请求最多 30 秒，不额外重试整个场景。
    > 同一源内仍按集、按分段顺序检查：先探测前 3 段，仅当前 3 段均正常但为空时补查第 4–6 段，任一段含有效正文和时间戳即停止；API 返回错误或格式错误立即失败，不通过补查掩盖。西瓜仍最多 2 段；Animeko 最多检查前 3 集，每集应用相同规则，其他弹幕源检查搜索命中作品的首集。搜索、详情或分段阶段失败时，不退回固定视频链接。报告用 `samplingPhase` 区分 `probe` 与 `fallback`，并记录补查次数。3+3 保留原先“非空即停”的请求上限，不保证比原策略减少请求，主要提速来自源间并行。不会穷举整剧，不固定弹幕条数。真实联网用例不进入 `npm test` 或 CI；矩阵、分段及并发调度的离线回归会随 `npm test` 执行。
-   > 默认不读取本地 `.env`；可传 `--env-file`，系统环境变量优先。仅将各源所需的 TMDB Key、Cookie、VOD/自定义/第三方地址及适用的代理配置传入沙箱，不读取 Redis/部署/AI 凭据。可用 `REX_JSC_TITLE_<源名大写>` 调整搜索样本，例如 `REX_JSC_TITLE_CUSTOM=庆余年`。报告记录阶段、状态码、字节数、部分日志和分段计数，不记录 HTTP 认证头/请求体或完整查询参数；配置地址路径与日志中的 URL 会脱敏。
+   > 默认不读取本地 `.env`；可传 `--env-file`，系统环境变量优先。仅将各源所需的 TMDB Key、Cookie、弹弹play账号密码、VOD/自定义/第三方地址及适用的代理配置传入沙箱，不读取 Redis/部署/AI 凭据。`dandan` 必须同时配置非空的 `DANDANPLAY_ACCOUNT` 和 `DANDANPLAY_PASSWORD`，否则显示 `SKIP` 且不发送源请求；显式指定 `--sources dandan` 也遵循此规则。账号密码仅注入 dandan 的独立测试沙箱，并参与日志与报告脱敏。可用 `REX_JSC_TITLE_<源名大写>` 调整搜索样本，例如 `REX_JSC_TITLE_CUSTOM=庆余年`。报告记录阶段、状态码、字节数、部分日志和分段计数，不记录 HTTP 认证头/请求体或完整查询参数；配置地址路径与日志中的 URL 会脱敏。
+   > 正式 Forward 插件不会读取服务器的 `config/.env`：请在插件全局配置中填写 `dandanplayAccount`（弹弹play账号）和 `dandanplayPassword`（密码），两项同时填写后通过 NipaPlay 中转服务获取弹幕；缺任一项时插件保留匿名镜像回退，只有 Rex live 强制跳过。CLI 将上述环境变量映射到这两个正式插件参数，四个入口使用相同配置链，不再临时覆盖 `Globals.init()`。有效密码原样传递；账号密码和令牌不会额外写入插件业务缓存，插件配置由宿主管理。
+   > Forward 不包含本地 Bangumi Data 数据集、下载器或文件缓存；构建时将其查询替换为空结果，保留上游已返回的剧集及现有 metadata 补集逻辑。服务端仍使用真实 Bangumi Data 实现。
 
    > 运行结束后，`SUMMARY` 计数下方会分别列出成功源（PASS）、失败源（FAIL）和跳过源（SKIP），各组保持源选择顺序；空组显示“无”，无需回翻并行日志查找结果。
 
    | 验证范围 | 源 |
    | --- | --- |
-   | `full-chain`：Forward 搜索 → 详情 → 分段列表 → 弹幕 | `bilibili`（国王排名）、`hongguo`（持械入宋）、`renren`、`dandan`、`animeko`、`custom`、`tencent`（子夜归）、`iqiyi`（赴山海）、`imgo`（锦月如歌）、`youku`（黑白局）、`migu`（琅琊榜）、`sohu`（法医秦明）、`leshi`（甄嬛传）、`xigua`（亮剑）、`maiduidui`（使徒行者）、`aiyifan`（子夜归）、`hanjutv`（请回答1988）、`bahamut`（胆大党） |
+   | `full-chain`：Forward 搜索 → 详情 → 分段列表 → 弹幕 | `bilibili`（国王排名）、`hongguo`（持械入宋）、`renren`（瑞克和莫蒂）、`dandan`（葬送的芙莉莲）、`animeko`（葬送的芙莉莲）、`custom`（庆余年）、`tencent`（子夜归）、`iqiyi`（赴山海）、`imgo`（锦月如歌）、`youku`（黑白局）、`migu`（低智商犯罪）、`sohu`（风生水起）、`leshi`（甄嬛传）、`xigua`（大宋提刑官）、`maiduidui`（寻秦记）、`aiyifan`（子夜归）、`hanjutv`（请回答1988）、`bahamut`（胆大党） |
    | `search`：实际搜索并校验标题命中；不宣称下游弹幕已通过 | `360`、`douban`、`tmdb`（需 `TMDB_API_KEY`） |
    | 按测试策略固定跳过 | `vod`、`other`（保留矩阵条目并显示 `SKIP`，不发送源请求） |
-   | 缺配置跳过 | `custom` 需 `CUSTOM_SOURCE_API_URL`；`tmdb` 需 `TMDB_API_KEY`。Bilibili Cookie 非必需，但匿名请求可能被限流 |
+   | 缺配置跳过 | `dandan` 需同时提供 `DANDANPLAY_ACCOUNT` 和 `DANDANPLAY_PASSWORD`；`custom` 需 `CUSTOM_SOURCE_API_URL`；`tmdb` 需 `TMDB_API_KEY`。Bilibili Cookie 非必需，但匿名请求可能被限流 |
    | `unsupported`：跳过，不计入通过 | `local`（Forward 构建明确排除了服务端本地存储）、`other`（无搜索/详情入口且按策略固定跳过） |
 
+   > HTTP 测试桥透传 `encoding`，按显式编码、响应 charset、UTF-8 的顺序解码；`auto` 使用响应 charset。搜狐的 GBK/GB2312 剧集响应在 Swift 原生层解码，不向 JSC 注入 `TextEncoder` 或 `TextDecoder`。`npm run test:rex-jsc` 还会离线验证原生解码、JSONP、显式 Base64 和编码错误处理。
+
+   > 联网失败请结合 `--report` 中的请求状态和日志判断：西瓜移动搜索偶发返回 HTTP 500，源内仅对 500/502/503/504 重试一次，并绕过请求内失败响应缓存；持续失败明确记录 HTTP 状态，不再当作正常无结果。埋堆堆搜索可能返回 HTTP 200、`msgType:0` 但 `searchResultList:[]`，这表示上游本次返回空结果，不等于签名错误；不通过固定 ID、改测试片名或无限重试掩盖。可用 `--sources xigua,maiduidui --report /tmp/rex-two-sources.json` 单独复查；一次 PASS 不保证上游持续可用。
+   > HTTP 测试桥默认跟随重定向，`allow_redirects: false` 时保留原始 302 和 `Location`，供 NipaPlay 关联弹幕链接解析；策略按请求隔离。离线 JSC 检查使用本机临时 HTTP 服务验证重定向，不访问外部站点。诊断不采集登录/认证接口的 `upstreamCode`，其他接口仅记录数字或短状态枚举，避免输出登录响应中的长 `code` 数据。
    > 这仍是 macOS JSC + 模拟 Widget 宿主，不是 Rex iOS App；HTTP 桥同步等待原生请求，不校准真实 App 的并发调度、iOS 引擎版本或网络环境。上游返回成功和兼容层断言通过，也不能证明已覆盖所有 Rex 真机故障。
    > 提交 PR 或推送到 main 时会由 `.github/workflows/test.yml` 自动执行 `npm install` + `npm test`（无需任何 secrets，
    > 也不访问外网/Redis，fork PR 同样会跑）；CI 使用 Node 24，**运行测试需要 Node ≥ 22.3**——

@@ -4,8 +4,39 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { getAllSourceMetas } from '../sources/registry.js';
 import { assertLiveResult, liveCases, prepareLiveCase, redactLiveReport, redactLiveText, selectLiveCases } from '../../forward/rex-jsc-cases.mjs';
+import { runLiveCases } from '../../forward/rex-jsc-runner.mjs';
 
 const scenario = fs.readFileSync(new URL('../../forward/rex-jsc-live-scenario.js', import.meta.url), 'utf8');
+
+test('Rex live HTTP bridge forwards explicit and automatic text encodings for GET and POST', async () => {
+  const harness = fs.readFileSync(new URL('../../forward/rex-jsc-harness.swift', import.meta.url), 'utf8');
+  const bridge = harness.match(/let liveHTTPBridge = """\n([\s\S]*?)\n"""/)[1];
+  const requests = [];
+  const context = vm.createContext({
+    URL,
+    Widget: {},
+    __rexLiveConfig: { source: 'sohu', params: {} },
+    __rexRequests: [],
+    __rexRequestDetails: [],
+    __rexNativeHttpJSON: payload => {
+      requests.push(JSON.parse(payload));
+      return JSON.stringify({ status: 200, bytes: 10, data: { title: '风生水起' } });
+    },
+  });
+  vm.runInContext(bridge, context);
+  for (const encoding of ['gbk', 'auto', undefined]) {
+    const options = encoding ? { encoding } : {};
+    await context.Widget.http.get('https://pl.hd.sohu.com/videolist', options);
+    await context.Widget.http.post('https://example.test/api', '{}', options);
+    for (const request of requests.slice(-2)) assert.equal(request.encoding, encoding);
+  }
+  assert.deepEqual(requests.map(request => request.method), ['GET', 'POST', 'GET', 'POST', 'GET', 'POST']);
+  for (const allowRedirects of [undefined, false, true]) {
+    await context.Widget.http.get('https://example.test/redirect', { allow_redirects: allowRedirects });
+    await context.Widget.http.post('https://example.test/redirect', '{}', { allow_redirects: allowRedirects });
+    for (const request of requests.slice(-2)) assert.equal(request.allow_redirects, allowRedirects !== false);
+  }
+});
 
 test('Rex live matrix covers every registered source exactly once', () => {
   const keys = liveCases.map(entry => entry.source);
@@ -37,15 +68,55 @@ test('Rex live selection validates names and preserves explicit order', () => {
 });
 
 test('Rex live skips missing configuration without suppressing other source failures', () => {
-  for (const source of ['tmdb', 'custom']) {
+  for (const source of ['tmdb', 'custom', 'dandan']) {
     const entry = liveCases.find(item => item.source === source);
     assert.match(prepareLiveCase(entry).skipReason, /缺少配置/);
     const env = Object.fromEntries(entry.requires.map(key => [key, 'configured-value']));
     assert.equal(prepareLiveCase(entry, env).skipReason, null);
   }
-  for (const source of ['xigua', 'dandan']) {
+  for (const source of ['xigua', 'sohu']) {
     assert.equal(prepareLiveCase(liveCases.find(item => item.source === source)).skipReason, null);
   }
+});
+
+test('Rex live skips dandan without both nonblank credentials, including explicit source selection', async () => {
+  const [entry] = selectLiveCases('dandan');
+  const cases = [
+    [{}, ['DANDANPLAY_ACCOUNT', 'DANDANPLAY_PASSWORD']],
+    [{ DANDANPLAY_ACCOUNT: 'fixture-account' }, ['DANDANPLAY_PASSWORD']],
+    [{ DANDANPLAY_PASSWORD: 'fixture-password' }, ['DANDANPLAY_ACCOUNT']],
+    [{ DANDANPLAY_ACCOUNT: ' ', DANDANPLAY_PASSWORD: 'fixture-password' }, ['DANDANPLAY_ACCOUNT']],
+    [{ DANDANPLAY_ACCOUNT: 'fixture-account', DANDANPLAY_PASSWORD: '\t ' }, ['DANDANPLAY_PASSWORD']],
+  ];
+  for (const [env, missing] of cases) {
+    const prepared = prepareLiveCase(entry, env);
+    assert.equal(prepared.skipReason, `缺少配置：${missing.join(', ')}`);
+    const results = await runLiveCases([prepared], () => assert.fail('Skipped dandan must not launch its harness or send requests'));
+    assert.equal(results[0].status, 'skip');
+  }
+  const prepared = prepareLiveCase(entry, { DANDANPLAY_ACCOUNT: 'fixture-account', DANDANPLAY_PASSWORD: 'fixture-password' });
+  assert.equal(prepared.skipReason, null);
+  let executions = 0;
+  await runLiveCases([prepared], async selected => {
+    executions++;
+    assert.equal(selected.source, 'dandan');
+    return { source: selected.source, status: 'pass' };
+  });
+  assert.equal(executions, 1);
+});
+
+test('Rex live dandan credentials preserve their values, stay source-scoped, and are redacted', () => {
+  const env = { DANDANPLAY_ACCOUNT: 'fixture@example.test', DANDANPLAY_PASSWORD: ' fixture#password &+= ' };
+  const prepared = prepareLiveCase(selectLiveCases('dandan')[0], env);
+  assert.deepEqual(prepared.params, { dandanplayAccount: env.DANDANPLAY_ACCOUNT, dandanplayPassword: env.DANDANPLAY_PASSWORD });
+  for (const entry of liveCases.filter(entry => entry.source !== 'dandan')) {
+    const params = prepareLiveCase(entry, env).params;
+    assert.equal(params.dandanplayAccount, undefined);
+    assert.equal(params.dandanplayPassword, undefined);
+  }
+  const secrets = Object.values(prepared.params);
+  const report = redactLiveReport({ error: `${secrets[0]}:${secrets[1]}`, logs: [encodeURIComponent(secrets[1])] }, secrets);
+  assert.deepEqual(report, { error: '[REDACTED]:[REDACTED]', logs: ['[REDACTED]'] });
 });
 
 test('Rex live explicitly selected vod and other remain skipped even with configured endpoints', () => {
@@ -82,10 +153,13 @@ test('Rex live JSON reports remain parseable after nested log and credential red
   assert.equal(decoded.results[0].logs[0], '{"image":"https://example.test/[redacted-path]"}');
 });
 
-async function runScenario({ counts = [0, 2], error = false, errorAt = -1, invalid = false, malformedAt = -1, source = 'bilibili', episodeCounts, emptySearch = false, emptyDetail = false, emptySegments = false } = {}) {
+async function runScenario({ counts = [0, 2], error = false, errorAt = -1, invalid = false, malformedAt = -1, source = 'bilibili', episodeCounts, emptySearch = false, emptyDetail = false, emptySegments = false, env = {} } = {}) {
   const calls = [];
   const handlers = [];
-  const config = prepareLiveCase(liveCases.find(item => item.source === source));
+  const initializedEnvs = [];
+  const receivedParams = [];
+  const originalInit = function(value) { initializedEnvs.push(value); return value; };
+  const config = prepareLiveCase(liveCases.find(item => item.source === source), env);
   const makeSegments = values => values.map((count, index) => ({ type: config.platform, url: `https://example.test/${index}`, segment_start: index * 60, segment_end: (index + 1) * 60 }));
   let selectedCounts = counts;
   const response = segmentTime => {
@@ -103,25 +177,33 @@ async function runScenario({ counts = [0, 2], error = false, errorAt = -1, inval
     __rexGlobals: () => ({}),
     __rexRequestDetails: [],
     simplized: value => value,
-    Globals: { init() {}, logBuffer: [] },
+    Globals: { init: originalInit, logBuffer: [] },
     searchDanmu: async params => {
+      receivedParams.push(params);
+      context.Globals.init({ SOURCE_ORDER: params.sourceOrder });
       handlers.push('searchDanmu');
       assert.equal(params.sourceOrder, config.source);
       assert.equal(params.title, config.title);
       return { animes: emptySearch ? [] : [{ animeId: 735, animeTitle: `${config.title}(2021)【剧集】` }] };
     },
     getDetailById: async params => {
+      receivedParams.push(params);
+      context.Globals.init({ SOURCE_ORDER: params.sourceOrder });
       handlers.push('getDetailById');
       assert.equal(params.animeId, 735);
       return emptyDetail ? [] : (episodeCounts || [counts]).map((value, index) => ({ episodeId: 913 + index }));
     },
     getCommentsById: async params => {
+      receivedParams.push(params);
+      context.Globals.init({ SOURCE_ORDER: params.sourceOrder });
       handlers.push('getCommentsById');
       assert.equal(params.commentId, 912 + params.episode);
       selectedCounts = episodeCounts ? episodeCounts[params.episode - 1] : counts;
       return emptySegments ? [] : makeSegments(selectedCounts);
     },
     getDanmuWithSegmentTime: async params => {
+      receivedParams.push(params);
+      context.Globals.init({ SOURCE_ORDER: params.sourceOrder });
       handlers.push('getDanmuWithSegmentTime');
       assert.equal(params.sourceOrder, config.source);
       return response(params.segmentTime);
@@ -130,8 +212,33 @@ async function runScenario({ counts = [0, 2], error = false, errorAt = -1, inval
     getSegmentComment: () => assert.fail('full-chain must use the Forward timeline handler'),
   });
   await vm.runInContext(scenario, context, { timeout: 3000 });
-  return { data: JSON.parse(context.__rexJsc.output), calls, handlers, config };
+  assert.equal(context.Globals.init, originalInit);
+  return { data: JSON.parse(context.__rexJsc.output), calls, handlers, config, initializedEnvs, receivedParams };
 }
+
+test('Rex live passes dandan credentials to every public handler without overriding Globals.init', async () => {
+  const env = { DANDANPLAY_ACCOUNT: 'fixture@example.test', DANDANPLAY_PASSWORD: ' fixture#password ' };
+  const result = await runScenario({ source: 'dandan', counts: [2], env });
+  assertLiveResult(result.data, result.config);
+  assert.equal(result.initializedEnvs.length, 4);
+  for (const initialized of result.initializedEnvs) {
+    assert.deepEqual(initialized, { SOURCE_ORDER: 'dandan' });
+  }
+  for (const params of result.receivedParams) {
+    assert.equal(params.dandanplayAccount, env.DANDANPLAY_ACCOUNT);
+    assert.equal(params.dandanplayPassword, env.DANDANPLAY_PASSWORD);
+  }
+  assert.equal((await runScenario({ source: 'dandan', error: true, env })).data.ok, false);
+  const missing = await runScenario({ source: 'dandan' });
+  assert.equal(missing.data.ok, false);
+  assert.deepEqual(missing.handlers, []);
+  const other = await runScenario({ source: 'xigua', counts: [2], env });
+  for (const initialized of other.initializedEnvs) assert.deepEqual(initialized, { SOURCE_ORDER: 'xigua' });
+  for (const params of other.receivedParams) {
+    assert.equal(params.dandanplayAccount, undefined);
+    assert.equal(params.dandanplayPassword, undefined);
+  }
+});
 
 test('Rex live checks later segments only after a successful empty response', async () => {
   const { data, calls, config } = await runScenario();

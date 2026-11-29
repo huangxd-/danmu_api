@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { parse as parseEnv } from 'dotenv';
 import { assertLiveResult, prepareLiveCase, redactLiveReport, redactLiveText, selectLiveCases } from './rex-jsc-cases.mjs';
@@ -154,11 +155,61 @@ try {
     console.log(formatLiveSummary(results));
     process.exitCode = exitCode;
   } else {
-    const result = run(executable, [bundle], { env });
+    const fixtureRequests = [];
+    const fixtureServer = http.createServer((request, response) => {
+      fixtureRequests.push(request.url);
+      if (request.url === '/redirect') {
+        response.writeHead(302, { location: '/target' });
+        response.end();
+      } else if (request.url === '/target') {
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ message: 'redirect reached' }));
+      } else {
+        response.writeHead(404);
+        response.end();
+      }
+    });
+    let result;
+    try {
+      await new Promise((resolve, reject) => {
+        fixtureServer.once('error', reject);
+        fixtureServer.listen(0, '127.0.0.1', resolve);
+      });
+      const fixtureURL = `http://127.0.0.1:${fixtureServer.address().port}`;
+      result = await runProcess(executable, [bundle, '--http-fixture-url', fixtureURL], { cwd: root, env, timeout: 60000 });
+    } finally {
+      fixtureServer.closeAllConnections();
+      await new Promise(resolve => fixtureServer.close(resolve));
+    }
     const data = parseHarnessResult(result, 'Rex JSC offline');
     if (!data.ok) throw new Error(data.error || 'Unknown JavaScriptCore test failure');
     assert.equal(data.mode, 'offline');
     assertSandboxGlobals(data, 'Rex JSC offline');
+    assert.deepEqual(fixtureRequests, ['/redirect', '/target', '/redirect', '/redirect', '/target', '/redirect']);
+    assert.deepEqual(data.httpTransport, [
+      { status: 200, location: '', body: 'redirect reached', error: null },
+      { status: 302, location: '/target', body: null, error: null },
+      { status: 200, location: '', body: 'redirect reached', error: null },
+      { status: 302, location: '/target', body: null, error: null },
+    ]);
+    assert.deepEqual(data.upstreamCodes, {
+      number: 401, numericString: '0000', enum: 'TOKEN_EXPIRED', login: null, redirectedLogin: null,
+      longCode: null, tokenBody: null, object: null, boolean: null,
+    });
+    const decodedTitle = { title: '风生水起' };
+    assert.deepEqual(data.httpDecoding, {
+      gbk: decodedTitle,
+      gb2312: decodedTitle,
+      auto: decodedTitle,
+      header: decodedTitle,
+      utf8: decodedTitle,
+      autoDefault: decodedTitle,
+      jsonp: 'jsonp({"title":"风生水起"})',
+      lossyUtf8: 'a\uFFFDb',
+      base64: Buffer.from([0xb7, 0xe7, 0xc9, 0xfa, 0xcb, 0xae, 0xc6, 0xf0]).toString('base64'),
+      invalidEncodingRejected: true,
+      invalidGBKRejected: true,
+    });
     assert.deepEqual(data.polyfill, {
       start: '0',
       end: '20',
@@ -183,7 +234,7 @@ try {
     assert.equal(data.finalCount, 1);
     assert.equal(data.finalComment, 'JSC Rex probe');
 
-    console.log('PASS: JavaScriptCore Rex sandbox full-chain test');
+    console.log('PASS: JavaScriptCore Rex sandbox full-chain, HTTP decoding, redirect policy and safe diagnostics');
   }
 } finally {
   fs.rmSync(tempRoot, { recursive: true, force: true });

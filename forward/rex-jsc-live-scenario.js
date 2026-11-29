@@ -62,6 +62,9 @@ globalThis.__rexPostGlobals = __rexGlobals();
   };
   try {
     check(['full-chain', 'search'].includes(config.scope), 'Unsupported live test scope');
+    if (config.source === 'dandan') {
+      check(config.params.dandanplayAccount?.trim() && config.params.dandanplayPassword?.trim(), 'Missing dandanplay account or password');
+    }
     if (config.scope === 'full-chain') {
       output.stage = 'searchDanmu';
       const search = await searchDanmu(params);

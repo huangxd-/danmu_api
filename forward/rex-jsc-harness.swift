@@ -1,4 +1,5 @@
 import Compression
+import CoreFoundation
 import Foundation
 import JavaScriptCore
 
@@ -41,13 +42,56 @@ final class HTTPResultBox: @unchecked Sendable {
     }
 }
 
+final class HTTPRedirectPolicy: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var policies: [Int: Bool] = [:]
+
+    func register(_ task: URLSessionTask, allowRedirects: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        policies[task.taskIdentifier] = allowRedirects
+    }
+
+    func remove(_ task: URLSessionTask) {
+        lock.lock()
+        defer { lock.unlock() }
+        policies.removeValue(forKey: task.taskIdentifier)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        lock.lock()
+        let allowed = policies[task.taskIdentifier] ?? true
+        lock.unlock()
+        completionHandler(allowed ? request : nil)
+    }
+}
+
+let redirectPolicy = HTTPRedirectPolicy()
 let nativeSession: URLSession = {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
     configuration.timeoutIntervalForRequest = 60
     configuration.timeoutIntervalForResource = 90
-    return URLSession(configuration: configuration)
+    return URLSession(configuration: configuration, delegate: redirectPolicy, delegateQueue: nil)
 }()
+
+func safeUpstreamCode(_ body: [String: Any]?, requestURL: URL, responseURL: URL?) -> Any {
+    let authPattern = #"(?i)(?:^|/)(?:login|auth|oauth|oauth2|token|signin)(?:/|$)"#
+    for url in [requestURL, responseURL].compactMap({ $0 }) {
+        if url.path.range(of: authPattern, options: .regularExpression) != nil { return NSNull() }
+    }
+    if body?["token"] != nil || body?["access_token"] != nil || body?["refresh_token"] != nil { return NSNull() }
+    if let number = body?["code"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
+        let value = number.doubleValue
+        return value.isFinite && abs(value) <= 9007199254740991 ? number : NSNull()
+    }
+    if let text = body?["code"] as? String,
+       text.range(of: #"^(?:-?[0-9]{1,16}|[A-Z][A-Z0-9_]{0,31})$"#, options: .regularExpression) != nil {
+        return text
+    }
+    return NSNull()
+}
 
 func inflateZlib(_ data: Data) -> Data? {
     guard !data.isEmpty else { return Data() }
@@ -75,7 +119,24 @@ func inflateZlib(_ data: Data) -> Data? {
     return nil
 }
 
-func parseHTTPData(_ data: Data, options: [String: Any]) -> Any {
+func decodeHTTPText(_ data: Data, encodingName: String) throws -> String {
+    let normalized = encodingName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if normalized == "utf-8" || normalized == "utf8" {
+        return String(decoding: data, as: UTF8.self)
+    }
+    let charset = ["gbk", "gb2312"].contains(normalized) ? "gb18030" : normalized
+    let cfEncoding = CFStringConvertIANACharSetNameToEncoding(charset as CFString)
+    guard cfEncoding != kCFStringEncodingInvalidId else {
+        throw NSError(domain: "RexHTTPDecoding", code: 1, userInfo: [NSLocalizedDescriptionKey: "Unsupported HTTP text encoding: \(encodingName)"])
+    }
+    let encoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cfEncoding))
+    guard let text = String(data: data, encoding: encoding) else {
+        throw NSError(domain: "RexHTTPDecoding", code: 2, userInfo: [NSLocalizedDescriptionKey: "Unable to decode HTTP response as \(encodingName)"])
+    }
+    return text
+}
+
+func parseHTTPData(_ data: Data, options: [String: Any], textEncodingName: String? = nil) throws -> Any {
     if options["base64Data"] as? Bool == true {
         return data.base64EncodedString()
     }
@@ -86,13 +147,14 @@ func parseHTTPData(_ data: Data, options: [String: Any]) -> Any {
         }
         return text
     }
-    if let decoded = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) {
+    let requestedEncoding = (options["encoding"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let encodingName = requestedEncoding.flatMap { $0.isEmpty || $0 == "auto" ? nil : $0 }
+        ?? textEncodingName ?? "utf-8"
+    let text = try decodeHTTPText(data, encodingName: encodingName)
+    if let decoded = try? JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed]) {
         return decoded
     }
-    if let text = String(data: data, encoding: .utf8) {
-        return text
-    }
-    return data.base64EncodedString()
+    return text
 }
 
 func performNativeHTTP(payloadJSON: String) -> String {
@@ -131,6 +193,8 @@ func performNativeHTTP(payloadJSON: String) -> String {
         box.store(data: data, response: response, error: error)
         semaphore.signal()
     }
+    redirectPolicy.register(task, allowRedirects: payload["allow_redirects"] as? Bool != false)
+    defer { redirectPolicy.remove(task) }
     task.resume()
 
     if semaphore.wait(timeout: .now() + timeout + 5) == .timedOut {
@@ -151,22 +215,22 @@ func performNativeHTTP(payloadJSON: String) -> String {
         headers[String(describing: name).lowercased()] = String(describing: value)
     }
 
-    let jsonBody = (data?.count ?? 0) < 4096
-        ? (try? JSONSerialization.jsonObject(with: data ?? Data())) as? [String: Any] : nil
-    let responsePayload: [String: Any] = [
-        "data": parseHTTPData(data ?? Data(), options: payload),
-        "upstreamCode": jsonBody?["code"] ?? NSNull(),
-        "bytes": data?.count ?? 0,
-        "status": httpResponse.statusCode,
-        "statusCode": httpResponse.statusCode,
-        "headers": headers,
-        "finalUrl": httpResponse.url?.absoluteString ?? urlString
-    ]
     do {
+        let parsedData = try parseHTTPData(data ?? Data(), options: payload, textEncodingName: httpResponse.textEncodingName)
+        let jsonBody = (data?.count ?? 0) < 4096 ? parsedData as? [String: Any] : nil
+        let responsePayload: [String: Any] = [
+            "data": parsedData,
+            "upstreamCode": safeUpstreamCode(jsonBody, requestURL: url, responseURL: httpResponse.url),
+            "bytes": data?.count ?? 0,
+            "status": httpResponse.statusCode,
+            "statusCode": httpResponse.statusCode,
+            "headers": headers,
+            "finalUrl": httpResponse.url?.absoluteString ?? urlString
+        ]
         let responseData = try JSONSerialization.data(withJSONObject: responsePayload, options: [])
         return String(data: responseData, encoding: .utf8)!
     } catch {
-        return errorPayload("unable to serialize HTTP response: \(error.localizedDescription)")
+        return errorPayload("unable to decode or serialize HTTP response: \(error.localizedDescription)")
     }
 }
 
@@ -193,6 +257,62 @@ if let liveFlag = CommandLine.arguments.firstIndex(of: "--live") {
         guard liveCase != nil else { fail("invalid live case JSON") }
     } catch {
         fail("unable to load live case JSON")
+    }
+}
+
+var httpDecodingResults: [String: Any] = [:]
+var httpTransportResults: [[String: Any]] = []
+var upstreamCodeResults: [String: Any] = [:]
+if liveCase == nil {
+    do {
+        let titleBytes = Data([0xb7, 0xe7, 0xc9, 0xfa, 0xcb, 0xae, 0xc6, 0xf0])
+        let gbkJSON = Data("{\"title\":\"".utf8) + titleBytes + Data("\"}".utf8)
+        let utf8JSON = Data("{\"title\":\"风生水起\"}".utf8)
+        let jsonp = Data("jsonp(".utf8) + gbkJSON + Data(")".utf8)
+        httpDecodingResults = [
+            "gbk": try parseHTTPData(gbkJSON, options: ["encoding": "gbk"], textEncodingName: "utf-8"),
+            "gb2312": try parseHTTPData(gbkJSON, options: ["encoding": "GB2312"]),
+            "auto": try parseHTTPData(gbkJSON, options: ["encoding": "auto"], textEncodingName: "GBK"),
+            "header": try parseHTTPData(gbkJSON, options: [:], textEncodingName: "GBK"),
+            "utf8": try parseHTTPData(utf8JSON, options: [:]),
+            "autoDefault": try parseHTTPData(utf8JSON, options: ["encoding": "auto"]),
+            "jsonp": try parseHTTPData(jsonp, options: ["encoding": "gbk"]),
+            "lossyUtf8": try parseHTTPData(Data([0x61, 0xff, 0x62]), options: [:]),
+            "base64": try parseHTTPData(titleBytes, options: ["base64Data": true, "encoding": "unknown"]),
+            "invalidEncodingRejected": (try? parseHTTPData(utf8JSON, options: ["encoding": "unknown"])) == nil,
+            "invalidGBKRejected": (try? parseHTTPData(Data([0x81]), options: ["encoding": "gbk"])) == nil
+        ]
+        let publicURL = URL(string: "https://example.test/api/status")!
+        let loginURL = URL(string: "https://example.test/api/v2/login")!
+        upstreamCodeResults = [
+            "number": safeUpstreamCode(["code": 401], requestURL: publicURL, responseURL: nil),
+            "numericString": safeUpstreamCode(["code": "0000"], requestURL: publicURL, responseURL: nil),
+            "enum": safeUpstreamCode(["code": "TOKEN_EXPIRED"], requestURL: publicURL, responseURL: nil),
+            "login": safeUpstreamCode(["code": "OK"], requestURL: loginURL, responseURL: nil),
+            "redirectedLogin": safeUpstreamCode(["code": "OK"], requestURL: publicURL, responseURL: loginURL),
+            "longCode": safeUpstreamCode(["code": String(repeating: "A", count: 64)], requestURL: publicURL, responseURL: nil),
+            "tokenBody": safeUpstreamCode(["code": "OK", "token": "fixture-token"], requestURL: publicURL, responseURL: nil),
+            "object": safeUpstreamCode(["code": ["secret": "fixture-secret"]], requestURL: publicURL, responseURL: nil),
+            "boolean": safeUpstreamCode(["code": true], requestURL: publicURL, responseURL: nil)
+        ]
+        if let flag = CommandLine.arguments.firstIndex(of: "--http-fixture-url"), CommandLine.arguments.count > flag + 1 {
+            let baseURL = CommandLine.arguments[flag + 1]
+            for policy in [nil, false, true, false] as [Bool?] {
+                var payload: [String: Any] = ["method": "GET", "url": baseURL + "/redirect", "timeout": 5000]
+                if let policy { payload["allow_redirects"] = policy }
+                let response = try JSONSerialization.jsonObject(with: Data(performNativeHTTP(payloadJSON: jsJSONLiteral(payload)).utf8)) as! [String: Any]
+                let headers = response["headers"] as? [String: String] ?? [:]
+                let body = response["data"] as? [String: Any]
+                httpTransportResults.append([
+                    "status": response["status"] ?? NSNull(),
+                    "location": headers["location"] ?? "",
+                    "body": body?["message"] ?? NSNull(),
+                    "error": response["error"] ?? NSNull()
+                ])
+            }
+        }
+    } catch {
+        fail("HTTP decoding fixture failed: \(error.localizedDescription)")
     }
 }
 
@@ -303,6 +423,8 @@ Widget.http = {
                 url: finalUrl,
                 headers: options.headers || {},
                 timeout: Number(options.timeout) || 30000,
+                allow_redirects: options.allow_redirects !== false,
+                encoding: options.encoding,
                 base64Data: options.base64Data === true,
                 zlibMode: options.zlibMode === true
             });
@@ -324,6 +446,8 @@ Widget.http = {
                 headers: options.headers || {},
                 body: payload,
                 timeout: Number(options.timeout) || 30000,
+                allow_redirects: options.allow_redirects !== false,
+                encoding: options.encoding,
                 base64Data: options.base64Data === true,
                 zlibMode: options.zlibMode === true
             });
@@ -408,6 +532,9 @@ const __rexParams = {
         globalThis.__rexJsc.output = JSON.stringify({
             ok: true,
             mode: "offline",
+            httpDecoding: \(jsJSONLiteral(httpDecodingResults)),
+            httpTransport: \(jsJSONLiteral(httpTransportResults)),
+            upstreamCodes: \(jsJSONLiteral(upstreamCodeResults)),
             preGlobals: globalThis.__rexPreGlobals,
             postGlobals: globalThis.__rexPostGlobals,
             polyfill: {

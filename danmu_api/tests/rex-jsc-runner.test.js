@@ -34,6 +34,25 @@ test('Rex live rejects invalid CLI concurrency before launching a build or harne
   assert.match(missing.stderr, /incomplete option/);
 });
 
+test('Rex live CLI lists dandan as skipped until both credentials are supplied without exposing them', () => {
+  const launcher = new URL('../../forward/rex-jsc-check.mjs', import.meta.url);
+  for (const [account, password, missing] of [
+    ['', '', 'DANDANPLAY_ACCOUNT, DANDANPLAY_PASSWORD'],
+    ['fixture-account', '', 'DANDANPLAY_PASSWORD'],
+    ['', 'fixture-password', 'DANDANPLAY_ACCOUNT'],
+    ['fixture-account', '   ', 'DANDANPLAY_PASSWORD'],
+    ['fixture-account', 'fixture-password', null],
+  ]) {
+    const result = spawnSync(process.execPath, [launcher.pathname, '--live', '--sources', 'dandan', '--list'], {
+      encoding: 'utf8',
+      env: { ...process.env, DANDANPLAY_ACCOUNT: account, DANDANPLAY_PASSWORD: password },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), `dandan: full-chain${missing ? ` — SKIP: 缺少配置：${missing}` : ''}`);
+    assert.doesNotMatch(result.stdout + result.stderr, /fixture-account|fixture-password/);
+  }
+});
+
 test('Rex live pool enforces its default limit and reports original order after reverse completion', async () => {
   const cases = Array.from({ length: 6 }, (_, index) => entry(String(index)));
   const gates = cases.map(() => deferred());

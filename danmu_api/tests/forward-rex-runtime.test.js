@@ -6,19 +6,20 @@ import assert from 'node:assert';
 import vm from 'node:vm';
 import fs from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 
 const root = new URL('../../', import.meta.url);
 const bundleFile = new URL('../../dist/logvar-danmu.js', import.meta.url);
 const silentConsole = { log() {}, info() {}, warn() {}, error() {}, debug() {} };
 
 // 构造一个尽量接近 Rex 的沙箱：只有 Widget、console 等宿主对象，没有 URLSearchParams。
-async function loadRexRuntime() {
-  execFileSync(process.execPath, ['build-forward-widget.js'], {
+async function loadRexRuntime(debug = false) {
+  execFileSync(process.execPath, ['build-forward-widget.js', ...(debug ? ['--debug'] : [])], {
     cwd: root,
     timeout: 30000,
     stdio: 'pipe',
   });
-  const bundle = await fs.readFile(bundleFile, 'utf8');
+  const bundle = await fs.readFile(debug ? new URL('../../dist/logvar-danmu.debug.js', import.meta.url) : bundleFile, 'utf8');
   const storage = new Map();
   const context = vm.createContext({
     console: silentConsole,
@@ -39,6 +40,48 @@ async function loadRexRuntime() {
   new vm.Script(bundle, { filename: 'logvar-danmu.js' }).runInContext(context, { timeout: 5000 });
   return context;
 }
+
+test('Rex release/debug 两源搜索保留 HTTP 状态、有限重试和埋堆堆签名协议', async () => {
+  for (const debug of [false, true]) {
+    const context = await loadRexRuntime(debug);
+    const xigua = vm.runInContext('new XiguaSource()', context);
+    const maiduidui = vm.runInContext('new MaiduiduiSource()', context);
+    vm.runInContext('Globals.init({ LOG_LEVEL: "error" })', context);
+    const searchHTML = '<section class="search-section"><h2 class="search-section-title">相关视频</h2><div class="s-long-video-card"><div class="s-long-video"><a href="/video/1"><h3 class="s-long-video-info-title"><span title="大宋提刑官"></span></h3></a></div></div></div></div>';
+    let requests = 0;
+    context.Widget.http.get = async (url, options) => {
+      requests++;
+      assert.equal(url, 'https://m.ixigua.com/s/大宋提刑官');
+      assert.equal(options.bypassCache, requests > 1);
+      return { statusCode: requests === 1 ? 500 : 200, data: requests === 1 ? 'Internal Server Error' : searchHTML };
+    };
+    assert.equal((await xigua.search('大宋提刑官'))[0].name, '大宋提刑官');
+    assert.equal(requests, 2);
+    requests = 0;
+    context.Widget.http.get = async () => {
+      requests++;
+      return { status: 500, data: 'Internal Server Error' };
+    };
+    assert.equal((await xigua.search('大宋提刑官')).length, 0);
+    assert.equal(requests, 2);
+    requests = 0;
+    let statusCode = 200;
+    context.Widget.http.post = async (url, body) => {
+      requests++;
+      assert.equal(url, 'https://www.mddcloud.com.cn/oweApi/search/searchAllResultNew');
+      const payload = JSON.parse(body);
+      const signature = createHash('md5').update(`time:${payload.time}|privateKey:8a4af424bd714be5b2baacbe3cf5bbbe0131effeb92e99356ef1662884558f28|data:keyWord=寻秦记&`).digest('hex');
+      assert.equal(payload.sign, signature);
+      return { statusCode, data: { msgType: 0, status: true, data: { searchResultList: [] } } };
+    };
+    assert.equal((await maiduidui.search('寻秦记')).length, 0);
+    assert.equal(requests, 1);
+    statusCode = 503;
+    assert.equal((await maiduidui.search('寻秦记')).length, 0);
+    assert.equal(requests, 2);
+    assert.match(vm.runInContext('Globals.logBuffer.map(entry => entry.message).join("\\n")', context), /搜索 HTTP 503/);
+  }
+});
 
 test('Rex 运行时缺少 URLSearchParams 时 Forward 仍能完成解析与序列化', async () => {
   const context = await loadRexRuntime();
@@ -75,6 +118,59 @@ test('Rex 运行时缺少 URLSearchParams 时 Forward 仍能完成解析与序�
     size: 3,
     fromUrl: '2',
   });
+});
+
+test('Rex 搜狐无 TextEncoder 时仍完成签名搜索、中文分集和弹幕全链路', async () => {
+  const context = await loadRexRuntime();
+  const fixedTime = 1795920308501;
+  vm.runInContext(`Date.now = () => ${fixedTime}; Math.random = () => 0.25;`, context);
+  for (const name of ['TextEncoder', 'TextDecoder', 'Buffer', 'fetch']) {
+    assert.equal(vm.runInContext(`typeof ${name}`, context), 'undefined');
+  }
+  const requested = [];
+  const hash = value => createHash('md5').update(value).digest('hex');
+  context.Widget.http.get = async (url, options = {}) => {
+    const request = new URL(url);
+    requested.push(request.hostname);
+    if (request.hostname === 'm.so.tv.sohu.com') {
+      assert.equal(request.searchParams.get('key'), '风生水起');
+      const fingerprint = hash(`sohu-0.25${fixedTime}`);
+      assert.equal(request.searchParams.get('fpc'), fingerprint);
+      assert.equal(request.searchParams.get('timeStamp'), String(fixedTime));
+      assert.equal(request.searchParams.get('code'), hash(`${fixedTime}${fingerprint}vxWaXm3C5SA9&fpc`));
+      return { data: { data: { items: [{ aid: '10019021', album_name: '风生水起', year: 2026, type_name: '电视剧' }] } } };
+    }
+    if (request.hostname === 'pl.hd.sohu.com') {
+      assert.equal(options.encoding, 'gbk');
+      assert.equal(request.searchParams.get('playlistid'), '10019021');
+      return { data: JSON.stringify({ videos: [{ vid: '10832161', name: '风生水起第1集', playLength: 600, url_html5: 'https://tv.sohu.com/v/10832161.html' }] }) };
+    }
+    if (request.hostname === 'tv.sohu.com') {
+      return { data: '<script>var vid="10832161";</script><input id="aid" value="10019021">' };
+    }
+    assert.equal(request.hostname, 'api.danmu.tv.sohu.com');
+    assert.equal(request.searchParams.get('vid'), '10832161');
+    assert.equal(request.searchParams.get('aid'), '10019021');
+    assert.equal(request.searchParams.get('time_begin'), '0');
+    assert.equal(request.searchParams.get('time_end'), '300');
+    return { data: { info: { comments: [{ i: '1', v: 28, c: '这么晚了，要去哪', t: { p: 1, c: '16777215' } }] } } };
+  };
+  const params = { title: '风生水起', type: 'tv', season: 1, episode: 1, sourceOrder: 'sohu' };
+  const search = await context.searchDanmu(params);
+  assert.equal(search.animes.length, 1);
+  const episodes = await context.getDetailById({ ...params, animeId: search.animes[0].animeId });
+  assert.equal(episodes.length, 1);
+  assert.match(episodes[0].episodeTitle, /风生水起第1集/);
+  const segments = await context.getCommentsById({ ...params, commentId: episodes[0].episodeId });
+  assert.equal(segments.length, 2);
+  const result = await context.getDanmuWithSegmentTime({ ...params, segmentTime: 0 });
+  assert.equal(result.count, 1);
+  assert.equal(result.comments[0].m, '这么晚了，要去哪');
+  assert.match(result.comments[0].p, /^28\.00,/);
+  assert.deepEqual(requested, ['m.so.tv.sohu.com', 'pl.hd.sohu.com', 'tv.sohu.com', 'pl.hd.sohu.com', 'api.danmu.tv.sohu.com']);
+  for (const name of ['TextEncoder', 'TextDecoder', 'Buffer', 'fetch']) {
+    assert.equal(vm.runInContext(`typeof ${name}`, context), 'undefined');
+  }
 });
 
 test('Rex 运行时 B站/红果共用的凭据遮罩不再依赖宿主 URLSearchParams', async () => {

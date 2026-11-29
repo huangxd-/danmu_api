@@ -21,7 +21,6 @@ const uiModules = [
   './ui/js/pushdanmu.js',
   './ui/js/systemsettings.js',
   './utils/local-redis-util.js',
-  './utils/bangumi-data-util.js',
   'danmu_api/ui/template.js',
   'danmu_api/ui/css/base.css.js',
   'danmu_api/ui/css/components.css.js',
@@ -33,8 +32,7 @@ const uiModules = [
   'danmu_api/ui/js/apitest.js',
   'danmu_api/ui/js/pushdanmu.js',
   'danmu_api/ui/js/systemsettings.js',
-  'danmu_api/utils/local-redis-util.js',
-  'danmu_api/utils/bangumi-data-util.js'
+  'danmu_api/utils/local-redis-util.js'
 ];
 
 let customPolyfillContent = fs.readFileSync('forward/custom-polyfill.js', 'utf8');
@@ -47,6 +45,7 @@ const forwardRuntimeCompatPlugin = {
   name: 'forward-runtime-compat',
   setup(build) {
     const danAnyModulePath = path.resolve('danmu_api/utils/dan-any.js');
+    const bangumiDataModulePath = path.resolve('danmu_api/utils/bangumi-data-util.js');
     const localSourceModulePath = path.resolve('danmu_api/sources/local.js');
     const localStoreModulePath = path.resolve('danmu_api/utils/local-danmu-store.js');
 
@@ -56,6 +55,11 @@ const forwardRuntimeCompatPlugin = {
     build.onResolve({ filter: /(?:^|[\\/])dan-any\.js$/ }, (args) => {
       if (path.resolve(args.resolveDir, args.path) !== danAnyModulePath) return;
       return { path: 'dan-any', namespace: 'forward-optional-modules' };
+    });
+
+    build.onResolve({ filter: /(?:^|[\\/])bangumi-data-util\.js$/ }, (args) => {
+      if (path.resolve(args.resolveDir, args.path) !== bangumiDataModulePath) return;
+      return { path: 'bangumi-data', namespace: 'forward-optional-modules' };
     });
 
     // Uploaded files belong to the API server's filesystem/Redis. Forward has
@@ -127,6 +131,11 @@ const forwardRuntimeCompatPlugin = {
       `
     }));
 
+    build.onLoad({ filter: /^bangumi-data$/, namespace: 'forward-optional-modules' }, () => ({
+      loader: 'js',
+      contents: `export async function searchBangumiData() { return []; }`
+    }));
+
     build.onLoad({ filter: /^local-source$/, namespace: 'forward-optional-modules' }, () => ({
       loader: 'js',
       contents: `
@@ -168,9 +177,8 @@ const forwardRuntimeCompatPlugin = {
           name: 'exclude-ui-modules',
           setup(build) {
             // 拦截对UI相关模块的导入
-            build.onResolve({ filter: /.*ui.*\.(css|js)$|.*template\.js$|.*local-redis-util\.js$|.*bangumi-data-util\.js$/ }, (args) => {
-              // 直接匹配 bangumi-data-util.js 和 local-redis-util.js
-              if (args.path.includes('bangumi-data-util.js') || args.path.includes('local-redis-util.js')) {
+            build.onResolve({ filter: /.*ui.*\.(css|js)$|.*template\.js$|.*local-redis-util\.js$/ }, (args) => {
+              if (args.path.includes('local-redis-util.js')) {
                 return { path: args.path, external: true };
               }
               if (uiModules.some(uiModule => args.path.includes(uiModule.replace('./', '').replace('../', '')))) {
@@ -202,8 +210,7 @@ const forwardRuntimeCompatPlugin = {
                 // large single-line dictionaries (for example, opencc-js).
                 const excludedLineFragments = [
                   'setLocalRedisKey',
-                  'updateLocalRedisCaches',
-                  'bangumi-data-util.js'
+                  'updateLocalRedisCaches'
                 ];
                 outputContent = outputContent
                   .split(/\r?\n/)
