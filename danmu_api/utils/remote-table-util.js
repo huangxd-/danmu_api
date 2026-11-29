@@ -122,13 +122,21 @@ export function createRemoteTableLoader({
   }
 
   async function cachePaths() {
-    if (typeof process === 'undefined' || typeof process.cwd !== 'function') return null;
-    const { default: path } = await import('node:path');
-    const dir = path.join(process.cwd(), '.cache');
-    return {
-      dir,
-      file: path.join(dir, cacheFileName),
-    };
+    if (globalThis.__FORWARD_WIDGET__ === true) return null;
+    else {
+      if (typeof process === 'undefined' || typeof process.cwd !== 'function') return null;
+      const { default: path } = await import('node:path');
+      const dir = path.join(process.cwd(), '.cache');
+      return { dir, file: path.join(dir, cacheFileName) };
+    }
+  }
+
+  async function diskFileSystem() {
+    if (globalThis.__FORWARD_WIDGET__ === true) {
+      throw new Error('Forward does not support filesystem caches');
+    } else {
+      return (await import('node:fs/promises')).default;
+    }
   }
 
   async function saveDisk(url, text) {
@@ -137,7 +145,7 @@ export function createRemoteTableLoader({
     try {
       const paths = await cachePaths();
       if (!paths) return;
-      const { default: fs } = await import('node:fs/promises');
+      const fs = await diskFileSystem();
       await fs.mkdir(paths.dir, { recursive: true });
       const suffix = `${process.pid || 'current'}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
       tempFile = `${paths.file}.${suffix}`;
@@ -147,7 +155,7 @@ export function createRemoteTableLoader({
     } catch (error) {
       remoteLog('warn', `写入磁盘缓存失败（当前内存规则仍有效）: ${error?.message || error}`);
       try {
-        const { default: fs } = await import('node:fs/promises');
+        const fs = await diskFileSystem();
         if (tempFile) await fs.unlink(tempFile);
       } catch {
         // Best-effort cache cleanup.
@@ -162,7 +170,7 @@ export function createRemoteTableLoader({
     try {
       const paths = await cachePaths();
       if (!paths) return false;
-      const { default: fs } = await import('node:fs/promises');
+      const fs = await diskFileSystem();
       const cache = JSON.parse(await fs.readFile(paths.file, 'utf8'));
       if (cache.url !== url || typeof cache.text !== 'string') return false;
       const parsed = parseText(cache.text);

@@ -2,16 +2,20 @@ import { globals } from '../configs/globals.js';
 import { log } from './log-util.js'
 import { Anime } from "../models/dandan-model.js";
 import { simpleHash } from "./codec-util.js";
-import { loadFavorites, resolveFavoriteForSearchKeyword, saveFavorites } from "./favorite-util.js";
+import { loadFavorites, resolveFavoriteForSearchKeyword, saveFavorites, stripSeasonSuffix, acceptsFavoriteRequest } from "./favorite-util.js";
 import { bumpTraceSequence, getTraceRecords, replaceTraceRecords } from "./pipeline-trace.js";
 let fs, path;
 let nodeModulesPromise;
 async function loadFileCacheModules() {
-  nodeModulesPromise ||= Promise.all([import('fs'), import('path')]).catch(error => {
-    nodeModulesPromise = null;
-    throw error;
-  });
-  [fs, path] = await nodeModulesPromise;
+  if (globalThis.__FORWARD_WIDGET__ === true) {
+    throw new Error('Forward does not support filesystem caches');
+  } else {
+    nodeModulesPromise ||= Promise.all([import('fs'), import('path')]).catch(error => {
+      nodeModulesPromise = null;
+      throw error;
+    });
+    [fs, path] = await nodeModulesPromise;
+  }
 }
 
 // =====================
@@ -291,8 +295,8 @@ export function resolveEpisodeContextById(id, detailStore = null) {
     return null;
 }
 // 检查搜索缓存是否有效（未过期）
-export function isSearchCacheValid(keyword) {
-    if (resolveFavoriteForSearchKeyword(keyword)) {
+export function isSearchCacheValid(keyword, year = null) {
+    if (resolveFavoriteForSearchKeyword(keyword, year)) {
         return true;
     }
 
@@ -315,9 +319,9 @@ export function isSearchCacheValid(keyword) {
 }
 
 // 获取搜索缓存
-export function getSearchCache(keyword, detailsMap = null) {
+export function getSearchCache(keyword, detailsMap = null, year = null) {
     // 收藏剧集永久缓存优先命中（无 TTL、无数量上限）
-    const favorite = resolveFavoriteForSearchKeyword(keyword);
+    const favorite = resolveFavoriteForSearchKeyword(keyword, year);
     if (favorite) {
         const favoriteEntry = favorite.entry;
         log("info", `[cache] Using favorite cache for "${keyword}"`);
@@ -329,7 +333,7 @@ export function getSearchCache(keyword, detailsMap = null) {
         return favoriteEntry.results;
     }
 
-    if (isSearchCacheValid(keyword)) {
+    if (isSearchCacheValid(keyword, year)) {
         log("info", `[cache] Using search cache for "${keyword}"`);
         const cached = globals.searchCache.get(keyword);
 
@@ -342,6 +346,48 @@ export function getSearchCache(keyword, detailsMap = null) {
         return cached.results;
     }
     return null;
+}
+
+export function getExactMatchCache(key, detailsMap, year = null, season = null) {
+    const storedFavorite = globals.favoriteCache.get(key);
+    const favorite = acceptsFavoriteRequest(key, storedFavorite, year, season) ? storedFavorite : null;
+    const entry = favorite || globals.searchCache.get(key);
+    if (!entry || !Array.isArray(entry.results)) return null;
+    if (!favorite && (!Number.isFinite(entry.timestamp) || Date.now() - entry.timestamp > globals.searchCacheMinutes * 60000)) return null;
+    for (const anime of Array.isArray(entry.details) ? entry.details : []) storeAnimeDetail(detailsMap, anime);
+    return { results: entry.results, favorite: Boolean(favorite) };
+}
+
+export function matchSearchCacheKey(title, year, season) {
+    return JSON.stringify(['match', title, year, season]);
+}
+
+export function setMatchSearchCache(title, year, season, results, detailsMap, aliases = []) {
+    const key = matchSearchCacheKey(title, year, season);
+    setSearchCache(key, results, detailsMap);
+    const cached = globals.searchCache.get(key);
+    if (cached) {
+        cached.matchCacheTitle = title;
+        cached.matchCacheAliases = [...new Set(aliases.filter(Boolean))];
+        cached.matchRequestYear = year;
+    }
+}
+
+export function removeRelatedSearchCaches(keyword, { matchOnly = false, searchTitle = null } = {}) {
+    const title = stripSeasonSuffix(keyword);
+    const relatedTitles = new Set([title, searchTitle].filter(Boolean));
+    if (!matchOnly) {
+        for (const cached of globals.searchCache.values()) {
+            if (cached.matchCacheAliases?.includes(title) && cached.matchCacheTitle) relatedTitles.add(cached.matchCacheTitle);
+            if (cached.searchCacheAliases?.includes(title) && cached.searchCacheTitle) relatedTitles.add(cached.searchCacheTitle);
+        }
+    }
+    for (const [key, cached] of globals.searchCache) {
+        if (cached.matchCacheTitle === title || cached.matchCacheAliases?.includes(title)
+            || (!matchOnly && (relatedTitles.has(cached.searchCacheTitle) || cached.searchCacheAliases?.includes(title) || relatedTitles.has(stripSeasonSuffix(key))))) {
+            globals.searchCache.delete(key);
+        }
+    }
 }
 
 // 设置搜索缓存

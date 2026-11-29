@@ -99,6 +99,15 @@ LogVar 弹幕 API 服务器
   - 配置redis可持久化原有查询信息和永久收藏；搜索结果与弹幕缓存仍只保存在实例内存中，不会写入 Redis
   - 本地和Docker部署支持实时保存缓存到文件（挂载.cache目录即可）
 - **部署支持**：支持本地运行、Docker 容器化、Vercel 一键部署、Netlify 一键部署、EdgeOne Makers 一键部署、Cloudflare 一键部署、Hugging Face Spaces部署和 Docker 一键启动。
+- **续季首播年份兼容**：`POST /api/v2/match` 默认兼容 Plex / Sonarr 等文件名沿用整部剧首播年份的情况，例如 `Classroom of the Elite (2017) - S03E01` 对应第三季 `(2024)`。仅在原匹配流程全部失败后尝试，要求剧名或别名一致、季号一致、目标集有明确集号，且候选年份晚于文件名年份。支持 `S03`、`Season 3`、`3rd Season`、`第三季`、Unicode 罗马数字等季号；主标题与别名的明确季号有冲突时拒绝补偿，普通别名中的数字不作为季号。分集本身标明其他季或多个冲突季号时也会排除，不把重复平台链接或综艺上中下期当作新集。类型或标题中的电影、剧场版、特别篇、外传等标记不能借基础别名绕过；请求本身是“电影少女”等完整剧名且候选一致时不按标题关键词误排除。英文名需要源提供对应别名或使用现有中文翻译功能。不增加搜索或 AI 调用，也不会替换已有命中结果。
+  - 多个不同年份的合格候选仍返回未匹配，确认歧义后立即停止扫描；接口详情中的候选数是停止前确认的数量，不代表全部结果。同一年份的多个源按现有平台和手动优选规则选择。补偿仅对目标季集生效，不扩展跨季顺延，不作用于第一季、显式季集映射目标或当前季有手动集数偏移的请求。歧义场景可通过 `AUTO_MATCH_MAPPING_TABLE` 指定目标剧名、年份和季集；年份不是作品唯一标识，单个新版候选或同年同名的不同版本仍不能完全排除误匹配。
+- **媒体库剧集文件名**：`POST /api/v2/match` 在中文翻译和源搜索之前，清理 `Title (2019) - S01E01`、`Title（2019） S01E01`、`Title - S01E01` 的末尾年份和独立分隔符。年份仍作为匹配条件保留；`The Office (US)`、`Dr. Stone`、`Spider-Man`、`86` 等剧名内容不删除，多年份歧义不猜测，电影和原点号命名不改。翻译关闭或失败时同样用干净标题搜索；`TITLE_NOISE_FILTER` 仍在翻译后执行。
+  - 优先保留处理后标题的历史上下文：翻译成功时先查译名；未翻译时，季集映射、手动选择和缓存先查旧标题经过杂音过滤、繁转简后的键，随后才兼容旧原始名与新干净名。剧名映射仍按翻译后、过滤前标题查表；目标只读取自己的偏好，不继承原剧默认选择。旧显式同季选择仍可覆盖映射，原始名默认选择不能挡住处理后标题的显式选择。请求 `@平台` 和按播放器原名查平台规则的行为不变。
+  - 兼容键只查本地配置与缓存，不重新发送脏标题给 TMDB 或源站；复用旧同季及不带季号的精确收藏/普通缓存，普通缓存缺集时保留同一旧标题下连续后续季的拼接，收藏缺集仍不联网。不同旧标题的缓存不混合，其他季收藏不作为同季兼容兜底。季集映射仅按实际命中输入键保留收藏标记，不把原剧收藏当作目标候选。
+  - 带年份且季集大于零的普通匹配按“查询标题、年份、季”保留隔离内存缓存，括号与点号命名共用此机制；电影、显式季集映射目标不启用。普通缓存须在年份允许的候选中确认目标集，不能让另一版本的集数掩盖缺集；当前季有手动偏移时使用偏移后的实际目标。AI 已启用且旧缓存按原规则可用时仍交给原 AI 流程，不在缓存层新增年份否决；这保留历史行为，并不保证 AI 选中的作品年份正确。缓存不足时重新搜索，旧详情不覆盖新搜索详情。隔离条目共用既有 TTL、500 条上限及清空机制，不持久化、不迁移旧数据；缓存接近上限时可能更早淘汰旧条目。
+  - 按文件名收藏与自动匹配共用旧剧名映射兼容顺序。无显式剧名映射、且带年份和正常季集的文件名收藏使用 `剧名 (年份)` 区分版本，并优先复用已有旧完整名或可确认同年的收藏键，不重复创建或重置刷新计划；显式映射目标仍使用目标名，手动 `keyword` 新增仍保持整剧语义。文件名收藏附带可选 `fileIdentity`（查询剧名、文件年份，以及分季收藏的季号），随原收藏存储保存，恢复和刷新时保留。旧 `_S季号` 键的季约束始终有效，当前季精确收藏先于整剧收藏，不能按插入顺序跨季命中；整剧收藏不因按某季文件名重存而缩为单季。旧数据无须迁移，仅再次按文件名收藏并确认身份时补充字段。
+  - 删除年份收藏会清理对应隔离快照及共享普通缓存，保留其他年份的隔离快照和收藏；删除旧标题收藏同样通过关联信息清理干净标题普通缓存。成功强制刷新使相关旧隔离快照失效，空结果刷新不清空旧隔离快照。缓存关联按元数据中的完整标题与旧标题键处理，不按相似前缀删除其他剧。无年份普通搜索以及未补充身份的旧收藏保留既有行为，不承诺所有历史收藏都能自动消歧。
+  - 已绑定文件身份的收藏刷新先校验后写入：必须确认原剧名、已收藏季度和每季原版本年份，允许同版本换源及新增分集；续季首播年份兼容沿用明确季号、标题/别名及分集校验。其他年份、错季、无年份或多版本歧义不能覆盖旧快照，整剧刷新缺失已收藏季度也会保留旧快照并返回失败；不自动扩展到未收藏的新季。校验失败不改写搜索缓存；刷新期间收藏被删除或替换则返回冲突。未绑定身份的旧手动收藏刷新保持原行为。
 - **手动选择记忆**：支持记住之前搜索title时手动选择的anime，并在后续的match自动匹配时优选该anime，支持记住集episode，下次自动匹配时会对集进行偏移【实验性】。
 - **手动搜索支持输入播放链接获取弹幕**：支持手动搜索的播放器输入爱优腾芒哔咪狐乐西埋巴Ani红播放链接可获取弹幕，如`senplayer`。
   - 支持空格分隔多个链接合并弹幕，例如：`https://www.iqiyi.com/v_xxx.html https://v.qq.com/x/cover/xxx.html`
@@ -169,9 +178,19 @@ LogVar 弹幕 API 服务器
    node build-forward-widget.js
    # 测试forward弹幕插件（真实联网，需手动执行）
    node forward/forward-widget.spec.js
+   # 测试 Rex JavaScriptCore 沙箱全链路（macOS + Xcode/Swift，独立 opt-in）
+   npm run test:rex-jsc
+   # 真实联网检查全部源（macOS + Xcode/Swift）
+   npm run test:rex-jsc:live
+   # 仅检查指定源；列出全部范围/配置要求用 --list
+   npm run test:rex-jsc:live -- --sources bilibili,hongguo
+   # 默认最多 4 个源并行；设为 1 恢复串行，支持任意正安全整数
+   npm run test:rex-jsc:live -- --concurrency 4
+   # 显式读取配置并保存脱敏报告（不会自动读取 config/.env）
+   npm run test:rex-jsc:live -- --env-file config/.env --report /tmp/rex-jsc-live.json
    ```
 
-   > 测试用例全部位于 `danmu_api/tests/`，目录与 `danmu_api/` 源码目录一一对应（`utils/`、`sources/`、`apis/`、`configs/`、`models/`、`ui/`），
+   > 默认离线测试用例位于 `danmu_api/tests/`，目录与 `danmu_api/` 源码目录一一对应（`utils/`、`sources/`、`apis/`、`configs/`、`models/`、`ui/`），
    > 跨模块的请求级用例放在 `tests/` 顶层，共享夹具在 `tests/helpers/`。
    > `npm test` 使用 `node --test --test-concurrency=1`：本地弹幕与 Bangumi Data 用例会读写仓库根目录的 `.cache/`，
    > 因此测试文件必须串行执行，请勿去掉 `--test-concurrency=1`。
@@ -179,10 +198,48 @@ LogVar 弹幕 API 服务器
    > `danmu_api/tests/manual/live-source-checks.js` 是依赖真实数据源的手工巡检用例，不会被自动发现、也不参与 `npm test`；
    > 手动执行：`node --test danmu_api/tests/manual/live-source-checks.js`（详见文件头说明）；
    > 其中写入真实平台环境变量 / 触发真实部署 / 写真实 Redis 的用例默认跳过，需要时加 `LIVE_SOURCE_WRITE_CHECKS=true`。
+   > `npm run test:rex-jsc` 使用 macOS 系统 JavaScriptCore 执行构建后的 Forward bundle，模拟 `Widget` 宿主并提供离线 HTTP 桩；不访问真实网络，不替代 Rex iOS App 真机冒烟。非 macOS 会跳过。
+   > Rex JSC 脚本统一位于 `forward/rex-jsc-*`。运行前构建一次 bundle，并用 `swiftc` 将 harness 编译为临时可执行文件（编译失败直接终止）。`npm run test:rex-jsc:live` 默认最多 4 个源并行，可通过 `--concurrency <正安全整数>` 调整，`1` 为串行。各源仍使用独立进程、JSC 上下文和临时内存存储；传入沙箱的同一非空 `PROXY_URL` 按配置值精确匹配并互斥执行，不同代理和直连源可以并行，不拆解代理规则。覆盖范围见下表：所有启用的弹幕源均执行 `full-chain`，不再用固定链接/ID 绕过搜索与详情；搜索型采集源仍只验证搜索，不能算作弹幕全链路通过。
+   > 每个源输出 `RUN / PASS / FAIL / SKIP` 及耗时，运行日志按启动/完成顺序输出，最终 JSON 报告保持源选择顺序并记录并发配置；失败或超时后继续其他源，任一实际执行项失败则命令非零退出。`vod`、`other` 按测试策略固定跳过，即使已配置地址或通过 `--sources` 显式选中也不请求；此外缺少必要配置和 Forward 不支持的本地源会跳过。跳过项不启动进程、不占并发额度。其余源的网络故障、空弹幕和脚本异常不会自动跳过。单源从启动起计时，上限 180 秒，超时终止该子进程并释放其代理锁；宿主单请求最多 30 秒，不额外重试整个场景。
+   > 同一源内仍按集、按分段顺序检查：先探测前 3 段，仅当前 3 段均正常但为空时补查第 4–6 段，任一段含有效正文和时间戳即停止；API 返回错误或格式错误立即失败，不通过补查掩盖。西瓜仍最多 2 段；Animeko 最多检查前 3 集，每集应用相同规则，其他弹幕源检查搜索命中作品的首集。搜索、详情或分段阶段失败时，不退回固定视频链接。报告用 `samplingPhase` 区分 `probe` 与 `fallback`，并记录补查次数。3+3 保留原先“非空即停”的请求上限，不保证比原策略减少请求，主要提速来自源间并行。不会穷举整剧，不固定弹幕条数。真实联网用例不进入 `npm test` 或 CI；矩阵、分段及并发调度的离线回归会随 `npm test` 执行。
+   > 默认不读取本地 `.env`；可传 `--env-file`，系统环境变量优先。仅将各源所需的 TMDB Key、Cookie、弹弹play账号密码、VOD/自定义/第三方地址及适用的代理配置传入沙箱，不读取 Redis/部署/AI 凭据。`dandan` 必须同时配置非空的 `DANDANPLAY_ACCOUNT` 和 `DANDANPLAY_PASSWORD`，否则显示 `SKIP` 且不发送源请求；显式指定 `--sources dandan` 也遵循此规则。账号密码仅注入 dandan 的独立测试沙箱，并参与日志与报告脱敏。可用 `REX_JSC_TITLE_<源名大写>` 调整搜索样本，例如 `REX_JSC_TITLE_CUSTOM=庆余年`。报告记录阶段、状态码、字节数、部分日志和分段计数，不记录 HTTP 认证头/请求体或完整查询参数；配置地址路径与日志中的 URL 会脱敏。
+   > 正式 Forward 插件不会读取服务器的 `config/.env`：请在插件全局配置中填写 `dandanplayAccount`（弹弹play账号）和 `dandanplayPassword`（密码），两项同时填写后通过 NipaPlay 中转服务获取弹幕；缺任一项时插件保留匿名镜像回退，只有 Rex live 强制跳过。CLI 将上述环境变量映射到这两个正式插件参数，四个入口使用相同配置链，不再临时覆盖 `Globals.init()`。有效密码原样传递；账号密码和令牌不会额外写入插件业务缓存，插件配置由宿主管理。
+   > Forward 不包含本地 Bangumi Data 数据集、下载器或文件缓存；构建时将其查询替换为空结果，保留上游已返回的剧集及现有 metadata 补集逻辑。服务端仍使用真实 Bangumi Data 实现。
+
+   > 红果选集一致性只检查本地链接及源生成的集标题，不为校验刷新上游分集列表。分段缓存可保存已确认的 `hongguoEpisodeBinding`（剧集、视频 ID、集号），缓存命中和刷新沿用该身份，不受随后上游集号变化影响；本地明确错集仍拒绝，旧缓存缺少依据时仅告警并沿用已有 vid，不清空历史缓存。分段原有过期、范围及空弹幕刷新策略保持不变；未解析视频 ID 仍报错。红果五分钟分集缓存仅保存非空且全部解析完成的列表，空结果或部分解析失败不会阻止下一次请求恢复。
+
+   > Forward 构建使用专用 Widget HTTP 适配器，共享 URL、查询参数和响应工具，不再带入服务端 HTTP 实现及 `pako`。GET/POST 原样透传宿主选项（包括编码、Base64/zlib 和重定向）；B 站搜索前缀检查在 Widget 完整下载后执行，不依赖 Node 流。所有现有源、OpenCC 简繁转换词典和爱奇艺 Brotli 解压均保留。
+   > 默认 `npm run build-forward-widget` 输出 UTF-8 压缩发布版，保留函数/类名、全局入口、元数据和业务日志；`npm run build-forward-widget:debug` 输出可读且带脱敏回传的 debug 版。两版使用相同依赖裁剪，安装时仍只需对应的单个 `.js` 文件。构建打印最终字节数，并生成旁置 `.js.meta.json`（依赖图及 `finalBytes`，无需安装）；发布版超过 1,000,000 字节或包含外部模块导入时构建失败。此次基准由 1,503,801 字节缩至约 82 万字节，后续以实际构建输出为准。
+
+   > 运行结束后，`SUMMARY` 计数下方会分别列出成功源（PASS）、失败源（FAIL）和跳过源（SKIP），各组保持源选择顺序；空组显示“无”，无需回翻并行日志查找结果。
+
+   | 验证范围 | 源 |
+   | --- | --- |
+   | `full-chain`：Forward 搜索 → 详情 → 分段列表 → 弹幕 | `bilibili`（国王排名）、`hongguo`（持械入宋）、`renren`（瑞克和莫蒂）、`dandan`（葬送的芙莉莲）、`animeko`（葬送的芙莉莲）、`custom`（庆余年）、`tencent`（子夜归）、`iqiyi`（赴山海）、`imgo`（锦月如歌）、`youku`（黑白局）、`migu`（低智商犯罪）、`sohu`（风生水起）、`leshi`（甄嬛传）、`xigua`（大宋提刑官）、`maiduidui`（寻秦记）、`aiyifan`（子夜归）、`hanjutv`（请回答1988）、`bahamut`（胆大党） |
+   | `search`：实际搜索并校验标题命中；不宣称下游弹幕已通过 | `360`、`douban`、`tmdb`（需 `TMDB_API_KEY`） |
+   | 按测试策略固定跳过 | `vod`、`other`（保留矩阵条目并显示 `SKIP`，不发送源请求） |
+   | 缺配置跳过 | `dandan` 需同时提供 `DANDANPLAY_ACCOUNT` 和 `DANDANPLAY_PASSWORD`；`custom` 需 `CUSTOM_SOURCE_API_URL`；`tmdb` 需 `TMDB_API_KEY`。Bilibili Cookie 非必需，但匿名请求可能被限流 |
+   | `unsupported`：跳过，不计入通过 | `local`（Forward 构建明确排除了服务端本地存储）、`other`（无搜索/详情入口且按策略固定跳过） |
+
+   > HTTP 测试桥透传 `encoding`，按显式编码、响应 charset、UTF-8 的顺序解码；`auto` 使用响应 charset。搜狐的 GBK/GB2312 剧集响应在 Swift 原生层解码，不向 JSC 注入 `TextEncoder` 或 `TextDecoder`。`npm run test:rex-jsc` 还会离线验证原生解码、JSONP、显式 Base64 和编码错误处理。
+
+   > 联网失败请结合 `--report` 中的请求状态和日志判断：西瓜移动搜索偶发返回 HTTP 500，源内仅对 500/502/503/504 重试一次，并绕过请求内失败响应缓存；持续失败明确记录 HTTP 状态，不再当作正常无结果。埋堆堆搜索可能返回 HTTP 200、`msgType:0` 但 `searchResultList:[]`，这表示上游本次返回空结果，不等于签名错误；不通过固定 ID、改测试片名或无限重试掩盖。可用 `--sources xigua,maiduidui --report /tmp/rex-two-sources.json` 单独复查；一次 PASS 不保证上游持续可用。
+   > HTTP 测试桥默认跟随重定向，`allow_redirects: false` 时保留原始 302 和 `Location`，供 NipaPlay 关联弹幕链接解析；策略按请求隔离。离线 JSC 检查使用本机临时 HTTP 服务验证重定向，不访问外部站点。诊断不采集登录/认证接口的 `upstreamCode`，其他接口仅记录数字或短状态枚举，避免输出登录响应中的长 `code` 数据。
+   > 这仍是 macOS JSC + 模拟 Widget 宿主，不是 Rex iOS App；HTTP 桥同步等待原生请求，不校准真实 App 的并发调度、iOS 引擎版本或网络环境。上游返回成功和兼容层断言通过，也不能证明已覆盖所有 Rex 真机故障。
    > 提交 PR 或推送到 main 时会由 `.github/workflows/test.yml` 自动执行 `npm install` + `npm test`（无需任何 secrets，
    > 也不访问外网/Redis，fork PR 同样会跑）；CI 使用 Node 24，**运行测试需要 Node ≥ 22.3**——
    > `configs/cache-persistence.test.js` 与 `configs/cache-backends.test.js` 的子进程依赖 `--experimental-test-module-mocks`。
    > 全新 clone 里没有 `config/.env`（仅跟踪 `config/.env.example`），相关用例会自行临时生成并清理，无需手工准备。
+
+   > `apis/match-regression.test.js` 固化了种子 `575` 的 3000 组离线匹配场景：1703 个旧命中保持完整响应一致，13 个经过验证的年份补偿结果单独列入白名单，其余请求保持未匹配；同时检查搜索/详情/AI 调用次数。该测试随 `npm test` 执行，使用固定预期，不依赖运行时 Git 或 `HEAD`。基准来源与维护方式见 [匹配回归基准说明](danmu_api/tests/fixtures/match-regression-seed-575.md)。
+
+   > `apis/match-title-cleanup.test.js` 补充括号命名和旧配置兼容测试，包含修改前保存的 39 组固定基准、14 组组合回归基准、420 组配置交叉基准及 17 组历史上下文基准，并覆盖不清空状态的连续年份请求；查询词清理、新规则生效等有意变化单独断言，详见 [匹配标题清理基准说明](danmu_api/tests/fixtures/match-title-cleanup.md)。
+
+   > `apis/match-cache-lifecycle.test.js` 覆盖括号/点号混合请求、缓存候选缺集、收藏增删刷新、旧映射和并发冷/热请求；缓存工具测试同时校验按标题失效的边界。
+
+   > `apis/match-favorite-identity.test.js` 覆盖多年份收藏并存、旧键去重、持久化恢复、刷新计划保留、版本单独删除，以及手动偏移和 AI 的缓存优先行为。
+
+   > `apis/favorite-season-refresh.test.js` 覆盖分季收藏升级/恢复、季号优先级、刷新版本校验、续季首播年份刷新兼容、多季完整性，以及刷新期间删除的冲突保护。
 
 5. **测试 API**：
    使用 Postman 或 curl 测试：

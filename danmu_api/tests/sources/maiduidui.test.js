@@ -1,0 +1,150 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { Globals } from '../../configs/globals.js';
+import MaiduiduiSource from '../../sources/maiduidui.js';
+import { mockJsonResponse, resetSearchState, withMockFetch } from '../helpers/context.js';
+
+const searchUrl = 'https://www.mddcloud.com.cn/oweApi/search/searchAllResultNew';
+const webSearchKey = '8a4af424bd714be5b2baacbe3cf5bbbe0131effeb92e99356ef1662884558f28';
+const fixedTime = 1795920308501;
+
+test('maiduidui web search payload matches the official signature fixture and preserves raw keywords', context => {
+  context.mock.method(Date, 'now', () => fixedTime);
+  const source = new MaiduiduiSource();
+
+  assert.deepEqual(source.getWebSearchPayload('寻秦记'), {
+    time: fixedTime,
+    sign: '8de057eaf5170f7ca625a475b00d8785',
+    data: { keyWord: '寻秦记' },
+    reqEncrypt: 0,
+    respEncrypt: 0,
+  });
+  for (const keyword of ['寻秦记(粤)', 'A&B + #中文', '100%']) {
+    const payload = source.getWebSearchPayload(keyword);
+    const expected = createHash('md5').update(`time:${fixedTime}|privateKey:${webSearchKey}|data:keyWord=${keyword}&`).digest('hex');
+    assert.equal(payload.sign, expected);
+    assert.equal(payload.data.keyWord, keyword);
+  }
+});
+
+test('maiduidui searches the web endpoint and maps item vodType rather than outer group type', async context => {
+  Globals.init({});
+  context.mock.method(Date, 'now', () => fixedTime);
+  const source = new MaiduiduiSource();
+  const payload = {
+    msgType: 0,
+    status: true,
+    data: { searchResultList: [
+      { type: 3, resultData: [
+        { name: '寻秦记(粤)', uuid: 'series', vodType: 0, materialName: '奇幻', yearName: '2001', downImage: 'https://example.test/cover.jpg' },
+        { name: '寻秦记电影', uuid: 'movie', vodType: '1' },
+        { name: '寻秦记的秘密', uuid: 'variety', vodType: 2 },
+        { name: '花絮', uuid: 'clip', vodType: 3 },
+        { name: '未知类型', uuid: 'unknown', vodType: 99 },
+        ...[undefined, null, '', ' ', false, {}].map(vodType => ({ name: '无效类型', uuid: 'invalid', vodType })),
+        { uuid: 'no-name', vodType: 0 },
+        { name: 'no-uuid', vodType: 0 },
+        null,
+      ] },
+      null,
+      { type: 4, resultData: {} },
+    ] },
+  };
+  const calls = [];
+  const results = await withMockFetch(async (url, options) => {
+    calls.push({ url, options });
+    return mockJsonResponse(payload, url);
+  }, () => source.search('寻秦记'));
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, searchUrl);
+  assert.equal(calls[0].options.method, 'POST');
+  assert.deepEqual(calls[0].options.headers, { 'Content-Type': 'application/json' });
+  assert.deepEqual(JSON.parse(calls[0].options.body), source.getWebSearchPayload('寻秦记'));
+  assert.deepEqual(results, [
+    { name: '寻秦记(粤)', type: '剧集', year: '2001', img: 'https://example.test/cover.jpg', url: 'series' },
+    { name: '寻秦记电影', type: '电影', year: null, img: undefined, url: 'movie' },
+    { name: '寻秦记的秘密', type: '综艺', year: null, img: undefined, url: 'variety' },
+  ]);
+});
+
+test('maiduidui distinguishes empty searches from business errors and malformed responses', async context => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  context.mock.method(console, 'error', () => {});
+  const source = new MaiduiduiSource();
+  const cases = [
+    { body: { msgType: 0, data: { searchResultList: [] } }, error: false },
+    { body: { msgType: 0, data: { searchResultList: [{ resultData: [] }] } }, error: false },
+    { body: { msgType: 1011, status: true, msg: '签名错误！', data: { searchResultList: [] } }, error: /1011.*签名错误/ },
+    { body: { status: true, data: { searchResultList: [] } }, error: /msgType/ },
+    { body: { msgType: 0, data: null }, error: /searchResultList/ },
+    { body: { msgType: 0, data: { searchResultList: {} } }, error: /searchResultList/ },
+    { body: '<html>gateway error</html>', error: /getMaiduiduiAnimes error/ },
+  ];
+  for (const { body, error } of cases) {
+    const start = Globals.logBuffer.length;
+    let requests = 0;
+    assert.deepEqual(await withMockFetch(async url => {
+      requests++;
+      return mockJsonResponse(body, url);
+    }, () => source.search('寻秦记')), []);
+    assert.equal(requests, 1);
+    const errors = Globals.logBuffer.slice(start).filter(entry => entry.level === 'error');
+    if (error) assert.match(errors.map(entry => entry.message).join('\n'), error);
+    else assert.deepEqual(errors, []);
+  }
+  assert.deepEqual(await withMockFetch(async () => { throw new Error('search unavailable'); }, () => source.search('寻秦记')), []);
+  assert.match(Globals.logBuffer.at(-1).message, /search unavailable/);
+});
+
+test('maiduidui web search feeds existing APP detail and barrage requests without changing their signatures', async context => {
+  resetSearchState();
+  context.mock.method(Date, 'now', () => fixedTime);
+  const source = new MaiduiduiSource();
+  const vodUuid = 'ff8080817410d5a5017490f5f4d311de';
+  const uuid = 'ff8080817410d5a5017490f5f4d311df';
+  const calls = [];
+  const results = await withMockFetch(async (url, options) => {
+    calls.push(url);
+    const payload = JSON.parse(options.body);
+    if (url === searchUrl) {
+      return mockJsonResponse({ msgType: 0, data: { searchResultList: [{ type: 3, resultData: [
+        { name: '寻秦记(普通话)', uuid: vodUuid, vodType: 0, yearName: '2001' },
+      ] }] } }, url);
+    }
+    assert.equal(new URL(url).origin, 'https://mob.mddcloud.com.cn');
+    assert.equal(options.headers.version, '5.8.00');
+    const action = new URL(url).pathname;
+    const query = Object.entries(payload.data).map(([key, value]) => `${key}=${value}`).join('&');
+    const raw = `os:Android|version:5.8.00|action:${action}|time:${fixedTime}|appToken:|privateKey:e1be6b4cf4021b3d181170d1879a530a9e4130b69032144d5568abfd6cd6c1c2|data:${query}&`;
+    assert.equal(payload.sign, createHash('md5').update(raw).digest('hex'));
+    assert.equal(payload.terminalType, 'APP');
+    assert.equal(payload.reqEncrypt, undefined);
+    if (action === '/api/vod/listVodSactions.action') {
+      assert.deepEqual(payload.data, { hasIntroduction: 0, vodUuid });
+      return mockJsonResponse({ data: [{ name: '寻秦记(普通话)01', uuid, duration: 61 }] }, url);
+    }
+    assert.equal(action, '/api/barrage/vodBarrage396.action');
+    assert.deepEqual(payload.data, { sactionUuid: uuid, times: 0, vodUuid });
+    return mockJsonResponse({ data: [{ barrageList: [{ uuid: '1', times: 2, color: '#FFFFFF', content: '测试弹幕' }] }] }, url);
+  }, async () => {
+    const matches = await source.search('寻秦记');
+    const animes = [];
+    const details = new Map();
+    await source.handleAnimes(matches, '寻秦记', animes, details);
+    assert.equal(animes.length, 1);
+    assert.equal(animes[0].episodeCount, 1);
+    const detail = [...details.values()][0];
+    assert.equal(detail.links[0].url, `https://www.mddcloud.com.cn/video/${vodUuid}.html?uuid=${uuid}`);
+    const segments = await source.getComments(detail.links[0].url, 'maiduidui', true);
+    assert.equal(segments.type, 'maiduidui');
+    assert.deepEqual(segments.segmentList.map(segment => [segment.segment_start, segment.segment_end]), [[0, 60], [60, 61]]);
+    return source.getSegmentComments(segments.segmentList[0]);
+  });
+
+  assert.equal(calls.length, 4);
+  assert.equal(results.length, 1);
+  assert.equal(results[0].m, '测试弹幕');
+  assert.match(results[0].p, /^2\.00,1,16777215,\[maiduidui\]$/);
+});

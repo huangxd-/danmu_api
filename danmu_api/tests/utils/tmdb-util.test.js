@@ -179,19 +179,24 @@ test('tmdb smartTitleReplace 分隔符模式与前缀保护模式', () => {
   assert.strictEqual(prefixed[0]._displayTitle, '第2期 无职转生', '前缀为季号时保留前缀并替换其后内容');
 });
 // 构造 getTMDBChineseTitle 的 TMDB 搜索与别名 mock，返回解析结果与别名请求次数
-async function runTitleToChinese({ query, season = 1, searchResults, altId, altData = { results: [] } }) {
+async function runTitleToChinese({ query, season = 1, searchResults, altId, altData = { results: [] }, altDataById = null }) {
   const savedUseBangumiData = Globals.envs.useBangumiData;
   const savedTmdbApiKey = Globals.envs.tmdbApiKey;
   Globals.envs.useBangumiData = false;
   Globals.envs.tmdbApiKey = 'title-to-chinese-probe';
   let altRequestCount = 0;
+  const alternativesById = altDataById
+    ? new Map(Object.entries(altDataById))
+    : new Map([[String(altId), altData]]);
   try {
     const result = await withMockFetch(async (url) => {
       const target = String(url);
       if (target.includes('/search/')) return mockJsonResponse({ results: searchResults }, '');
-      if (target.includes(`/${altId}/alternative_titles`)) {
-        altRequestCount++;
-        return mockJsonResponse(altData, '');
+      for (const [id, data] of alternativesById) {
+        if (target.includes(`/${id}/alternative_titles`)) {
+          altRequestCount++;
+          return mockJsonResponse(data, '');
+        }
       }
       throw new Error(`未预期的请求: ${target}`);
     }, () => getTMDBChineseTitle(query, season, 1));
@@ -289,6 +294,62 @@ test('tmdb getTMDBChineseTitle 原名命中但别名无中文时回退本地化�
   assert.strictEqual(result, 'Ripley2', '别名无中文时回退本地化标题');
   assert.strictEqual(altRequestCount, 1, '原名命中且本地化标题非中文时请求 1 次别名');
 });
+
+test('tmdb getTMDBChineseTitle 精确同名无中文时按别名选择中文作品', async () => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  const { result, altRequestCount } = await runTitleToChinese({
+    query: 'Joy of Life',
+    searchResults: [
+      { id: 333558, name: 'Joy of Life', original_name: 'Joy of Life', first_air_date: '2026-09-02' },
+      { id: 95842, name: '庆余年', original_name: '庆余年', first_air_date: '2019-11-26' },
+    ],
+    altId: 333558,
+    altDataById: {
+      333558: { results: [] },
+      95842: { results: [{ iso_3166_1: 'US', title: 'Joy of Life' }] },
+    },
+  });
+  assert.strictEqual(result, '庆余年');
+  assert.strictEqual(altRequestCount, 2, '精确条目无中文后仅额外查询中文候选别名');
+});
+
+test('tmdb getTMDBChineseTitle 不用未确认别名的中文候选兜底精确同名作品', async () => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  const { result, altRequestCount } = await runTitleToChinese({
+    query: 'Joy of Life',
+    searchResults: [
+      { id: 333558, name: 'Joy of Life', original_name: 'Joy of Life' },
+      { id: 95842, name: '无关中文剧', original_name: '无关中文剧' },
+    ],
+    altId: 333558,
+    altDataById: {
+      333558: { results: [] },
+      95842: { results: [{ iso_3166_1: 'US', title: 'Another Show' }] },
+    },
+  });
+  assert.strictEqual(result, 'Joy of Life');
+  assert.strictEqual(altRequestCount, 2);
+});
+
+test('tmdb getTMDBChineseTitle 多个别名命中但中文标题冲突时不猜测', async () => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  const { result } = await runTitleToChinese({
+    query: 'Shared Name',
+    searchResults: [
+      { id: 1, name: 'Shared Name', original_name: 'Shared Name' },
+      { id: 2, name: '版本甲', original_name: '版本甲' },
+      { id: 3, name: '版本乙', original_name: '版本乙' },
+    ],
+    altId: 1,
+    altDataById: {
+      1: { results: [] },
+      2: { results: [{ iso_3166_1: 'US', title: 'Shared Name' }] },
+      3: { results: [{ iso_3166_1: 'US', title: 'Shared Name' }] },
+    },
+  });
+  assert.strictEqual(result, 'Shared Name');
+});
+
 test('tmdb getTMDBChineseTitle 别名按地区优先级取中文名', async () => {
   Globals.init({ LOG_LEVEL: 'error' });
   const searchResults = [{ id: 119051, name: 'Wednesday', original_name: 'Wednesday' }];

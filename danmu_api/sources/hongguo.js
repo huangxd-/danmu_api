@@ -18,6 +18,12 @@ import { generateValidStartDate } from "../utils/time-util.js";
 import { titleMatches } from "../utils/common-util.js";
 import { SegmentListResponse } from "../models/dandan-model.js";
 
+// Keep the server transport separate from the Forward widget transport. The
+// widget build rewrites direct httpGet/httpPost calls to Widget.http, but
+// signed Hongguo requests must forward their JSON body and auth headers
+// byte-for-byte.
+const hongguoNodeHttp = Object.freeze({ get: httpGet, post: httpPost });
+
 const CLIENT_CONFIG = {
   apiHosts: Object.freeze([
     "api5-normal-sinfonlinea.fqnovel.com",
@@ -153,6 +159,188 @@ function parseWebSeriesDetail(html) {
     else if (ch === "}" && --depth === 0) break;
   }
   try { return JSON.parse(html.slice(i, end + 1)); } catch { return null; }
+}
+
+const HONGGUO_UNRESOLVED_VID = "__unresolved__";
+
+export class HongguoEpisodeUnresolved extends Error {
+  constructor(message, details = {}) {
+    super(message);
+    this.name = "HongguoEpisodeUnresolved";
+    Object.assign(this, details);
+  }
+}
+
+function isHongguoWebVid(value) {
+  return /^v1_[A-Za-z0-9_-]+$/.test(String(value || ""));
+}
+
+function isUsableHongguoVid(value) {
+  return /^\d{10,}$/.test(String(value || "")) || isHongguoWebVid(value);
+}
+
+function normalizeHongguoEpisodeCount(value) {
+  const count = Number(value);
+  return Number.isSafeInteger(count) && count > 0 ? count : 0;
+}
+
+function extractHongguoDetailMeta(detail = {}, fallbackCount = 0) {
+  const episodeInfo = detail && detail.series_episode_info || {};
+  const totalCount = Math.max(
+    normalizeHongguoEpisodeCount(episodeInfo.episode_total_cnt),
+    normalizeHongguoEpisodeCount(episodeInfo.episode_cnt),
+    normalizeHongguoEpisodeCount(detail && detail.episode_cnt),
+    normalizeHongguoEpisodeCount(fallbackCount),
+  );
+  const accessibleCount = normalizeHongguoEpisodeCount(detail && detail.accessible_episode_cnt);
+  return {
+    totalCount,
+    accessibleCount: accessibleCount ? Math.min(accessibleCount, totalCount || accessibleCount) : 0,
+  };
+}
+
+function normalizeHongguoWebEpisode(item, fallbackIndex) {
+  const value = item && typeof item === "object" ? item : {};
+  const vid = typeof item === "object"
+    ? (value.vid || value.video_id || value.id || "")
+    : item;
+  if (!vid) return null;
+  const index = Number(value.vid_index || value.video_index || value.index) || fallbackIndex;
+  const normalizedVid = String(vid);
+  return {
+    index,
+    vid: normalizedVid,
+    webVid: isHongguoWebVid(normalizedVid) ? normalizedVid : "",
+    title: String(value.episode_title || value.title || "").trim().slice(0, 30),
+    duration: Math.max(0, Number(value.duration || value.video_duration) || 0),
+    commentCount: value.comment_count == null ? null : Math.max(0, Number(value.comment_count) || 0),
+    imageUrl: extractImageUrl(value.episode_cover || value.cover),
+    verified: isUsableHongguoVid(normalizedVid),
+  };
+}
+
+function mergeHongguoEpisodes({ totalCount = 0, apiEpisodes = [], ssrEpisodes = [] } = {}) {
+  const byIndex = new Map();
+  const add = (episode) => {
+    if (!episode || !Number.isSafeInteger(episode.index) || episode.index <= 0) return;
+    const existing = byIndex.get(episode.index);
+    if (!existing) {
+      byIndex.set(episode.index, episode);
+      return;
+    }
+    const existingNumeric = /^\d{10,}$/.test(String(existing.vid || ""));
+    const incomingNumeric = /^\d{10,}$/.test(String(episode.vid || ""));
+    const vid = existingNumeric
+      ? existing.vid
+      : (incomingNumeric ? episode.vid : (existing.vid || episode.vid));
+    byIndex.set(episode.index, {
+      ...existing,
+      ...episode,
+      vid,
+      webVid: existing.webVid || episode.webVid || (isHongguoWebVid(existing.vid) ? existing.vid : ""),
+      title: existing.title || episode.title,
+      duration: existing.duration || episode.duration,
+      commentCount: existing.commentCount == null ? episode.commentCount : existing.commentCount,
+      imageUrl: existing.imageUrl || episode.imageUrl,
+      verified: isUsableHongguoVid(vid),
+    });
+  };
+  apiEpisodes.forEach(add);
+  ssrEpisodes.forEach(add);
+  const count = Math.max(totalCount, apiEpisodes.length, ssrEpisodes.length, ...byIndex.keys());
+  const episodes = [];
+  for (let index = 1; index <= count; index++) {
+    const known = byIndex.get(index);
+    if (known && isUsableHongguoVid(known.vid)) {
+      episodes.push({
+        ...known,
+        index,
+        webVid: known.webVid || (isHongguoWebVid(known.vid) ? known.vid : ""),
+        verified: true,
+      });
+      continue;
+    }
+    episodes.push({
+      index,
+      vid: HONGGUO_UNRESOLVED_VID,
+      webVid: "",
+      title: "",
+      duration: 0,
+      commentCount: null,
+      imageUrl: "",
+      verified: false,
+    });
+  }
+  return episodes;
+}
+
+function getResponseStatus(response) {
+  const status = response && (response.status != null ? response.status : response.statusCode);
+  return status != null && Number.isFinite(Number(status)) ? Number(status) : null;
+}
+
+function utf8ByteLength(value) {
+  if (value == null) return 0;
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  if (!text) return 0;
+  if (typeof TextEncoder === "function") return new TextEncoder().encode(text).length;
+  let bytes = 0;
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+      bytes += 4;
+      index++;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+function getForwardWidgetHttp() {
+  const api = typeof globalThis !== "undefined" && globalThis.Widget && globalThis.Widget.http;
+  return api && typeof api === "object" ? api : null;
+}
+
+function describeSigningHeaders(headers) {
+  const labels = [
+    ["x-ss-stub", "stub"],
+    ["X-Argus", "argus"],
+    ["X-Gorgon", "gorgon"],
+    ["X-Khronos", "khronos"],
+    ["X-Ladon", "ladon"],
+  ];
+  return labels
+    .filter(([name]) => Boolean(getHeader(headers, name)))
+    .map(([, label]) => label)
+    .join(",") || "none";
+}
+
+async function hongguoTransportRequest(method, url, { headers = {}, body = null, timeout = 30000 } = {}) {
+  const widgetHttp = getForwardWidgetHttp();
+  const canUseWidgetHttp = widgetHttp && (
+    method === "GET" ? typeof widgetHttp.get === "function" : typeof widgetHttp.post === "function"
+  );
+  const transport = canUseWidgetHttp ? "widget-http" : "fetch";
+  let response;
+  try {
+    if (canUseWidgetHttp) {
+      response = method === "GET"
+        ? await widgetHttp.get(url, { headers, timeout })
+        : await widgetHttp.post(url, body, { headers, timeout });
+    } else {
+      response = method === "GET"
+        ? await hongguoNodeHttp.get(url, { headers, timeout })
+        : await hongguoNodeHttp.post(url, body, { headers, timeout });
+    }
+  } catch (error) {
+    log("warn", `[Hongguo] transport=${transport} method=${method} error=${error && error.name || "Error"}`);
+    throw error;
+  }
+  const status = getResponseStatus(response);
+  const bytes = utf8ByteLength(response && response.data);
+  log("info", `[Hongguo] transport=${transport} method=${method} status=${status == null ? "unknown" : status} bytes=${bytes} signing=${describeSigningHeaders(headers)}`);
+  return response;
 }
 
 const COMMENT_SOURCE = 601;
@@ -744,10 +932,12 @@ export default class HongguoSource extends BaseSource {
     this.pendingCommentWindows = new Map();
     this.pendingSeriesDanmu = new Map();
     this.seriesDanmuCache = new Map();
+    this.episodeListCache = new Map();
   }
 
   buildUrl(path, extraQuery = {}, apiHost = this.preferredApiHost) {
     const query = { ...CLIENT_CONFIG.baseQuery, ...extraQuery, _rticket: String(Date.now()) };
+    if (getForwardWidgetHttp()) delete query.rom_version;
     return `https://${apiHost || CLIENT_CONFIG.apiHosts[0]}${path}?${buildQueryString(query)}`;
   }
 
@@ -758,9 +948,9 @@ export default class HongguoSource extends BaseSource {
   }
 
   parseApiResponse(response) {
-    const status = response && response.status != null ? `HTTP ${response.status}` : "未知 HTTP 状态";
+    const statusCode = getResponseStatus(response);
+    const status = statusCode == null ? "未知 HTTP 状态" : `HTTP ${statusCode}`;
     if (!response || !("data" in response)) throw new Error(`无效响应 (${status})`);
-    const statusCode = response.status == null ? null : Number(response.status);
     if (Number.isFinite(statusCode) && (statusCode < 200 || statusCode >= 300)) {
       throw new Error(`接口返回 ${status}`);
     }
@@ -842,9 +1032,11 @@ export default class HongguoSource extends BaseSource {
           else await this.throttle();
           let response;
           try {
-            response = method === "GET"
-              ? await httpGet(url, { headers, timeout: 30000 })
-              : await httpPost(url, payload, { headers, timeout: 30000 });
+            response = await hongguoTransportRequest(method, url, {
+              headers,
+              body: method === "GET" ? null : payload,
+              timeout: 30000,
+            });
           } finally {
             if (releaseCommentSlot) releaseCommentSlot();
           }
@@ -954,7 +1146,19 @@ export default class HongguoSource extends BaseSource {
     }
   }
 
-  async getEpisodes(seriesId) {
+  async getEpisodes(seriesId, fallbackEpisodeCount = 0) {
+    const cacheKey = String(seriesId);
+    const cached = this.episodeListCache.get(cacheKey);
+    const cachedEpisodes = cached?.value?.episodes;
+    const cacheAge = cached ? Date.now() - cached.timestamp : -1;
+    if (Array.isArray(cachedEpisodes) && cachedEpisodes.length > 0
+        && cached.value.resolvedCount === cachedEpisodes.length
+        && cachedEpisodes.every(episode => isUsableHongguoVid(episode?.vid))
+        && cacheAge >= 0 && cacheAge < 5 * 60_000 && cachedEpisodes.length >= fallbackEpisodeCount) {
+      return cached.value;
+    }
+    this.episodeListCache.delete(cacheKey);
+
     const body = {
       biz_param: {
         detail_page_version: 0,
@@ -975,13 +1179,14 @@ export default class HongguoSource extends BaseSource {
       const responseData = payload && payload.data || {};
       const entry = responseData[String(seriesId)] || responseData;
       const videoData = entry && entry.video_data || {};
-      const episodes = (videoData.video_list || []).map((item) => ({
-        index: Number(item.vid_index) || 0,
+      const episodes = (videoData.video_list || []).map((item, position) => ({
+        index: Number(item.vid_index) || position + 1,
         vid: String(item.vid || ""),
         title: String(item.episode_title || "").trim().slice(0, 30),
         duration: Math.max(0, Number(item.duration) || 0),
         commentCount: item.comment_count == null ? null : Math.max(0, Number(item.comment_count) || 0),
         imageUrl: extractImageUrl(item.episode_cover || item.cover),
+        verified: Boolean(item.vid),
       })).filter((item) => item.vid).sort((a, b) => a.index - b.index);
       if (!episodes.length) return null;
       return {
@@ -990,43 +1195,73 @@ export default class HongguoSource extends BaseSource {
         imageUrl: extractImageUrl(videoData.series_cover) ||
           (episodes.find((episode) => episode.imageUrl) || {}).imageUrl ||
           "",
+        totalCount: Math.max(
+          normalizeHongguoEpisodeCount(videoData.episode_cnt),
+          normalizeHongguoEpisodeCount(videoData.series_episode_info?.episode_total_cnt),
+          normalizeHongguoEpisodeCount(videoData.series_episode_info?.episode_cnt),
+          episodes.length,
+        ),
       };
     };
 
-    try {
-      const apiResult = parseApiEpisodes(await this.request("POST", "/novel/player/multi_video_detail/v1/", { body }));
-      if (apiResult) return apiResult;
-      log("warn", `[Hongguo] API detail returned no episodes for series ${seriesId}, falling back to web detail`);
-    } catch (error) {
-      log("warn", `[Hongguo] API detail unavailable: ${error.message}, falling back to web detail`);
-    }
-
+    let ssrDetail = null;
+    let ssrEpisodes = [];
+    let ssrMeta = { totalCount: 0, accessibleCount: 0 };
     try {
       const response = await httpGet(`${WEB_ORIGIN}/detail?series_id=${encodeURIComponent(seriesId)}`, { headers: { accept: "text/html" }, timeout: 30000 });
-      const detail = parseWebSeriesDetail(typeof response.data === "string" ? response.data : "");
-      if (detail && Array.isArray(detail.vid_list) && detail.vid_list.length) {
-        return {
-          episodes: detail.vid_list.map((item, index) => {
-            const value = item && typeof item === "object" ? item : {};
-            const vid = typeof item === "object"
-              ? (value.vid || value.video_id || value.id || "")
-              : item;
-            if (!vid) return null;
-            return {
-              index: index + 1,
-              vid: String(vid),
-              title: String(value.episode_title || value.title || `第${index + 1}集`).trim().slice(0, 30),
-              duration: Math.max(0, Number(value.duration || value.video_duration) || 0),
-              commentCount: value.comment_count == null ? null : Math.max(0, Number(value.comment_count) || 0),
-              imageUrl: extractImageUrl(value.episode_cover || value.cover),
-            };
-          }).filter(Boolean),
-          year: extractYearFromTimestamp(detail.create_time),
-          imageUrl: extractImageUrl(detail.series_cover),
-        };
+      ssrDetail = parseWebSeriesDetail(typeof response.data === "string" ? response.data : "");
+      ssrMeta = extractHongguoDetailMeta(ssrDetail, fallbackEpisodeCount);
+      if (ssrDetail && Array.isArray(ssrDetail.vid_list)) {
+        ssrEpisodes = ssrDetail.vid_list.map((item, index) => normalizeHongguoWebEpisode(item, index + 1)).filter(Boolean);
       }
     } catch (error) { log("warn", `[Hongguo] web detail unavailable: ${error.message}`); }
-    return { episodes: [], year: null, imageUrl: "" };
+
+    let apiResult = null;
+    try {
+      apiResult = parseApiEpisodes(await this.request("POST", "/novel/player/multi_video_detail/v1/", { body }));
+      if (!apiResult) log("warn", `[Hongguo] API detail returned no episodes for series ${seriesId}`);
+    } catch (error) {
+      log("warn", `[Hongguo] API detail unavailable: ${error.message}`);
+    }
+
+    const totalCount = Math.max(
+      ssrMeta.totalCount,
+      apiResult && apiResult.totalCount || 0,
+      fallbackEpisodeCount,
+      ssrEpisodes.length,
+      apiResult && apiResult.episodes.length || 0,
+    );
+    const episodes = mergeHongguoEpisodes({
+      totalCount,
+      apiEpisodes: apiResult && apiResult.episodes || [],
+      ssrEpisodes,
+    });
+    const resolvedCount = episodes.filter((episode) => episode.vid !== HONGGUO_UNRESOLVED_VID).length;
+    const source = !resolvedCount
+      ? "placeholder"
+      : apiResult
+        ? (resolvedCount === episodes.length ? "api" : "merged")
+        : "ssr";
+    log("info", `[Hongguo] detail series=${seriesId} episodeCount=${episodes.length} accessibleCount=${ssrMeta.accessibleCount} resolvedCount=${resolvedCount} source=${source}`);
+    const result = {
+      episodes,
+      year: Number.isInteger(apiResult && apiResult.year)
+        ? apiResult.year
+        : extractYearFromTimestamp(ssrDetail && ssrDetail.create_time),
+      imageUrl: (apiResult && apiResult.imageUrl) || extractImageUrl(ssrDetail && ssrDetail.series_cover) || "",
+      totalCount: episodes.length,
+      resolvedCount,
+      source,
+    };
+    if (episodes.length > 0 && resolvedCount === episodes.length) {
+      this.episodeListCache.set(cacheKey, { value: result, timestamp: Date.now() });
+    } else {
+      this.episodeListCache.delete(cacheKey);
+    }
+    while (this.episodeListCache.size > SERIES_DANMU_CACHE_MAX) {
+      this.episodeListCache.delete(this.episodeListCache.keys().next().value);
+    }
+    return result;
   }
 
   async resolveEpisodeInfo(value) {
@@ -1115,7 +1350,7 @@ export default class HongguoSource extends BaseSource {
     const transformed = [];
     const filtered = sourceAnimes.filter((item) => titleMatches(item.name, queryTitle, querySeason));
     for (const anime of filtered) {
-      const details = await this.getEpisodes(anime.seriesId);
+      const details = await this.getEpisodes(anime.seriesId, anime.episodeCount);
       const episodes = details.episodes;
       const links = globals.hongguoMergeAllEpisodes && episodes.length
         ? [{
@@ -1124,7 +1359,8 @@ export default class HongguoSource extends BaseSource {
             title: `【hongguo】 全集（共${episodes.length}集）`,
           }]
         : episodes.map((episode) => {
-            const episodeTitle = `第${episode.index}集${episode.title ? ` ${episode.title}` : ""}`;
+            const unresolved = episode.vid === HONGGUO_UNRESOLVED_VID;
+            const episodeTitle = `第${episode.index}集${episode.title ? ` ${episode.title}` : ""}${unresolved ? "（视频ID待解析）" : ""}`;
             return {
               name: episodeTitle,
               url: createHongguoEpisodeId(anime.seriesId, episode.vid, episode.duration),
@@ -1177,8 +1413,64 @@ export default class HongguoSource extends BaseSource {
     };
   }
 
+  async fetchWebCommentWindow(info, startMs) {
+    const itemId = info.webVid || (isHongguoWebVid(info.vid) ? info.vid : "");
+    if (!itemId) throw new TypeError("网页弹幕缺少 v1 播放令牌");
+    const windowStartMs = Math.max(0, Math.trunc(Number(startMs) || 0));
+    const durationMs = Math.max(0, Number(info.duration) || 0) * 1000;
+    const windowEndMs = durationMs > windowStartMs
+      ? Math.min(windowStartMs + 60_000, durationMs)
+      : windowStartMs + 60_000;
+    const durationSeconds = Math.max(1, Math.ceil((durationMs || windowEndMs) / 1000));
+    const query = [
+      `series_id=${encodeURIComponent(String(info.seriesId))}`,
+      `item_id=${encodeURIComponent(itemId)}`,
+      `start_time=${Math.floor(windowStartMs / 1000)}`,
+      `end_time=${Math.ceil(windowEndMs / 1000)}`,
+      `video_duration=${durationSeconds}`,
+      "count=50",
+      "offset=0",
+    ].join("&");
+    const url = `${WEB_ORIGIN}/api/pc/danmaku?${query}`;
+    const response = await hongguoTransportRequest("GET", url, {
+      headers: { ...WEB_BROWSER_HEADERS, accept: "application/json, text/plain, */*" },
+      timeout: 30000,
+    });
+    let payload = response && response.data;
+    if (typeof payload === "string") {
+      try { payload = JSON.parse(payload); } catch { payload = null; }
+    }
+    const status = getResponseStatus(response);
+    if (status != null && (status < 200 || status >= 300)) throw new Error(`网页弹幕接口返回 HTTP ${status}`);
+    if (!payload || typeof payload !== "object") throw new Error("网页弹幕接口返回空响应");
+    if (payload.isSuccess === false) throw new Error(payload.message || "网页弹幕接口请求失败");
+    const data = payload.data && typeof payload.data === "object" ? payload.data : {};
+    const items = Array.isArray(data.items) ? data.items : [];
+    const comments = items.map((item) => {
+      const offsetMs = Number(item && item.offset_time_ms);
+      return {
+        commentId: String(item && item.id || ""),
+        offsetMs: Number.isFinite(offsetMs)
+          ? Math.max(0, offsetMs)
+          : Math.max(0, Number(item && item.offset_time || 0) * 1000),
+        text: String(item && item.content || "").trim(),
+        diggCount: Math.max(0, Number(item && item.digg_count) || 0),
+      };
+    }).filter((comment) => comment.text && comment.offsetMs >= windowStartMs && comment.offsetMs < windowEndMs);
+    let nextStart = Number(data.next_query_time_ms);
+    if (!Number.isFinite(nextStart) || nextStart <= windowStartMs) nextStart = windowEndMs;
+    return {
+      comments,
+      nextStart,
+      cursor: String(data.next_offset == null ? 0 : data.next_offset),
+      offset: Number(data.next_offset) || 0,
+      hasMore: Boolean(data.has_more),
+    };
+  }
+
   async fetchCommentWindow(info, startMs, cursor = "") {
-    const cacheKey = `${info.seriesId}:${info.vid}:${Math.max(0, Math.trunc(startMs))}:${String(cursor || "")}`;
+    const webVid = info.webVid || (isHongguoWebVid(info.vid) ? info.vid : "");
+    const cacheKey = `${info.seriesId}:${webVid || info.vid}:${webVid ? "web" : "signed"}:${Math.max(0, Math.trunc(startMs))}:${String(cursor || "")}`;
     const cached = this.commentWindowCache.get(cacheKey);
     if (cached) {
       this.commentWindowCache.delete(cacheKey);
@@ -1189,6 +1481,7 @@ export default class HongguoSource extends BaseSource {
     if (pending) return pending;
 
     const task = (async () => {
+      if (webVid) return await this.fetchWebCommentWindow({ ...info, vid: webVid, webVid }, startMs);
       const path = `/novel/commentapi/comment/list/${encodeURIComponent(info.vid)}/v1/`;
       const payload = await this.request("POST", path, {
         body: this.buildCommentBody(info, startMs, cursor),
@@ -1219,6 +1512,22 @@ export default class HongguoSource extends BaseSource {
   }
 
   async getDanmuForEpisode(info) {
+    const webVid = info.webVid || (isHongguoWebVid(info.vid) ? info.vid : "");
+    const numericVid = /^\d{10,}$/.test(String(info.vid || "")) ? String(info.vid) : "";
+    if (webVid) {
+      try {
+        const comments = await this.collectDanmuForEpisode({ ...info, vid: webVid, webVid });
+        if (comments.length || !numericVid) return comments;
+        log("warn", `[Hongguo] 网页弹幕无结果，回退签名接口 vid=${numericVid.slice(0, 8)}…`);
+      } catch (error) {
+        if (!numericVid) throw error;
+        log("warn", `[Hongguo] 网页弹幕失败，回退签名接口: ${error.message}`);
+      }
+    }
+    return await this.collectDanmuForEpisode({ ...info, vid: numericVid || info.vid, webVid: "" });
+  }
+
+  async collectDanmuForEpisode(info) {
     const durationMs = info.duration * 1000;
     const comments = [];
     const seenMarkers = new Set();
@@ -1266,6 +1575,11 @@ export default class HongguoSource extends BaseSource {
       });
       let completed = 0;
       const groupedResults = await mapWithConcurrency(episodeTasks, COMMENT_CONCURRENCY, async ({ episode, offsetMs }) => {
+        if (episode.vid === HONGGUO_UNRESOLVED_VID) {
+          completed++;
+          log("warn", `[Hongguo] 全集第${episode.index || "?"}集缺少视频ID，已跳过`);
+          return { comments: [], error: null, skipped: true };
+        }
         if (episode.commentCount === 0) {
           completed++;
           log("info", `[Hongguo] 全集弹幕进度 ${completed}/${episodeTasks.length}: 第${episode.index || completed}集明确无弹幕，已跳过`);
@@ -1320,6 +1634,12 @@ export default class HongguoSource extends BaseSource {
         return await this.getSeriesDanmu(this.resolveSeriesId(id));
       }
       const info = await this.resolveEpisodeInfo(id);
+      if (info.vid === HONGGUO_UNRESOLVED_VID) {
+        throw new HongguoEpisodeUnresolved("红果选集仅返回集数，视频ID未解析（接口可能被宿主网络拦截）", {
+          seriesId: info.seriesId,
+          episodeIndex: info.index || null,
+        });
+      }
       const cacheKey = `${info.seriesId}:${info.vid}`;
       // in-flight 去重：同一集并发请求只抓取一次，避免重复命中接口加重风控
       const pending = this.pendingEpisodeDanmu.get(cacheKey);
@@ -1347,6 +1667,7 @@ export default class HongguoSource extends BaseSource {
       return task;
     } catch (error) {
       log("error", `[Hongguo] 获取弹幕失败(${String(id).slice(0, 80)}): ${error.message}`);
+      if (error instanceof HongguoEpisodeUnresolved) throw error;
       // 链接/ID 解析失败等不应回退旧数据，避免误报并重复输出；仅抓取失败时回退最近一次成功结果
       if (error.danmuFetchFailed && this.lastDanmu && this.lastDanmu.length) return this.lastDanmu;
       return [];
@@ -1359,6 +1680,12 @@ export default class HongguoSource extends BaseSource {
         return await this.getSeriesDanmuSegments(this.resolveSeriesId(id));
       }
       const info = await this.resolveEpisodeInfo(id);
+      if (info.vid === HONGGUO_UNRESOLVED_VID) {
+        throw new HongguoEpisodeUnresolved("红果选集仅返回集数，视频ID未解析（接口可能被宿主网络拦截）", {
+          seriesId: info.seriesId,
+          episodeIndex: info.index || null,
+        });
+      }
       const episodeId = createHongguoEpisodeId(info.seriesId, info.vid, info.duration);
       const segmentList = [];
       // 详情页偶尔没有对应播放器页（通常是后续集），用 10 分钟窗口覆盖短剧常见时长；
@@ -1381,6 +1708,7 @@ export default class HongguoSource extends BaseSource {
       return new SegmentListResponse({ type: "hongguo", segmentList, duration: effectiveDuration });
     } catch (error) {
       log("error", `[Hongguo] 创建弹幕分段失败: ${error.message}`);
+      if (error instanceof HongguoEpisodeUnresolved) throw error;
       return new SegmentListResponse({ type: "hongguo", segmentList: [] });
     }
   }
@@ -1390,7 +1718,12 @@ export default class HongguoSource extends BaseSource {
     const segmentList = [];
     let cumulativeSeconds = 0;
     for (const episode of details.episodes) {
-      const duration = Math.max(0, Number(episode.duration) || 600);
+      const unresolved = episode.vid === HONGGUO_UNRESOLVED_VID;
+      const duration = unresolved ? 0 : Math.max(0, Number(episode.duration) || 600);
+      if (unresolved) {
+        log("warn", `[Hongguo] 第${episode.index || "?"}集缺少视频ID，跳过分段创建`);
+        continue;
+      }
       if (episode.commentCount !== 0) {
         const episodeId = createHongguoEpisodeId(seriesId, episode.vid, duration);
         for (let start = 0; start < duration; start += COMMENT_WINDOW_MS / 1000) {

@@ -2,6 +2,9 @@ import { searchAnime, getBangumi, getComment, getSegmentComment, matchSeason } f
 import { Globals } from '../danmu_api/configs/globals.js';
 import { log } from '../danmu_api/utils/log-util.js';
 import { simplized } from '../danmu_api/utils/zh-util.js';
+import { resolveEpisodeContextById } from '../danmu_api/utils/cache-util.js';
+import { parseHongguoEpisodeId } from '../danmu_api/sources/hongguo.js';
+import { getSourceByKey } from '../danmu_api/sources/registry.js';
 
 const wv = typeof widgetVersion !== 'undefined' ? widgetVersion : Globals.VERSION;
 WidgetMetadata = {
@@ -154,6 +157,21 @@ WidgetMetadata = {
           value: "",
         },
       ],
+    },
+
+    {
+      name: "dandanplayAccount",
+      title: "弹弹play账号（需与密码同时填写，通过 NipaPlay 中转获取弹幕）",
+      type: "input",
+      value: "",
+      placeholders: [{ title: "未配置时使用匿名镜像", value: "" }],
+    },
+    {
+      name: "dandanplayPassword",
+      title: "弹弹play密码（需与账号同时填写，通过 NipaPlay 中转获取弹幕）",
+      type: "input",
+      value: "",
+      placeholders: [{ title: "请输入弹弹play密码", value: "" }],
     },
 
     // 匹配配置
@@ -538,13 +556,21 @@ const FORWARD_TRACE_BATCH_SIZE = 20;
 let forwardDebugContext = null;
 
 function redactForwardTraceValue(value, key = '', depth = 0, seen = []) {
-  if (/(cookie|token|api.?key|authorization|password|secret|debugEndpoint)/i.test(key)) {
+  if (/(cookie|token|api.?key|authorization|password|secret|debugEndpoint|dandanplayAccount|user.?name)/i.test(key)) {
     return value ? '[REDACTED]' : value;
   }
   if (typeof value === 'string') {
-    return value.length > FORWARD_TRACE_MAX_STRING
-      ? `${value.slice(0, FORWARD_TRACE_MAX_STRING)}...[truncated]`
-      : value;
+    let text = value;
+    const secrets = [...(forwardDebugContext?.secrets || []), globals?.dandanplayAccount, globals?.dandanplayPassword];
+    for (const secret of secrets) {
+      if (typeof secret !== 'string' || !secret.trim()) continue;
+      for (const encoded of [secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)]) {
+        text = text.split(encoded).join('[REDACTED]');
+      }
+    }
+    return text.length > FORWARD_TRACE_MAX_STRING
+      ? `${text.slice(0, FORWARD_TRACE_MAX_STRING)}...[truncated]`
+      : text;
   }
   if (value === null || value === undefined || typeof value !== 'object') return value;
   if (depth >= 4) return '[max-depth]';
@@ -617,7 +643,7 @@ function enqueueForwardRuntimeLog(level, message, details = {}) {
   forwardDebugContext.runtimeLogs.push({
     timestamp: new Date().toISOString(),
     level,
-    message,
+    message: redactForwardTraceValue(message),
     ...redactForwardTraceValue(details),
   });
   flushForwardRuntimeLogs().catch(() => {});
@@ -697,6 +723,7 @@ async function flushForwardRuntimeLogs() {
 
 async function startForwardRealtimeTrace(handlerName, params, startedAt) {
   forwardDebugContext = {
+    secrets: [params?.dandanplayAccount, params?.dandanplayPassword].filter(value => typeof value === 'string' && value.trim()),
     handler: handlerName,
     debugEndpoint: params?.debugEndpoint,
     startedAt,
@@ -818,7 +845,7 @@ async function runWithForwardTrace(handlerName, params, operation) {
 
 async function initGlobals(sourceOrder, otherServer, customSourceApiUrl, vodServers, vodReturnMode, vodRequestTimeout, bilibiliCookie, doubanCookie,
                      platformOrder, episodeTitleFilter, enableAnimeEpisodeFilter, strictTitleMatch, titleMappingTable, animeTitleFilter, animeTitleSimplified, blockedWords, groupMinute, 
-                     danmuLimit, danmuSimplifiedTraditional, danmuOffset, convertTopBottomToScroll, convertColor, colorPool, proxyUrl, tmdbApiKey, likeSwitch, hongguoMergeAllEpisodes) {
+                     danmuLimit, danmuSimplifiedTraditional, danmuOffset, convertTopBottomToScroll, convertColor, colorPool, proxyUrl, tmdbApiKey, likeSwitch, hongguoMergeAllEpisodes, dandanplayAccount, dandanplayPassword) {
   // 将传入的参数设置到环境变量中，以便Globals可以访问它们
   const env = {};
   if (globalThis.__FORWARD_WIDGET_DEBUG__ === true) env.LOG_LEVEL = 'info';
@@ -850,6 +877,8 @@ async function initGlobals(sourceOrder, otherServer, customSourceApiUrl, vodServ
   if (hongguoMergeAllEpisodes !== undefined) env.HONGGUO_MERGE_ALL_EPISODES = hongguoMergeAllEpisodes;
   if (proxyUrl !== undefined) env.PROXY_URL = proxyUrl;
   if (tmdbApiKey !== undefined) env.TMDB_API_KEY = tmdbApiKey;
+  env.DANDANPLAY_ACCOUNT = typeof dandanplayAccount === 'string' && dandanplayAccount.trim() ? dandanplayAccount : '';
+  env.DANDANPLAY_PASSWORD = typeof dandanplayPassword === 'string' && dandanplayPassword.trim() ? dandanplayPassword : '';
   
   globals = Globals.init(env);
 
@@ -960,11 +989,11 @@ const PREFIX_URL = "http://localhost:9321"
 async function searchDanmuCore(params) {
   const { tmdbId, type, title, season, link, videoUrl, sourceOrder, otherServer, customSourceApiUrl, vodServers, vodReturnMode, vodRequestTimeout, bilibiliCookie, doubanCookie,
          platformOrder, episodeTitleFilter, enableAnimeEpisodeFilter, strictTitleMatch, titleMappingTable, animeTitleFilter, animeTitleSimplified, blockedWords, groupMinute, 
-         danmuLimit, danmuSimplifiedTraditional, danmuOffset, convertTopBottomToScroll, convertColor, colorPool, proxyUrl, tmdbApiKey, likeSwitch, hongguoMergeAllEpisodes } = params;
+         danmuLimit, danmuSimplifiedTraditional, danmuOffset, convertTopBottomToScroll, convertColor, colorPool, proxyUrl, tmdbApiKey, likeSwitch, hongguoMergeAllEpisodes, dandanplayAccount, dandanplayPassword } = params;
 
   await initGlobals(sourceOrder, otherServer, customSourceApiUrl, vodServers, vodReturnMode, vodRequestTimeout, bilibiliCookie, doubanCookie,
                     platformOrder, episodeTitleFilter, enableAnimeEpisodeFilter, strictTitleMatch, titleMappingTable, animeTitleFilter, animeTitleSimplified, blockedWords, groupMinute, 
-                    danmuLimit, danmuSimplifiedTraditional, danmuOffset, convertTopBottomToScroll, convertColor, colorPool, proxyUrl, tmdbApiKey, likeSwitch, hongguoMergeAllEpisodes);
+                    danmuLimit, danmuSimplifiedTraditional, danmuOffset, convertTopBottomToScroll, convertColor, colorPool, proxyUrl, tmdbApiKey, likeSwitch, hongguoMergeAllEpisodes, dandanplayAccount, dandanplayPassword);
 
   let simplifiedTitle = title
   // 如果启用了搜索关键字繁转简，则进行转换
@@ -1040,11 +1069,11 @@ async function searchDanmuCore(params) {
 async function getDetailByIdCore(params) {
   const { animeId, sourceOrder, otherServer, customSourceApiUrl, vodServers, vodReturnMode, vodRequestTimeout, bilibiliCookie, doubanCookie,
          platformOrder, episodeTitleFilter, enableAnimeEpisodeFilter, strictTitleMatch, titleMappingTable, animeTitleFilter, animeTitleSimplified, blockedWords, groupMinute, 
-         danmuLimit, danmuSimplifiedTraditional, danmuOffset, convertTopBottomToScroll, convertColor, colorPool, proxyUrl, tmdbApiKey, likeSwitch, hongguoMergeAllEpisodes } = params;
+         danmuLimit, danmuSimplifiedTraditional, danmuOffset, convertTopBottomToScroll, convertColor, colorPool, proxyUrl, tmdbApiKey, likeSwitch, hongguoMergeAllEpisodes, dandanplayAccount, dandanplayPassword } = params;
 
   await initGlobals(sourceOrder, otherServer, customSourceApiUrl, vodServers, vodReturnMode, vodRequestTimeout, bilibiliCookie, doubanCookie,
                     platformOrder, episodeTitleFilter, enableAnimeEpisodeFilter, strictTitleMatch, titleMappingTable, animeTitleFilter, animeTitleSimplified, blockedWords, groupMinute, 
-                    danmuLimit, danmuSimplifiedTraditional, danmuOffset, convertTopBottomToScroll, convertColor, colorPool, proxyUrl, tmdbApiKey, likeSwitch, hongguoMergeAllEpisodes);
+                    danmuLimit, danmuSimplifiedTraditional, danmuOffset, convertTopBottomToScroll, convertColor, colorPool, proxyUrl, tmdbApiKey, likeSwitch, hongguoMergeAllEpisodes, dandanplayAccount, dandanplayPassword);
 
   const response = await getBangumi(`${PREFIX_URL}/api/v2/bangumi/${animeId}`);
   const resJson = await response.json();
@@ -1164,9 +1193,14 @@ async function removeSegmentCache(params, commentId = null) {
   }
 }
 
-async function fetchAndCacheSegmentList(commentId, params) {
-  const response = await getComment(`${PREFIX_URL}/api/v2/comment/${commentId}`, "json", true);
-  const resJson = await response.json();
+async function fetchAndCacheSegmentList(commentId, params, previousRecord = null) {
+  const binding = assertHongguoEpisodeConsistency(commentId, params.episode, previousRecord);
+  const boundUrl = binding && matchesHongguoSegmentBinding(previousRecord?.segmentList, binding)
+    ? previousRecord.segmentList[0].url.split('#', 1)[0]
+    : null;
+  const resJson = boundUrl
+    ? { comments: await getSourceByKey('hongguo').getComments(boundUrl, 'hongguo', true) }
+    : await (await getComment(`${PREFIX_URL}/api/v2/comment/${commentId}`, "json", true)).json();
   if (resJson?.success === false || (resJson?.errorCode && Number(resJson.errorCode) !== 0)) {
     throw new Error(resJson?.errorMessage || `Failed to fetch segment list for comment ${commentId}`);
   }
@@ -1194,6 +1228,12 @@ async function fetchAndCacheSegmentList(commentId, params) {
     cachedAt: Date.now(),
     segmentList,
   };
+  if (binding) {
+    if (!matchesHongguoSegmentBinding(segmentList, binding)) {
+      throw new Error('红果分段与已确认的选集映射不一致');
+    }
+    record.hongguoEpisodeBinding = binding;
+  }
   forwardSegmentMemoryCache.set(key, record);
   try {
     await Widget.storage.set(key, record);
@@ -1232,25 +1272,73 @@ function shouldRefreshSegmentResponse(resJson, record) {
   return resJson.comments.length === 0 && cacheAge >= FORWARD_SEGMENT_EMPTY_RETRY_MIN_AGE_MS;
 }
 
+function getHongguoEpisodeIdentity(url) {
+  try {
+    const identity = parseHongguoEpisodeId(url);
+    return identity.vid === '__unresolved__' ? null : identity;
+  } catch {
+    return null;
+  }
+}
+
+function matchesHongguoSegmentBinding(segments, binding) {
+  if (typeof binding?.seriesId !== 'string' || !binding.seriesId || typeof binding?.vid !== 'string' || !binding.vid) return false;
+  return Array.isArray(segments) && segments.length > 0 && segments.every(segment => {
+    const identity = getHongguoEpisodeIdentity(segment.url);
+    return segment.type === 'hongguo' && identity && identity.seriesId === binding.seriesId && identity.vid === binding.vid;
+  });
+}
+
+function assertHongguoEpisodeConsistency(commentId, requestedEpisode, record = null) {
+  const expected = Number(requestedEpisode);
+  if (!Number.isSafeInteger(expected) || expected <= 0 || globals.hongguoMergeAllEpisodes) return null;
+
+  const matchingRecord = record && String(record.commentId) === String(commentId) ? record : null;
+  let binding = matchingRecord?.hongguoEpisodeBinding;
+  if (!binding || !Number.isSafeInteger(binding.episode) || binding.episode <= 0
+      || !matchesHongguoSegmentBinding(matchingRecord.segmentList, binding)) {
+    binding = null;
+    const id = String(commentId);
+    const localEpisode = globals.episodeIds.find(item => String(item.id) === id)
+      || globals.animes.flatMap(anime => anime.links || []).find(item => String(item.id) === id)
+      || resolveEpisodeContextById(commentId)?.link;
+    if (String(localEpisode?.url || '').startsWith('hongguo:series:v1:')) return null;
+    const identity = getHongguoEpisodeIdentity(localEpisode?.url);
+    const titleMatch = String(localEpisode?.title || '').match(/^【hongguo】\s*第(\d+)集(?:\s|$|（)/);
+    const episode = Number(titleMatch?.[1]);
+    if (identity && Number.isSafeInteger(episode) && episode > 0
+        && (!matchingRecord || matchesHongguoSegmentBinding(matchingRecord.segmentList, identity))) {
+      binding = { seriesId: identity.seriesId, vid: identity.vid, episode };
+    } else if (identity || matchingRecord?.segmentList.some(segment => segment.type === 'hongguo')) {
+      log('warn', `[Forward] 红果选集缺少可验证的本地集号，沿用已有视频ID: commentId=${commentId}`);
+    }
+  }
+  if (binding && binding.episode !== expected) {
+    throw new Error(`红果分集映射不一致: 请求第${expected}集，commentId=${commentId} 本地选集指向第${binding.episode}集`);
+  }
+  return binding;
+}
+
 async function getCommentsByIdCore(params) {
   const { commentId, link, videoUrl, season, episode, tmdbId, type, title, segmentTime, sourceOrder, otherServer, customSourceApiUrl, vodServers, vodReturnMode, vodRequestTimeout, bilibiliCookie, doubanCookie,
          platformOrder, episodeTitleFilter, enableAnimeEpisodeFilter, strictTitleMatch, titleMappingTable, animeTitleFilter, animeTitleSimplified, blockedWords, groupMinute, 
-         danmuLimit, danmuSimplifiedTraditional, danmuOffset, convertTopBottomToScroll, convertColor, colorPool, proxyUrl, tmdbApiKey, likeSwitch, hongguoMergeAllEpisodes } = params;
+         danmuLimit, danmuSimplifiedTraditional, danmuOffset, convertTopBottomToScroll, convertColor, colorPool, proxyUrl, tmdbApiKey, likeSwitch, hongguoMergeAllEpisodes, dandanplayAccount, dandanplayPassword } = params;
 
   await initGlobals(sourceOrder, otherServer, customSourceApiUrl, vodServers, vodReturnMode, vodRequestTimeout, bilibiliCookie, doubanCookie,
                     platformOrder, episodeTitleFilter, enableAnimeEpisodeFilter, strictTitleMatch, titleMappingTable, animeTitleFilter, animeTitleSimplified, blockedWords, groupMinute, 
-                    danmuLimit, danmuSimplifiedTraditional, danmuOffset, convertTopBottomToScroll, convertColor, colorPool, proxyUrl, tmdbApiKey, likeSwitch, hongguoMergeAllEpisodes);
+                    danmuLimit, danmuSimplifiedTraditional, danmuOffset, convertTopBottomToScroll, convertColor, colorPool, proxyUrl, tmdbApiKey, likeSwitch, hongguoMergeAllEpisodes, dandanplayAccount, dandanplayPassword);
 
   if (!commentId) return null;
-
   const cached = await readSegmentCache(params);
+  const previousRecord = cached.record && String(cached.record.commentId) === String(commentId) ? cached.record : null;
+  assertHongguoEpisodeConsistency(commentId, episode, previousRecord);
   if (cached.fresh && String(cached.record.commentId) === String(commentId)) {
     log("info", "[Forward] Using fresh segment cache:", cached.key);
     return cached.record.segmentList;
   }
 
   await removeSegmentCache(params, commentId);
-  const { segmentList } = await fetchAndCacheSegmentList(commentId, params);
+  const { segmentList } = await fetchAndCacheSegmentList(commentId, params, previousRecord);
   log("info", "[Forward] segmentList:", segmentList);
   await updateCaches();
   return segmentList;
@@ -1259,20 +1347,21 @@ async function getCommentsByIdCore(params) {
 async function getDanmuWithSegmentTimeCore(params) {
   const { segmentTime, tmdbId, season, episode, sourceOrder, otherServer, customSourceApiUrl, vodServers, vodReturnMode, vodRequestTimeout, bilibiliCookie, doubanCookie,
          platformOrder, episodeTitleFilter, enableAnimeEpisodeFilter, strictTitleMatch, titleMappingTable, animeTitleFilter, animeTitleSimplified, blockedWords, groupMinute, 
-         danmuLimit, danmuSimplifiedTraditional, danmuOffset, convertTopBottomToScroll, convertColor, colorPool, proxyUrl, tmdbApiKey, likeSwitch, hongguoMergeAllEpisodes } = params;
+         danmuLimit, danmuSimplifiedTraditional, danmuOffset, convertTopBottomToScroll, convertColor, colorPool, proxyUrl, tmdbApiKey, likeSwitch, hongguoMergeAllEpisodes, dandanplayAccount, dandanplayPassword } = params;
 
   await initGlobals(sourceOrder, otherServer, customSourceApiUrl, vodServers, vodReturnMode, vodRequestTimeout, bilibiliCookie, doubanCookie,
                     platformOrder, episodeTitleFilter, enableAnimeEpisodeFilter, strictTitleMatch, titleMappingTable, animeTitleFilter, animeTitleSimplified, blockedWords, groupMinute, 
-                    danmuLimit, danmuSimplifiedTraditional, danmuOffset, convertTopBottomToScroll, convertColor, colorPool, proxyUrl, tmdbApiKey, likeSwitch, hongguoMergeAllEpisodes);
+                    danmuLimit, danmuSimplifiedTraditional, danmuOffset, convertTopBottomToScroll, convertColor, colorPool, proxyUrl, tmdbApiKey, likeSwitch, hongguoMergeAllEpisodes, dandanplayAccount, dandanplayPassword);
 
   let cached = await readSegmentCache(params);
   if (!cached.record) return null;
+  assertHongguoEpisodeConsistency(cached.record.commentId, episode, cached.record);
 
   let record = cached.record;
   let refreshed = false;
   if (!cached.fresh) {
     try {
-      const refreshResult = await fetchAndCacheSegmentList(record.commentId, params);
+      const refreshResult = await fetchAndCacheSegmentList(record.commentId, params, record);
       if (refreshResult.record) record = refreshResult.record;
       refreshed = true;
     } catch (error) {
@@ -1283,7 +1372,7 @@ async function getDanmuWithSegmentTimeCore(params) {
   let segment = findSegmentAtTime(record.segmentList, segmentTime);
   if (!segment && !refreshed) {
     try {
-      const refreshResult = await fetchAndCacheSegmentList(record.commentId, params);
+      const refreshResult = await fetchAndCacheSegmentList(record.commentId, params, record);
       if (refreshResult.record) {
         record = refreshResult.record;
         segment = findSegmentAtTime(record.segmentList, segmentTime);
@@ -1304,7 +1393,7 @@ async function getDanmuWithSegmentTimeCore(params) {
   if (!refreshed && shouldRefreshSegmentResponse(resJson, record)) {
     log("warn", "[Forward] Segment response is stale or invalid; refreshing segment list once.");
     try {
-      const refreshResult = await fetchAndCacheSegmentList(record.commentId, params);
+      const refreshResult = await fetchAndCacheSegmentList(record.commentId, params, record);
       refreshed = true;
       if (refreshResult.record) {
         record = refreshResult.record;

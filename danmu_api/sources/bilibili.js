@@ -39,20 +39,34 @@ export default class BilibiliSource extends BaseSource {
       // b23.tv 第一跳会在 Location 中给出真实 B 站地址。
       // 只读取第一跳，避免继续访问最终页面时被 B 站页面风控返回 412。
       const timeout = parseInt(globals.vodRequestTimeout || '5000', 10) || 5000;
-      const controller = new AbortController();
-      timeoutId = setTimeout(() => controller.abort(), timeout);
-      const fetchFn = typeof fetch === 'function' ? fetch : (await import('node-fetch')).default;
-      const response = await fetchFn(shortUrl, {
-        method: 'GET',
-        headers: {
-          "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
-        },
-        signal: controller.signal,
-        redirect: 'manual'
-      });
-
-      const location = response.headers?.get?.('location') || response.headers?.get?.('Location');
-      const finalUrl = location ? new URL(location, shortUrl).toString() : response.url;
+      let location;
+      let responseUrl;
+      if (globalThis.__FORWARD_WIDGET__ === true) {
+        const response = await httpGet(shortUrl, {
+          headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36' },
+          timeout,
+          allow_redirects: false,
+          validStatusCodes: [301, 302, 303, 307, 308],
+        });
+        location = response.headers?.get?.('location') || response.headers?.get?.('Location')
+          || response.headers?.location || response.headers?.Location;
+        responseUrl = response.finalUrl || response.url;
+      } else {
+        const controller = new AbortController();
+        timeoutId = setTimeout(() => controller.abort(), timeout);
+        const fetchFn = typeof fetch === 'function' ? fetch : (await import('node-fetch')).default;
+        const response = await fetchFn(shortUrl, {
+          method: 'GET',
+          headers: {
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
+          },
+          signal: controller.signal,
+          redirect: 'manual'
+        });
+        location = response.headers?.get?.('location') || response.headers?.get?.('Location');
+        responseUrl = response.url;
+      }
+      const finalUrl = location ? new URL(location, shortUrl).toString() : responseUrl;
       if (finalUrl && finalUrl !== shortUrl) {
         log("info", `[bilibili] b23.tv 短链接已解析为: ${finalUrl}`);
         return finalUrl;

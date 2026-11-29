@@ -125,6 +125,33 @@ const getAlternativeEntries = altData => altData?.data?.results || altData?.data
 // 别名条目的显示文本（alt 接口统一为 title，兼容 name）
 const getAlternativeText = entry => entry.title || entry.name || "";
 
+const hasChineseTitle = title => Boolean(title) && !isNonChinese(title);
+
+async function findAliasConfirmedChineseTitle({ mediaType, results, queryKey, excludedIds, getLocalized, getOriginal }) {
+  const candidates = results.filter(result => result?.id != null && !excludedIds.has(result.id)
+    && (hasChineseTitle(getLocalized(result)) || hasChineseTitle(getOriginal(result))));
+  const matched = [];
+
+  for (const result of candidates.slice(0, 5)) {
+    const alternatives = await getTmdbAlternativeTitles(mediaType, result.id);
+    const aliasMatched = getAlternativeEntries(alternatives).some(entry =>
+      normalizeTitleForMatch(getAlternativeText(entry)).toLowerCase() === queryKey);
+    if (!aliasMatched) continue;
+
+    const chineseTitle = pickChineseTitleFromAlternatives(alternatives)
+      || (hasChineseTitle(getLocalized(result)) ? getLocalized(result) : null)
+      || (hasChineseTitle(getOriginal(result)) ? getOriginal(result) : null);
+    if (chineseTitle) matched.push(chineseTitle);
+  }
+
+  const unique = new Map();
+  for (const title of matched) unique.set(normalizeTitleForMatch(title).toLowerCase(), title);
+  return {
+    title: unique.size === 1 ? [...unique.values()][0] : null,
+    ambiguous: unique.size > 1,
+  };
+}
+
 // 从别名池中按地区优先级提取中文标题（CN > TW > HK > SG > 任意中文）
 function pickChineseTitleFromAlternatives(altData) {
   const titles = getAlternativeEntries(altData);
@@ -643,9 +670,26 @@ export async function getTMDBChineseTitle(title, season = null, episode = null) 
 
     // 本地化标题为中文时直接使用，否则从别名中提取中文名
     let chineseTitle = getLocalized(selectedResult);
-    if (exactMatches.length > 0 && (!chineseTitle || isNonChinese(chineseTitle))) {
+    if (exactMatches.length > 0 && !hasChineseTitle(chineseTitle)) {
       const alternatives = await getTmdbAlternativeTitles(mediaType, selectedResult.id);
       chineseTitle = pickChineseTitleFromAlternatives(alternatives) || chineseTitle;
+    }
+
+    if (exactMatches.length > 0 && !hasChineseTitle(chineseTitle)) {
+      const aliasMatch = await findAliasConfirmedChineseTitle({
+        mediaType,
+        results,
+        queryKey,
+        excludedIds: new Set(exactMatches.map(result => result.id)),
+        getLocalized,
+        getOriginal,
+      });
+      if (aliasMatch.title) {
+        chineseTitle = aliasMatch.title;
+        log("info", `[system] [tmdb] 精确同名条目无中文，按别名确认中文标题: ${chineseTitle}`);
+      } else if (aliasMatch.ambiguous) {
+        log("warn", `[system] [tmdb] 多个中文候选均匹配别名 "${title}"，无法确认版本，保留原标题`);
+      }
     }
 
     // 如果有中文标题则返回，否则返回原标题
