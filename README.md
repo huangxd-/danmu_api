@@ -178,9 +178,19 @@ LogVar 弹幕 API 服务器
    node build-forward-widget.js
    # 测试forward弹幕插件（真实联网，需手动执行）
    node forward/forward-widget.spec.js
+   # 测试 Rex JavaScriptCore 沙箱全链路（macOS + Xcode/Swift，独立 opt-in）
+   npm run test:rex-jsc
+   # 真实联网检查全部源（macOS + Xcode/Swift）
+   npm run test:rex-jsc:live
+   # 仅检查指定源；列出全部范围/配置要求用 --list
+   npm run test:rex-jsc:live -- --sources bilibili,hongguo
+   # 默认最多 4 个源并行；设为 1 恢复串行，支持任意正安全整数
+   npm run test:rex-jsc:live -- --concurrency 4
+   # 显式读取配置并保存脱敏报告（不会自动读取 config/.env）
+   npm run test:rex-jsc:live -- --env-file config/.env --report /tmp/rex-jsc-live.json
    ```
 
-   > 测试用例全部位于 `danmu_api/tests/`，目录与 `danmu_api/` 源码目录一一对应（`utils/`、`sources/`、`apis/`、`configs/`、`models/`、`ui/`），
+   > 默认离线测试用例位于 `danmu_api/tests/`，目录与 `danmu_api/` 源码目录一一对应（`utils/`、`sources/`、`apis/`、`configs/`、`models/`、`ui/`），
    > 跨模块的请求级用例放在 `tests/` 顶层，共享夹具在 `tests/helpers/`。
    > `npm test` 使用 `node --test --test-concurrency=1`：本地弹幕与 Bangumi Data 用例会读写仓库根目录的 `.cache/`，
    > 因此测试文件必须串行执行，请勿去掉 `--test-concurrency=1`。
@@ -188,6 +198,23 @@ LogVar 弹幕 API 服务器
    > `danmu_api/tests/manual/live-source-checks.js` 是依赖真实数据源的手工巡检用例，不会被自动发现、也不参与 `npm test`；
    > 手动执行：`node --test danmu_api/tests/manual/live-source-checks.js`（详见文件头说明）；
    > 其中写入真实平台环境变量 / 触发真实部署 / 写真实 Redis 的用例默认跳过，需要时加 `LIVE_SOURCE_WRITE_CHECKS=true`。
+   > `npm run test:rex-jsc` 使用 macOS 系统 JavaScriptCore 执行构建后的 Forward bundle，模拟 `Widget` 宿主并提供离线 HTTP 桩；不访问真实网络，不替代 Rex iOS App 真机冒烟。非 macOS 会跳过。
+   > Rex JSC 脚本统一位于 `forward/rex-jsc-*`。运行前构建一次 bundle，并用 `swiftc` 将 harness 编译为临时可执行文件（编译失败直接终止）。`npm run test:rex-jsc:live` 默认最多 4 个源并行，可通过 `--concurrency <正安全整数>` 调整，`1` 为串行。各源仍使用独立进程、JSC 上下文和临时内存存储；传入沙箱的同一非空 `PROXY_URL` 按配置值精确匹配并互斥执行，不同代理和直连源可以并行，不拆解代理规则。覆盖范围见下表：所有启用的弹幕源均执行 `full-chain`，不再用固定链接/ID 绕过搜索与详情；搜索型采集源仍只验证搜索，不能算作弹幕全链路通过。
+   > 每个源输出 `RUN / PASS / FAIL / SKIP` 及耗时，运行日志按启动/完成顺序输出，最终 JSON 报告保持源选择顺序并记录并发配置；失败或超时后继续其他源，任一实际执行项失败则命令非零退出。`vod`、`other` 按测试策略固定跳过，即使已配置地址或通过 `--sources` 显式选中也不请求；此外缺少必要配置和 Forward 不支持的本地源会跳过。跳过项不启动进程、不占并发额度。其余源的网络故障、空弹幕和脚本异常不会自动跳过。单源从启动起计时，上限 180 秒，超时终止该子进程并释放其代理锁；宿主单请求最多 30 秒，不额外重试整个场景。
+   > 同一源内仍按集、按分段顺序检查：先探测前 3 段，仅当前 3 段均正常但为空时补查第 4–6 段，任一段含有效正文和时间戳即停止；API 返回错误或格式错误立即失败，不通过补查掩盖。西瓜仍最多 2 段；Animeko 最多检查前 3 集，每集应用相同规则，其他弹幕源检查搜索命中作品的首集。搜索、详情或分段阶段失败时，不退回固定视频链接。报告用 `samplingPhase` 区分 `probe` 与 `fallback`，并记录补查次数。3+3 保留原先“非空即停”的请求上限，不保证比原策略减少请求，主要提速来自源间并行。不会穷举整剧，不固定弹幕条数。真实联网用例不进入 `npm test` 或 CI；矩阵、分段及并发调度的离线回归会随 `npm test` 执行。
+   > 默认不读取本地 `.env`；可传 `--env-file`，系统环境变量优先。仅将各源所需的 TMDB Key、Cookie、VOD/自定义/第三方地址及适用的代理配置传入沙箱，不读取 Redis/部署/AI 凭据。可用 `REX_JSC_TITLE_<源名大写>` 调整搜索样本，例如 `REX_JSC_TITLE_CUSTOM=庆余年`。报告记录阶段、状态码、字节数、部分日志和分段计数，不记录 HTTP 认证头/请求体或完整查询参数；配置地址路径与日志中的 URL 会脱敏。
+
+   > 运行结束后，`SUMMARY` 计数下方会分别列出成功源（PASS）、失败源（FAIL）和跳过源（SKIP），各组保持源选择顺序；空组显示“无”，无需回翻并行日志查找结果。
+
+   | 验证范围 | 源 |
+   | --- | --- |
+   | `full-chain`：Forward 搜索 → 详情 → 分段列表 → 弹幕 | `bilibili`（国王排名）、`hongguo`（持械入宋）、`renren`、`dandan`、`animeko`、`custom`、`tencent`（子夜归）、`iqiyi`（赴山海）、`imgo`（锦月如歌）、`youku`（黑白局）、`migu`（琅琊榜）、`sohu`（法医秦明）、`leshi`（甄嬛传）、`xigua`（亮剑）、`maiduidui`（使徒行者）、`aiyifan`（子夜归）、`hanjutv`（请回答1988）、`bahamut`（胆大党） |
+   | `search`：实际搜索并校验标题命中；不宣称下游弹幕已通过 | `360`、`douban`、`tmdb`（需 `TMDB_API_KEY`） |
+   | 按测试策略固定跳过 | `vod`、`other`（保留矩阵条目并显示 `SKIP`，不发送源请求） |
+   | 缺配置跳过 | `custom` 需 `CUSTOM_SOURCE_API_URL`；`tmdb` 需 `TMDB_API_KEY`。Bilibili Cookie 非必需，但匿名请求可能被限流 |
+   | `unsupported`：跳过，不计入通过 | `local`（Forward 构建明确排除了服务端本地存储）、`other`（无搜索/详情入口且按策略固定跳过） |
+
+   > 这仍是 macOS JSC + 模拟 Widget 宿主，不是 Rex iOS App；HTTP 桥同步等待原生请求，不校准真实 App 的并发调度、iOS 引擎版本或网络环境。上游返回成功和兼容层断言通过，也不能证明已覆盖所有 Rex 真机故障。
    > 提交 PR 或推送到 main 时会由 `.github/workflows/test.yml` 自动执行 `npm install` + `npm test`（无需任何 secrets，
    > 也不访问外网/Redis，fork PR 同样会跑）；CI 使用 Node 24，**运行测试需要 Node ≥ 22.3**——
    > `configs/cache-persistence.test.js` 与 `configs/cache-backends.test.js` 的子进程依赖 `--experimental-test-module-mocks`。
