@@ -277,6 +277,118 @@ test('GET /api/v2/comment/:id applies rule offset to videoDuration', async () =>
   }
 });
 
+test('GET /api/v2/comment/:id applies a newly configured offset after the old cache is warm', async () => {
+  Globals.init({});
+  Globals.animes = [];
+  Globals.episodeIds = [];
+  Globals.episodeNum = 10001;
+  Globals.commentCache = new Map();
+  Globals.requestHistory = new Map();
+  Globals.logBuffer.length = 0;
+
+  const baseEnv = { LOG_LEVEL: 'info', RATE_LIMIT_MAX_REQUESTS: '0' };
+  const originalIqiyiGetComments = IqiyiSource.prototype.getComments;
+  let commentFetches = 0;
+  IqiyiSource.prototype.getComments = async function() {
+    commentFetches += 1;
+    return Array.from({ length: 120 }, () => ({ p: '10.00,1,16777215,iqiyi', m: '重器弹幕' }));
+  };
+
+  try {
+    addAnime({
+      animeId: 5030998, bangumiId: 'iqiyi-heavy', animeTitle: '重器(2024)【电视剧】from iqiyi',
+      type: 'tvseries', typeDescription: 'TV', source: 'iqiyi',
+      links: [{ title: '【qiyi】 第1集', url: 'https://www.iqiyi.com/v_heavy.html' }],
+    });
+    const episode = Globals.animes.find(anime => anime.animeId === 5030998).links[0];
+    const request = () => new MockRequest(
+      urlPrefix + '/api/v2/comment/' + episode.id + '?format=json',
+      { method: 'GET' }
+    );
+
+    const plain = await parseResponse(await handleRequest(request(), baseEnv, undefined, 'offset-cache-test'));
+    assert.equal(plain.comments[0].p.split(',')[0], '10.00');
+    assert.equal(commentFetches, 1);
+
+    Globals.logBuffer.length = 0;
+    const offsetEnv = { ...baseEnv, DANMU_OFFSET: '重器@iqiyi:33' };
+    const offset = await parseResponse(await handleRequest(request(), offsetEnv, undefined, 'offset-cache-test'));
+    assert.equal(offset.comments[0].p.split(',')[0], '43.00');
+    assert.equal(commentFetches, 2, 'offset 变化后必须重新拉取，不能复用旧缓存');
+    assert.ok(Globals.logBuffer.some(entry => entry.message === '[system] [offset] 重器 命中偏移规则: 重器@iqiyi:33'));
+
+    const cached = await parseResponse(await handleRequest(request(), offsetEnv, undefined, 'offset-cache-test'));
+    assert.equal(cached.comments[0].p.split(',')[0], '43.00');
+    assert.equal(commentFetches, 2, '相同 offset 配置应继续命中缓存');
+
+    const changed = await parseResponse(await handleRequest(request(), {
+      ...baseEnv,
+      DANMU_OFFSET: '重器@iqiyi:44',
+    }, undefined, 'offset-cache-test'));
+    assert.equal(changed.comments[0].p.split(',')[0], '54.00');
+    assert.equal(commentFetches, 3, '修改 offset 后应使用新的缓存键重新拉取');
+  } finally {
+    IqiyiSource.prototype.getComments = originalIqiyiGetComments;
+    Globals.init({});
+    Globals.animes = [];
+    Globals.episodeIds = [];
+    Globals.episodeNum = 10001;
+    Globals.commentCache = new Map();
+    Globals.requestHistory = new Map();
+    Globals.logBuffer.length = 0;
+  }
+});
+
+test('GET /api/v2/comment/:id treats an offset-signature cache hit as a cache hit for rate limiting', async () => {
+  Globals.init({});
+  Globals.animes = [];
+  Globals.episodeIds = [];
+  Globals.episodeNum = 10001;
+  Globals.commentCache = new Map();
+  Globals.requestHistory = new Map();
+
+  const env = {
+    LOG_LEVEL: 'error',
+    RATE_LIMIT_MAX_REQUESTS: '1',
+    DANMU_OFFSET: '重器@iqiyi:33',
+  };
+  const originalIqiyiGetComments = IqiyiSource.prototype.getComments;
+  let commentFetches = 0;
+  IqiyiSource.prototype.getComments = async function() {
+    commentFetches += 1;
+    return Array.from({ length: 120 }, () => ({ p: '10.00,1,16777215,iqiyi', m: '重器弹幕' }));
+  };
+
+  try {
+    addAnime({
+      animeId: 5030999, bangumiId: 'iqiyi-heavy-rate', animeTitle: '重器(2024)【电视剧】from iqiyi',
+      type: 'tvseries', typeDescription: 'TV', source: 'iqiyi',
+      links: [{ title: '【qiyi】 第1集', url: 'https://www.iqiyi.com/v_heavy_rate.html' }],
+    });
+    const episode = Globals.animes.find(anime => anime.animeId === 5030999).links[0];
+    const request = () => new MockRequest(
+      urlPrefix + '/api/v2/comment/' + episode.id + '?format=json',
+      { method: 'GET' }
+    );
+
+    const first = await handleRequest(request(), env, undefined, 'offset-rate-test');
+    assert.equal(first.status, 200);
+    assert.equal(commentFetches, 1);
+
+    const second = await handleRequest(request(), env, undefined, 'offset-rate-test');
+    assert.equal(second.status, 200, '同一偏移配置的缓存命中不应再触发限流');
+    assert.equal(commentFetches, 1);
+  } finally {
+    IqiyiSource.prototype.getComments = originalIqiyiGetComments;
+    Globals.init({});
+    Globals.animes = [];
+    Globals.episodeIds = [];
+    Globals.episodeNum = 10001;
+    Globals.commentCache = new Map();
+    Globals.requestHistory = new Map();
+  }
+});
+
 test('GET /api/v2/comment/:id applies link offset to videoDuration', async () => {
   Globals.init({});
   Globals.animes = [];

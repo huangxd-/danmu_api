@@ -74,11 +74,14 @@ function countRawCandidates(searchResult) {
   return total;
 }
 
-function resolveCommentCacheKey(url) {
+export function resolveCommentCacheKey(url, offsetSignature = '') {
   const value = String(url || "");
-  if (!globals.hongguoMergeAllEpisodes) return url;
-  const containsHongguo = value.includes("hongguo:") || /https?:\/\/(?:www\.)?hongguoduanju\.com(?::\d+)?\/player\//i.test(value);
-  return containsHongguo ? `${value}::hongguo-all-episodes` : url;
+  const baseKey = globals.hongguoMergeAllEpisodes
+    && (value.includes("hongguo:") || /https?:\/\/(?:www\.)?hongguoduanju\.com(?::\d+)?\/player\//i.test(value))
+    ? `${value}::hongguo-all-episodes`
+    : url;
+  const signature = String(offsetSignature || '');
+  return signature ? JSON.stringify([baseKey, 'DANMU_OFFSET', signature]) : baseKey;
 }
 
 function normalizeDurationValue(rawValue) {
@@ -3709,9 +3712,10 @@ export function buildBangumiData(anime, idParam = "", preferredPlatform = null, 
 /**
  * 处理聚合源弹幕获取
  * @param {string} url 聚合URL
+ * @param {string|null} cacheKey 可选的已带偏移签名的缓存键
  * @returns {Promise<Array>} 合并后的弹幕列表
  */
-async function fetchMergedComments(url, animeTitle, commentId) {
+async function fetchMergedComments(url, animeTitle, commentId, cacheKey = null) {
   const parts = url.split(MERGE_DELIMITER);
   const partMetas = parts.map((part) => {
     const firstColonIndex = part.indexOf(':');
@@ -3757,7 +3761,7 @@ async function fetchMergedComments(url, animeTitle, commentId) {
   log("info", `[merge] 开始获取 [${sourceTag}] 聚合弹幕...`);
 
   // 1. 检查聚合缓存
-  const cached = getCommentCache(resolveCommentCacheKey(url));
+  const cached = getCommentCache(cacheKey || resolveCommentCacheKey(url));
   if (cached) {
     log("info", `[merge] 命中缓存 [${sourceTag}]，返回 ${cached.length} 条`);
     return cached;
@@ -3986,7 +3990,7 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
 
   // 检查弹幕缓存
   markStepActive('弹幕·缓存查询');
-  const cacheKey = resolveCommentCacheKey(url);
+  const cacheKey = resolveCommentCacheKey(url, globals.envs?.danmuOffset);
   const cachedComments = getCommentCache(cacheKey);
   if (cachedComments !== null) {
     let videoDuration = shouldAttachDuration ? await resolveMergedDuration(url) : null;
@@ -4036,7 +4040,7 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
   }
 
   if (url && url.includes(MERGE_DELIMITER)) {
-    danmus = await fetchMergedComments(url, animeTitle, commentId);
+    danmus = await fetchMergedComments(url, animeTitle, commentId, cacheKey);
   } else {
     const commentUrl = cleanUrl;
     const isHongguoUrl = isHongguoPlayerUrl(commentUrl) || isHongguoSeriesId(commentUrl);
