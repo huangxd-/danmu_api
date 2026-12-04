@@ -41,6 +41,46 @@ test('GET / should return welcome message', async () => {
 
     assert.equal(res.status, 200);
   });
+
+test('ASS endpoints render cached data with current env settings and preserve segment lists', async context => {
+  resetSearchState();
+  context.after(resetSearchState);
+  let fetches = 0;
+  context.mock.method(IqiyiSource.prototype, 'getComments', async (url, platform, segmentFlag) => {
+    if (segmentFlag) return { type: 'qiyi', segmentList: [{ type: 'qiyi', segment_start: 0, segment_end: 60, url: 'https://example.test/ass-segment' }] };
+    fetches += 1;
+    return [{ p: '10,1,16711680,iqiyi', m: 'ASS 接口' }];
+  });
+  context.mock.method(IqiyiSource.prototype, 'getSegmentComments', async () => [{ p: '12,5,16777215,iqiyi', m: 'ASS 分片' }]);
+  addAnime({
+    animeId: 5031000, bangumiId: 'ass-test', animeTitle: 'ASS 测试', source: 'iqiyi',
+    links: [{ title: '【qiyi】 第1集', url: 'https://www.iqiyi.com/v_ass_test.html' }],
+  });
+  const episodeId = Globals.animes.find(anime => anime.animeId === 5031000).links[0].id;
+  const endpoint = '/api/v2/comment/' + episodeId;
+  const env = { LOG_LEVEL: 'error', RATE_LIMIT_MAX_REQUESTS: '0', COMMENT_CACHE_MIN_COUNT: '0' };
+  const request = (path, extra = {}, options = {}) => handleRequest(new MockRequest(urlPrefix + path, options), { ...env, ...extra }, undefined, 'ass-test');
+  const json = await request(endpoint + '?format=json');
+  assert.equal((await json.json()).comments.length, 1);
+  for (const [name, size] of [['First Font', '32'], ['Second Font', '48']]) {
+    const response = await request(endpoint + '?format=ass', { ASS_FONT_NAME: name, ASS_FONT_SIZE: size });
+    assert.equal(response.headers.get('content-type'), 'text/x-ssa; charset=utf-8');
+    assert.equal(response.headers.get('content-disposition'), null);
+    assert.ok((await response.text()).includes(`Style: F1,${name},${size},`));
+  }
+  assert.equal(fetches, 1);
+  const fromUrl = await request('/api/v2/comment?url=https://www.iqiyi.com/v_ass_test.html', { DANMU_OUTPUT_FORMAT: 'ass' });
+  assert.match(fromUrl.headers.get('content-type'), /text\/x-ssa/);
+  assert.match(await fromUrl.text(), /ASS 接口/);
+  Globals.commentCache = new Map();
+  const segments = await request(endpoint + '?format=ass&segmentflag=true');
+  assert.equal(segments.headers.get('content-type'), 'application/json');
+  const segment = (await segments.json()).comments.segmentList[0];
+  const segmentResponse = await request('/api/v2/segmentcomment?format=ass', {}, { method: 'POST', body: segment });
+  assert.match(segmentResponse.headers.get('content-type'), /text\/x-ssa/);
+  assert.match(await segmentResponse.text(), /ASS 分片/);
+});
+
 for (const [encoding, encode] of localDanmuEncodings) {
   test(`multipart upload preserves and parses ${encoding} across byte boundaries`, async () => {
     const fileBytes = encode(localDanmuJson);

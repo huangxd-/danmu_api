@@ -740,6 +740,7 @@ function getEnvTypeLabel(type) {
     return type === 'boolean' ? '布尔' :
            type === 'number' ? '数字' :
            type === 'select' ? '单选' :
+           type === 'combo' ? '可输入单选' :
            type === 'map' ? '映射' :
            type === 'multi-select' ? '多选' : '文本';
 }
@@ -795,6 +796,19 @@ function renderValueInput(item) {
                 <input type="range" id="num-slider" min="\${min}" max="\${max}" value="\${currentValue}"
                        oninput="updateNumberDisplay(this.value)">
             </div>
+        \`;
+
+    } else if (type === 'combo') {
+        const options = item && Array.isArray(item.options) ? item.options : [];
+        const stringValue = value == null ? '' : String(value);
+        container.innerHTML = \`
+            <label>值</label>
+            <input type="text" id="text-value" list="combo-options" autocomplete="off"
+                   placeholder="选择预设或输入字体名" value="\${escapeHtml(stringValue)}">
+            <datalist id="combo-options">
+                \${options.map(option => \`<option value="\${escapeHtml(String(option))}"></option>\`).join('')}
+            </datalist>
+            <div class="form-help" style="margin: 8px 0 0;">可直接输入播放器已安装的字体名称</div>
         \`;
 
     } else if (type === 'select') {

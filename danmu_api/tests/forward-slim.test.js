@@ -52,6 +52,7 @@ test('Forward slim release and readable debug preserve dependencies, names and t
       assert.ok(inputs.includes('danmu_api/utils/http-shared.js'));
       assert.ok(!inputs.includes('danmu_api/utils/http-util.js'));
       assert.ok(!inputs.some(input => /node_modules\/(?:pako|node-fetch|redis)\//.test(input)));
+      assert.ok(!inputs.some(input => /node_modules\/(?:@dan-uni\/dan-any-ext-ass|@bokuweb\/zstd-wasm|base16384)\//.test(input)));
       assert.ok(inputs.some(input => input.includes('brotli/dec/dictionary.bin.js')));
       assert.ok(inputs.some(input => input.includes('opencc-js/') && input.includes('STCharacters')));
       assert.ok(inputs.some(input => input.includes('opencc-js/') && input.includes('TSCharacters')));
@@ -70,6 +71,12 @@ test('Forward slim release and readable debug preserve dependencies, names and t
       for (const name of ['fetch', 'process', 'Buffer', 'require', 'TextEncoder', 'TextDecoder']) {
         assert.equal(vm.runInContext(`typeof ${name}`, context), 'undefined');
       }
+    });
+
+    await suite.test(`${label} ASS remains JSON without loading the extension`, async () => {
+      const context = createRuntime(bundle);
+      const response = await vm.runInContext('formatDanmuResponse({ comments: [] }, "ass")', context);
+      assert.deepEqual(JSON.parse(JSON.stringify(await response.json())), { comments: [] });
     });
 
     await suite.test(`${label} options, response identity and saved function references`, async () => {
