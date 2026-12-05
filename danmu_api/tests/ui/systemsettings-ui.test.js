@@ -7,10 +7,13 @@ dotenv.config();
 import test from 'node:test';
 import assert from 'node:assert';
 import vm from 'node:vm';
+import { readFileSync } from 'node:fs';
 import { apitestJsContent } from '../../ui/js/apitest.js';
+import { pushDanmuJsContent } from '../../ui/js/pushdanmu.js';
 import { previewJsContent } from '../../ui/js/preview.js';
 import { systemSettingsJsContent } from '../../ui/js/systemsettings.js';
 import { mainJsContent } from '../../ui/js/main.js';
+import { handleConfig } from '../../apis/system-api.js';
 import { Envs } from '../../configs/envs.js';
 import { Globals, globals } from '../../configs/globals.js';
 import { HTML_TEMPLATE } from '../../ui/template.js';
@@ -20,6 +23,102 @@ function extractFrontendFunction(source, name) {
   const match = source.match(new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`));
   return match ? match[0] : null;
 }
+
+test('ASS dropdowns, content-type parsing and export guard', async () => {
+  assert.equal((apitestJsContent.match(/options: \['json', 'xml', 'ass'\]/g) || []).length, 2);
+  assert.match(apitestJsContent, /<option value="ass">ASS 字幕<\/option>/);
+  assert.match(apitestJsContent, /textContent = result.data/);
+  const parse = new Function('return async ' + extractFrontendFunction(apitestJsContent, 'parseDanmuApiResponse'))();
+  for (const [contentType, body, format] of [
+    ['text/x-ssa; charset=utf-8', '[Script Info]\n', 'text'],
+    ['application/xml', '<i/>', 'text'],
+    ['application/json', '{"comments":{"segmentList":[]}}', 'json'],
+  ]) {
+    const result = await parse(new Response(body, { headers: { 'content-type': contentType } }));
+    assert.deepEqual(result, { data: format === 'json' ? JSON.parse(body) : body, format });
+  }
+  const exportSource = 'async ' + extractFrontendFunction(apitestJsContent, 'exportDanmu');
+  for (const contentType of ['text/x-ssa; charset=utf-8', 'application/json', 'text/html', '']) {
+    const downloads = []; const alerts = []; const requests = [];
+    const context = vm.createContext({
+      danmuTestState: { currentEpisodeId: 42, currentTitle: '字幕', currentCollectionEpisodeCount: 1 },
+      document: { getElementById: () => ({ value: 'ass' }) }, Blob,
+      buildApiUrl: path => path, addLog() {}, customAlert: text => alerts.push(text),
+      downloadDanmuBlob: (blob, name) => downloads.push({ blob, name }),
+      fetch: async url => { requests.push(url); return new Response('[Script Info]', { headers: { 'content-type': contentType } }); },
+    });
+    vm.runInContext(exportSource, context);
+    await context.exportDanmu();
+    assert.equal(requests[0], '/api/v2/comment/42?format=ass');
+    assert.equal(downloads.length, contentType.startsWith('text/x-ssa') ? 1 : 0);
+    if (downloads.length) assert.equal(downloads[0].name, '字幕.ass');
+    else assert.match(alerts[0], /导出失败/);
+  }
+});
+
+test('封面加载失败时切换为内置占位图且有效地址不被改写', () => {
+  const fallback = extractFrontendFunction(mainJsContent, 'applyAnimeCoverFallback');
+  assert.ok(fallback, '公共封面兜底函数存在');
+  const context = vm.createContext({});
+  vm.runInContext(fallback, context);
+
+  const image = { dataset: {}, onerror() {}, src: 'https://img.example/cover.jpg' };
+  context.applyAnimeCoverFallback(image);
+  assert.match(image.src, /^data:image\/svg\+xml;charset=UTF-8,/);
+  assert.equal(image.onerror, null);
+  assert.equal(image.dataset.coverFallbackApplied, '1');
+  const placeholder = image.src;
+  context.applyAnimeCoverFallback(image);
+  assert.equal(image.src, placeholder);
+
+  const valid = { dataset: {}, onerror() {}, src: 'https://img.example/valid.jpg' };
+  assert.equal(valid.src, 'https://img.example/valid.jpg');
+  for (const source of [apitestJsContent, pushDanmuJsContent, systemSettingsJsContent]) {
+    assert.match(source, /onerror="applyAnimeCoverFallback\(this\)"/);
+  }
+});
+
+test('ASS configuration is registered in docs, example env and existing preview group', async () => {
+  const keys = ['ASS_FONT_NAME', 'ASS_FONT_SIZE', 'ASS_OPACITY', 'ASS_DISPLAY_AREA', 'ASS_SCROLL_DURATION', 'ASS_STATIC_DURATION'];
+  const readme = readFileSync(new URL('../../../README.md', import.meta.url), 'utf8');
+  const example = readFileSync(new URL('../../../config/.env.example', import.meta.url), 'utf8');
+  for (const source of [readme, example, previewJsContent]) {
+    let previous = -1;
+    for (const key of keys) {
+      const index = source.indexOf(key);
+      assert.ok(index > previous, key);
+      previous = index;
+    }
+  }
+  Globals.init({ LOG_LEVEL: 'error' });
+  const config = await handleConfig().json();
+  assert.equal(config.envVarConfig.ASS_FONT_NAME.type, 'combo');
+  assert.deepEqual(config.envVarConfig.ASS_FONT_NAME.options, Envs.ASS_FONT_PRESETS);
+  const item = config.categorizedEnvVars.danmu.find(entry => entry.key === 'ASS_FONT_NAME');
+  assert.equal(item.type, 'combo');
+  assert.deepEqual(item.options, Envs.ASS_FONT_PRESETS);
+});
+
+test('ASS_FONT_NAME renders preset filtering and accepts a custom value', () => {
+  const container = {};
+  const context = vm.createContext({
+    document: {
+      body: { dataset: {} }, addEventListener() {},
+      getElementById: id => id === 'value-input-container' ? container : id === 'env-form' ? { addEventListener() {} } : null
+    },
+    window: { addEventListener() {} }, editingCategory: 'danmu',
+    uiIcon: () => '', escapeHtml: value => String(value).replaceAll('&', '&amp;').replaceAll('"', '&quot;'),
+    previewState: { categorizedVars: {} }
+  });
+  vm.runInContext(systemSettingsJsContent, context);
+  context.renderValueInput({ key: 'ASS_FONT_NAME', type: 'combo', value: 'My Custom Font', options: Envs.ASS_FONT_PRESETS });
+  assert.equal(context.getEnvTypeLabel('combo'), '可输入单选');
+  assert.match(container.innerHTML, /<input type="text" id="text-value" list="combo-options"[^>]*value="My Custom Font"/);
+  assert.match(container.innerHTML, /<datalist id="combo-options">/);
+  for (const font of Envs.ASS_FONT_PRESETS) {
+    assert.ok(container.innerHTML.includes(`<option value="${font}"></option>`), font);
+  }
+});
 
 test('按剧匹配规则使用当前配置的来源下拉框，其他映射仍可自由输入', () => {
   const container = {};

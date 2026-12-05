@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Globals } from '../../configs/globals.js';
+import { Envs } from '../../configs/envs.js';
 import { getSourceLabel, getSourceMetaByKey, initSources } from '../../sources/registry.js';
 
 function initRegistry() {
@@ -30,4 +31,14 @@ test('getSourceLabel 为采集源附加标注，官源保持展示名', () => {
 test('getSourceLabel 对未注册的键返回原值', () => {
   initRegistry();
   assert.equal(getSourceLabel('unknown-source'), 'unknown-source');
+});
+
+test('lanerc 已注册且默认不加入源排序', () => {
+  initRegistry();
+  assert.equal(getSourceMetaByKey('lanerc')?.displayName, 'Lanerc');
+  assert.equal(getSourceMetaByKey('lanerc')?.aggregator, false);
+  assert.ok(Envs.ALLOWED_PLATFORMS.includes('lanerc'));
+  assert.ok(Envs.ALLOWED_SOURCES.includes('lanerc'));
+  assert.ok(Envs.MERGE_ALLOWED_SOURCES.includes('lanerc'));
+  assert.ok(!Globals.envs.sourceOrderArr.includes('lanerc'));
 });

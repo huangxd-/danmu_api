@@ -56,6 +56,8 @@ const maiduiduiSource = getSourceByKey('maiduidui');
 const aiyifanSource = getSourceByKey('aiyifan');
 const hongguoSource = getSourceByKey('hongguo');
 const animekoSource = getSourceByKey('animeko');
+const lanercSource = getSourceByKey('lanerc');
+const fiveDmSource = getSourceByKey('5dm');
 const otherSource = getSourceByKey('other');
 const localSource = getSourceByKey('local');
 const doubanSource = getSourceByKey('douban');
@@ -74,11 +76,14 @@ function countRawCandidates(searchResult) {
   return total;
 }
 
-function resolveCommentCacheKey(url) {
+export function resolveCommentCacheKey(url, offsetSignature = '') {
   const value = String(url || "");
-  if (!globals.hongguoMergeAllEpisodes) return url;
-  const containsHongguo = value.includes("hongguo:") || /https?:\/\/(?:www\.)?hongguoduanju\.com(?::\d+)?\/player\//i.test(value);
-  return containsHongguo ? `${value}::hongguo-all-episodes` : url;
+  const baseKey = globals.hongguoMergeAllEpisodes
+    && (value.includes("hongguo:") || /https?:\/\/(?:www\.)?hongguoduanju\.com(?::\d+)?\/player\//i.test(value))
+    ? `${value}::hongguo-all-episodes`
+    : url;
+  const signature = String(offsetSignature || '');
+  return signature ? JSON.stringify([baseKey, 'DANMU_OFFSET', signature]) : baseKey;
 }
 
 function normalizeDurationValue(rawValue) {
@@ -160,6 +165,8 @@ async function resolveUrlDuration(url) {
       segmentResult = await sourceLogContext.run('maiduidui', () => maiduiduiSource.getComments(targetUrl, 'maiduidui', true));
     } else if (targetUrl.includes('.yfsp.tv')) {
       segmentResult = await sourceLogContext.run('aiyifan', () => aiyifanSource.getComments(targetUrl, 'aiyifan', true));
+    } else if (targetUrl.includes('5dm.dev')) {
+      segmentResult = await sourceLogContext.run('5dm', () => fiveDmSource.getComments(targetUrl, '5dm', true));
     }
 
     return extractDurationFromSegments(segmentResult);
@@ -962,6 +969,8 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
       platform = "maiduidui";
     } else if (queryTitle.includes('.yfsp.tv')) {
       platform = "aiyifan";
+    } else if (queryTitle.includes('5dm.dev')) {
+      platform = "5dm";
     } else if (isHongguoPlayerUrl(queryTitle)) {
       platform = "hongguo";
     } else if (/(?:bgm|bangumi)\.(?:tv|lol)\/ep\/|chii\.in\/ep\//.test(queryTitle)) {
@@ -2439,6 +2448,9 @@ export async function fallbackMatchAniAndEp(searchData, req, season, episode, ye
  * @returns {{source: string, realId: string}}
  */
 function resolveSourceAndRealId(url) {
+  if (String(url).startsWith('5dm:')) {
+    return { source: '5dm', realId: url };
+  }
   // Animeko: bgm.tv/bangumi.tv/chii.in/bangumi.lol/ep/xxx → animeko:xxx(@offset)
   const bgmMatch = url.match(/(?:bgm\.tv|bangumi\.tv|bangumi\.lol|chii\.in)\/ep\/(\d+)/);
   if (bgmMatch) {
@@ -2474,6 +2486,7 @@ function detectPlatformFromUrl(url) {
   if (url.includes('.douyin.com') || url.includes('.ixigua.com')) return 'xigua';
   if (url.includes('.mddcloud.com.cn')) return 'maiduidui';
   if (url.includes('.yfsp.tv')) return 'aiyifan';
+  if (url.includes('5dm.dev')) return '5dm';
   return 'unknown';
 }
 
@@ -3709,9 +3722,10 @@ export function buildBangumiData(anime, idParam = "", preferredPlatform = null, 
 /**
  * 处理聚合源弹幕获取
  * @param {string} url 聚合URL
+ * @param {string|null} cacheKey 可选的已带偏移签名的缓存键
  * @returns {Promise<Array>} 合并后的弹幕列表
  */
-async function fetchMergedComments(url, animeTitle, commentId) {
+async function fetchMergedComments(url, animeTitle, commentId, cacheKey = null) {
   const parts = url.split(MERGE_DELIMITER);
   const partMetas = parts.map((part) => {
     const firstColonIndex = part.indexOf(':');
@@ -3757,7 +3771,7 @@ async function fetchMergedComments(url, animeTitle, commentId) {
   log("info", `[merge] 开始获取 [${sourceTag}] 聚合弹幕...`);
 
   // 1. 检查聚合缓存
-  const cached = getCommentCache(resolveCommentCacheKey(url));
+  const cached = getCommentCache(cacheKey || resolveCommentCacheKey(url));
   if (cached) {
     log("info", `[merge] 命中缓存 [${sourceTag}]，返回 ${cached.length} 条`);
     return cached;
@@ -3986,7 +4000,7 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
 
   // 检查弹幕缓存
   markStepActive('弹幕·缓存查询');
-  const cacheKey = resolveCommentCacheKey(url);
+  const cacheKey = resolveCommentCacheKey(url, globals.envs?.danmuOffset);
   const cachedComments = getCommentCache(cacheKey);
   if (cachedComments !== null) {
     let videoDuration = shouldAttachDuration ? await resolveMergedDuration(url) : null;
@@ -4036,7 +4050,7 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
   }
 
   if (url && url.includes(MERGE_DELIMITER)) {
-    danmus = await fetchMergedComments(url, animeTitle, commentId);
+    danmus = await fetchMergedComments(url, animeTitle, commentId, cacheKey);
   } else {
     const commentUrl = cleanUrl;
     const isHongguoUrl = isHongguoPlayerUrl(commentUrl) || isHongguoSeriesId(commentUrl);
@@ -4068,6 +4082,8 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
       danmus = await sourceLogContext.run('maiduidui', () => maiduiduiSource.getComments(commentUrl, plat, segmentFlag));
     } else if (url.includes('.yfsp.tv')) {
       danmus = await sourceLogContext.run('aiyifan', () => aiyifanSource.getComments(commentUrl, plat, segmentFlag));
+    } else if (url.includes('5dm.dev')) {
+      danmus = await sourceLogContext.run('5dm', () => fiveDmSource.getComments(commentUrl, plat, segmentFlag));
     } else if (isHongguoUrl) {
       danmus = await sourceLogContext.run('hongguo', () => hongguoSource.getComments(commentUrl, 'hongguo', segmentFlag));
     } else if (/(?:bgm|bangumi)\.(?:tv|lol)\/ep\/|chii\.in\/ep\//.test(url)) {
@@ -4398,6 +4414,8 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
       danmus = await sourceLogContext.run('maiduidui', () => maiduiduiSource.getComments(cleanUrl, "maiduidui", segmentFlag));
     } else if (url.includes('.yfsp.tv')) {
       danmus = await sourceLogContext.run('aiyifan', () => aiyifanSource.getComments(cleanUrl, "aiyifan", segmentFlag));
+    } else if (url.includes('5dm.dev')) {
+      danmus = await sourceLogContext.run('5dm', () => fiveDmSource.getComments(cleanUrl, "5dm", segmentFlag));
     } else if (isHongguoPlayerUrl(cleanUrl)) {
       danmus = await sourceLogContext.run('hongguo', () => hongguoSource.getComments(cleanUrl, "hongguo", segmentFlag));
     } else {
@@ -4559,6 +4577,10 @@ export async function getSegmentComment(segment, queryFormat) {
       danmus = await sourceLogContext.run('dandan', () => dandanSource.getSegmentComments(segment));
     } else if (platform === "animeko") {
       danmus = await sourceLogContext.run('animeko', () => animekoSource.getSegmentComments(segment));
+    } else if (platform === "lanerc") {
+      danmus = await sourceLogContext.run('lanerc', () => lanercSource.getSegmentComments(segment));
+    } else if (platform === "5dm") {
+      danmus = await sourceLogContext.run('5dm', () => fiveDmSource.getSegmentComments(segment));
     } else if (platform === "custom") {
       danmus = await sourceLogContext.run('custom', () => customSource.getSegmentComments(segment));
     } else if (platform === "local") {

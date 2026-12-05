@@ -1,5 +1,10 @@
 // language=JavaScript
 export const apitestJsContent = /* javascript */ `
+async function parseDanmuApiResponse(response) {
+    const isJson = (response.headers.get('content-type') || '').toLowerCase().includes('json');
+    return { data: await (isJson ? response.json() : response.text()), format: isJson ? 'json' : 'text' };
+}
+
 // API 配置
 const apiConfigs = {
     searchAnime: {
@@ -41,7 +46,7 @@ const apiConfigs = {
         path: '/api/v2/comment/:commentId',
         params: [
             { name: 'commentId', label: '弹幕ID', type: 'text', required: true, placeholder: '示例: 10009' },
-            { name: 'format', label: '格式', type: 'select', required: false, placeholder: '可选: json或xml', options: ['json', 'xml'] },
+            { name: 'format', label: '格式', type: 'select', required: false, placeholder: '可选: json、xml 或 ass', options: ['json', 'xml', 'ass'] },
             { name: 'duration', label: '附带时长', type: 'select', required: false, placeholder: '可选: true或false', options: ['true', 'false'] },
             { name: 'segmentflag', label: '分片标志', type: 'select', required: false, placeholder: '可选: true或false', options: ['true', 'false'] }
         ]
@@ -51,7 +56,7 @@ const apiConfigs = {
         method: 'POST',
         path: '/api/v2/segmentcomment',
         params: [
-            { name: 'format', label: '格式', type: 'select', required: false, placeholder: '可选: json或xml', options: ['json', 'xml'] },
+            { name: 'format', label: '格式', type: 'select', required: false, placeholder: '可选: json、xml 或 ass', options: ['json', 'xml', 'ass'] },
         ],
         hasBody: true,
         bodyType: 'json'
@@ -367,31 +372,15 @@ function testApi() {
                 throw new Error(\`HTTP error! status: \${response.status}\`);
             }
             
-            // 检查format参数以确定如何处理响应
-            const formatParam = params.format || 'json';
-            
-            if (formatParam.toLowerCase() === 'xml') {
-                // 对于XML格式，返回文本内容
-                return response.text().then(text => ({
-                    data: text,
-                    format: 'xml'
-                }));
-            } else {
-                // 对于JSON格式或其他情况，返回JSON对象
-                return response.json().then(json => ({
-                    data: json,
-                    format: 'json'
-                }));
-            }
+            return parseDanmuApiResponse(response);
         })
         .then(result => {
             // 显示响应结果
             document.getElementById('api-response-container').style.display = 'block';
             
-            if (result.format === 'xml') {
-                // 显示XML响应
+            if (result.format === 'text') {
                 document.getElementById('api-response').textContent = result.data;
-                document.getElementById('api-response').className = 'api-response xml'; // 使用XML专用样式类
+                document.getElementById('api-response').className = 'api-response';
             } else {
                 // 显示JSON响应
                 document.getElementById('api-response').className = 'json-response';
@@ -945,7 +934,7 @@ function renderFavoriteItem(item) {
     return \`
         <div class="env-item favorite-item">
             <div class="env-info favorite-info-row">
-                \${imageUrl ? '<img class="favorite-cover" src="' + imageUrl + '" alt="" loading="lazy">' : ''}
+                \${imageUrl ? '<img class="favorite-cover" src="' + imageUrl + '" alt="" loading="lazy" onerror="applyAnimeCoverFallback(this)">' : ''}
                 <div class="favorite-copy">
                     <strong>\${title}</strong>
                     <div class="favorite-meta">来源：\${source} · \${episodeText} · \${item.resultsCount || 0} 个搜索结果</div>
@@ -1304,7 +1293,7 @@ function displayManualAnimeList(animes) {
         if (!Number.isFinite(animeId)) return;
         const img = escapeHtml(anime.imageUrl || 'https://placehold.co/150x200?text=No+Image');
         html += '<div class="anime-item" onclick="manualGetBangumi(' + animeId + ')">';
-        html += '<img src="' + img + '" alt="' + escapeHtml(anime.animeTitle) + '" referrerpolicy="no-referrer" class="anime-item-img">';
+        html += '<img src="' + img + '" alt="' + escapeHtml(anime.animeTitle) + '" referrerpolicy="no-referrer" class="anime-item-img" onerror="applyAnimeCoverFallback(this)">';
         html += '<h4 class="anime-title">' + escapeHtml(anime.animeTitle) + ' - 共' + (anime.episodeCount || '?') + '集</h4>';
         html += '</div>';
     });
@@ -1626,6 +1615,7 @@ async function fetchDanmuForTest(episodeId, title, source, traceBase, sourceUrl,
                     '<optgroup label="通用格式">' +
                         '<option value="json">通用 JSON</option>' +
                         '<option value="xml">Bilibili XML（内置）</option>' +
+                        '<option value="ass">ASS 字幕</option>' +
                     '</optgroup>' +
                     '<optgroup label="播放器格式">' +
                         '<option value="ddplay.json">弹弹Play JSON</option>' +
@@ -1754,6 +1744,9 @@ async function exportDanmu() {
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
 
         const contentType = (resp.headers && resp.headers.get ? (resp.headers.get('content-type') || '') : '').toLowerCase();
+        if (format === 'ass' && contentType.split(';')[0].trim() !== 'text/x-ssa') {
+            throw new Error('后端未返回 ASS 字幕');
+        }
         const blob = contentType.includes('json')
             ? new Blob([JSON.stringify(await resp.json(), null, 2)], { type: 'application/json' })
             : new Blob([await resp.arrayBuffer()], { type: contentType || 'application/octet-stream' });
