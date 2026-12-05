@@ -171,6 +171,13 @@ function buildApiUrl(path, isSystemPath = false) {
     return res;
 }
 
+function applyAnimeCoverFallback(img) {
+    if (!img || img.dataset?.coverFallbackApplied) return;
+    if (img.dataset) img.dataset.coverFallbackApplied = '1';
+    img.onerror = null;
+    img.src = "data:image/svg+xml;charset=UTF-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='150' height='200'%3E%3Crect width='150' height='200' fill='%2320242b'/%3E%3Ctext x='75' y='100' fill='%238b98a9' font-size='14' text-anchor='middle' dominant-baseline='middle'%3E%E6%9A%82%E6%97%A0%E5%B0%81%E9%9D%A2%3C/text%3E%3C/svg%3E";
+}
+
 // 配置项按声明顺序排列，未在声明表中的变量按原始顺序追加，显示顺序与配置读取顺序无关
 function orderEnvKeysByDeclaration(originalKeys, declaredKeys) {
   const declared = declaredKeys.filter(key => originalKeys.includes(key));

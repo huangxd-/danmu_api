@@ -740,6 +740,7 @@ function getEnvTypeLabel(type) {
     return type === 'boolean' ? '布尔' :
            type === 'number' ? '数字' :
            type === 'select' ? '单选' :
+           type === 'combo' ? '可输入单选' :
            type === 'map' ? '映射' :
            type === 'multi-select' ? '多选' : '文本';
 }
@@ -795,6 +796,19 @@ function renderValueInput(item) {
                 <input type="range" id="num-slider" min="\${min}" max="\${max}" value="\${currentValue}"
                        oninput="updateNumberDisplay(this.value)">
             </div>
+        \`;
+
+    } else if (type === 'combo') {
+        const options = item && Array.isArray(item.options) ? item.options : [];
+        const stringValue = value == null ? '' : String(value);
+        container.innerHTML = \`
+            <label>值</label>
+            <input type="text" id="text-value" list="combo-options" autocomplete="off"
+                   placeholder="选择预设或输入字体名" value="\${escapeHtml(stringValue)}">
+            <datalist id="combo-options">
+                \${options.map(option => \`<option value="\${escapeHtml(String(option))}"></option>\`).join('')}
+            </datalist>
+            <div class="form-help" style="margin: 8px 0 0;">可直接输入播放器已安装的字体名称</div>
         \`;
 
     } else if (type === 'select') {
@@ -3312,7 +3326,7 @@ function renderAnimeCachePanel(data, listContainer) {
 
     newItems.forEach(item => {
         const cleanTitle = cleanTitleStr(item.animeTitle);
-        const coverHtml = item.imageUrl ? \`<img class="anime-cache-cover" src="\${escapeHtml(item.imageUrl)}" alt="" referrerpolicy="no-referrer" loading="lazy">\` : '<div class="anime-cache-cover"></div>';
+        const coverHtml = item.imageUrl ? \`<img class="anime-cache-cover" src="\${escapeHtml(item.imageUrl)}" alt="" referrerpolicy="no-referrer" loading="lazy" onerror="applyAnimeCoverFallback(this)">\` : '<div class="anime-cache-cover"></div>';
 
         // 1. 构建合并子源模块
         let childrenHtml = '';
@@ -3322,7 +3336,7 @@ function renderAnimeCachePanel(data, listContainer) {
             const childItems = item.mergedChildren.map(child => {
                 const childCleanTitle = cleanTitleStr(child.animeTitle);
 
-                const childCoverHtml = child.imageUrl ? \`<img class="anime-cache-child-cover" src="\${escapeHtml(child.imageUrl)}" alt="" referrerpolicy="no-referrer" loading="lazy">\` : '<div class="anime-cache-child-cover"></div>';
+                const childCoverHtml = child.imageUrl ? \`<img class="anime-cache-child-cover" src="\${escapeHtml(child.imageUrl)}" alt="" referrerpolicy="no-referrer" loading="lazy" onerror="applyAnimeCoverFallback(this)">\` : '<div class="anime-cache-child-cover"></div>';
 
                 // 解析映射数据并按匹配状态排序
                 let mappingHtml = '';

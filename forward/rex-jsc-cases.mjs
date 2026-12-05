@@ -10,6 +10,8 @@ export const liveCases = [
   { source: 'renren', scope: 'full-chain', title: '瑞克和莫蒂', platform: 'renren' },
   { source: 'dandan', scope: 'full-chain', title: '葬送的芙莉莲', platform: 'dandan', requires: ['DANDANPLAY_ACCOUNT', 'DANDANPLAY_PASSWORD'] },
   { source: 'animeko', scope: 'full-chain', title: '葬送的芙莉莲', platform: 'animeko', maxEpisodes: 3 },
+  { source: 'lanerc', scope: 'full-chain', title: '葬送的芙莉莲', platform: 'lanerc', maxEpisodes: 3 },
+  { source: '5dm', scope: 'full-chain', title: '沉默魔女的秘密', platform: '5dm', maxEpisodes: 3 },
   { source: 'custom', scope: 'full-chain', title: '庆余年', platform: 'custom', requires: ['CUSTOM_SOURCE_API_URL'] },
   { source: 'tencent', scope: 'full-chain', title: '子夜归', platform: 'qq' },
   { source: 'iqiyi', scope: 'full-chain', title: '赴山海', platform: 'qiyi' },
