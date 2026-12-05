@@ -12,6 +12,7 @@ import { simplized } from './zh-util.js';
 // =====================
 
 let memoryCache = null;
+let memoryCacheGeneration = 0;
 let memoryCacheTime = 0;
 let isDownloading = false;
 let downloadLockTime = 0;
@@ -30,6 +31,10 @@ const CACHE_DIR = path.join(process.cwd(), '.cache');
 const CACHE_FILENAME = 'bangumi-data-cache.json';
 const DOWNLOAD_TIMEOUT_MS = 20000;
 const queryCache = new Map();
+
+export function getBangumiDataGeneration() {
+    return memoryCacheGeneration;
+}
 
 // CDN 节点配置：自定义优先，官方备用
 const CDN_SOURCES = {
@@ -288,6 +293,7 @@ export async function initBangumiData(deployPlatform, isDataDependentRequest = f
             const startTime = Date.now(); 
 
             memoryCache = JSON.parse(fs.readFileSync(cachePath, 'utf-8'));
+            memoryCacheGeneration++;
 
             // 兼容旧版缓存：静默热升级，应用预处理规则生成特征指纹并更新磁盘文件
             if (memoryCache?.items?.length > 0 && memoryCache.items[0]._flatText === undefined) {
@@ -317,6 +323,7 @@ export async function initBangumiData(deployPlatform, isDataDependentRequest = f
         } catch (e) {
             log("error", "[system] [Bangumi-Data] 磁盘缓存解析失败，准备重新下载", e.message);
             memoryCache = null; 
+            memoryCacheGeneration++;
         }
     }
 
@@ -502,6 +509,7 @@ async function downloadAndCache(cachePath) {
 
         // 数据处理流
         memoryCache = winner.resultData;
+        memoryCacheGeneration++;
         parseTimeMs = winner.pruneCost;
 		buildInvertedIndex(memoryCache.items);
         queryCache.clear();
@@ -814,6 +822,7 @@ export function clearBangumiDataCache(clearDisk = false) {
     if (memoryCache !== null) {
         const itemCount = memoryCache.items ? memoryCache.items.length : 0;
         memoryCache = null; // 切断引用，等待 GC 回收
+        memoryCacheGeneration++;
         memoryCacheTime = 0; // 重置寿命时钟
         queryCache.clear(); // 释放查询缓存
         charInvertedIndex.clear(); // 释放倒排索引内存

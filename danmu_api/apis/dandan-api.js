@@ -1,4 +1,7 @@
-import { resolveTmdbEpisodeMapping, matchesSeasonBoundary } from '../utils/episode-mapping-util.js';
+import { resolveRecoveryContext, inspectRecoveryCandidate, isProvenWrongEpisode } from '../utils/episode-mapping-util.js';
+import { probeCommentResponse, probeRecoveryCandidates } from '../utils/comment-probe-util.js';
+import { searchBangumiData, getBangumiDataGeneration } from '../utils/bangumi-data-util.js';
+import { createRecoveryMatchCache } from '../utils/recovery-match-cache-util.js';
 import { globals } from '../configs/globals.js';
 import { getPageTitle, jsonResponse, httpGet, sourceLogContext, runWithHttpCache, httpCacheContext } from '../utils/http-util.js';
 import { log } from '../utils/log-util.js'
@@ -61,6 +64,7 @@ const tmdbSource = getSourceByKey('tmdb');
 
 // 用于聚合请求的去重Map
 const PENDING_DANMAKU_REQUESTS = new Map();
+const recoveryMatchCache = createRecoveryMatchCache();
 
 function resolveCommentCacheKey(url) {
   const value = String(url || "");
@@ -430,15 +434,15 @@ async function executeSourceHandlers(resultData, queryTitle, targetAnimesList, r
 }
 
 // Extracted function for GET /api/v2/search/anime
-export async function searchAnime(url, preferAnimeId = null, preferSource = null, detailStore = null, targetPlatform = null, forceRefresh = false) {
+export async function searchAnime(url, preferAnimeId = null, preferSource = null, detailStore = null, targetPlatform = null, forceRefresh = false, recoveryOnly = false) {
   // 单次搜索请求内启用 HTTP 响应复用缓存: 作为各源通用的请求级复用安全网, 借助 AsyncLocalStorage 做请求级隔离
   if (httpCacheContext.getStore()) {
-    return searchAnimeBody(url, preferAnimeId, preferSource, detailStore, targetPlatform, forceRefresh);
+    return searchAnimeBody(url, preferAnimeId, preferSource, detailStore, targetPlatform, forceRefresh, recoveryOnly);
   }
-  return runWithHttpCache(() => searchAnimeBody(url, preferAnimeId, preferSource, detailStore, targetPlatform, forceRefresh));
+  return runWithHttpCache(() => searchAnimeBody(url, preferAnimeId, preferSource, detailStore, targetPlatform, forceRefresh, recoveryOnly));
 }
 
-async function searchAnimeBody(url, preferAnimeId = null, preferSource = null, detailStore = null, targetPlatform = null, forceRefresh = false) {
+async function searchAnimeBody(url, preferAnimeId = null, preferSource = null, detailStore = null, targetPlatform = null, forceRefresh = false, recoveryOnly = false) {
   let queryTitle = url.searchParams.get("keyword");
 
   // 搜索词杂音清理：移除画质/配音/版本等杂音词后再提交源站搜索
@@ -488,7 +492,7 @@ async function searchAnimeBody(url, preferAnimeId = null, preferSource = null, d
   let cachedResults = forceRefresh ? null : getSearchCache(cacheKey, requestAnimeDetailsMap);
 
   // 如果带季度的特定缓存未命中，尝试获取不带季度的通用搜索缓存
-  if (cachedResults === null && querySeason !== null) {
+  if (!(forceRefresh && recoveryOnly) && cachedResults === null && querySeason !== null) {
     const genericCachedResults = getSearchCache(queryTitle, requestAnimeDetailsMap);
     if (genericCachedResults !== null) {
       log("info", `[system] [searchAnime] Cache miss for ${cacheKey}, fallback to generic cache for ${queryTitle}`);
@@ -771,7 +775,7 @@ async function searchAnimeBody(url, preferAnimeId = null, preferSource = null, d
     const isEpisodeSatisfied = checkEpisodeSatisfied(curAnimes, querySeason, queryEpisode, requestAnimeDetailsMap, targetPlatform, unsatisfiedPlatforms);
 
     // 若未包含且用户指定了季度，推导最大季并扩展至后续季以辅助跨季匹配
-    if (!isEpisodeSatisfied && querySeason !== null) {
+    if (!recoveryOnly && !isEpisodeSatisfied && querySeason !== null) {
       let maxSeason = querySeason;
       for (const source of globals.sourceOrderArr) {
         const rawAnimes = resultData[source];
@@ -983,7 +987,7 @@ function extractPlatformFromTitle(title) {
 }
 
 // 根据集数匹配episode（优先使用集标题中的集数，其次使用episodeNumber，最后使用数组索引）
-function findEpisodeByNumber(filteredEpisodes, episode, targetEpisode, platform = null, exactNumber = false) {
+function findEpisodeByNumber(filteredEpisodes, episode, targetEpisode, platform = null) {
   if (!filteredEpisodes || filteredEpisodes.length === 0) {
     return null;
   }
@@ -1010,9 +1014,6 @@ function findEpisodeByNumber(filteredEpisodes, episode, targetEpisode, platform 
       return ep;
     }
   }
-
-  // Do not infer source numbering from a sparse or reordered list.
-  if (exactNumber) return null;
 
   // 策略2：使用数组索引
   if (targetEpisode > 0 && platformEpisodes.length >= targetEpisode) {
@@ -1206,7 +1207,7 @@ function resolveCandidateSeason(anime) {
  */
 function findCrossSeasonEpisodeMap(searchData, title, year, season, episode, platform, detailStore) {
   // 仅在当前季集三种匹配策略均未命中时才启动相对顺延溢出机制
-  if (!season || !episode || searchData.numberingResolved || searchData.requireSameSeason) return { resEpisode: null, resAnime: null };
+  if (!season || !episode) return { resEpisode: null, resAnime: null };
 
   log("info", `[system] [spillover] 当前季集匹配策略失败 (S${season}E${episode})，正在进行跨季集数映射匹配...`);
   const normalizedTitle = normalizeTitleForMatch(title);
@@ -1461,20 +1462,20 @@ export async function matchAniAndEp(season, episode, year, searchData, title, re
         }
 
         // 匹配集数
-        matchedEpisode = findEpisodeByNumber(filteredEpisodes, episode, targetEpisode, platform, searchData.numberingResolved || searchData.requireSameSeason);
+        matchedEpisode = findEpisodeByNumber(filteredEpisodes, episode, targetEpisode, platform);
 
         // 当指定平台与候选动画源不匹配导致过滤后无匹配时，回退到不区分平台提取集数
         if (!matchedEpisode && platform) {
             const actualAnimePlatform = extractPlatformFromTitle(anime.animeTitle) || anime.source;
             if (getPlatformMatchScore(actualAnimePlatform, platform) === 0) {
-                matchedEpisode = findEpisodeByNumber(filteredEpisodes, episode, targetEpisode, null, searchData.numberingResolved || searchData.requireSameSeason);
+                matchedEpisode = findEpisodeByNumber(filteredEpisodes, episode, targetEpisode, null);
             }
         }
 
         // 如果当前是用户的优选偏好，但由于平台配置限制导致未命中目标平台，则放宽条件无视平台限制提取集数
         if (!matchedEpisode && isPreferredAnime) {
             log("info", `[system] [match] 优选剧集未命中目标平台 ${platform}，放宽条件提取集数`);
-            matchedEpisode = findEpisodeByNumber(filteredEpisodes, episode, targetEpisode, null, searchData.numberingResolved || searchData.requireSameSeason);
+            matchedEpisode = findEpisodeByNumber(filteredEpisodes, episode, targetEpisode, null);
         }
     } else {
         // 电影模式逻辑
@@ -1558,7 +1559,8 @@ export async function matchAniAndEp(season, episode, year, searchData, title, re
       bestRes = {
         episode: spilloverRes.resEpisode,
         anime: spilloverRes.resAnime,
-        score: platform ? getPlatformMatchScore(spillCandidate, platform) : 1
+        score: platform ? getPlatformMatchScore(spillCandidate, platform) : 1,
+        matchOrigin: 'spillover'
       };
     }
   }
@@ -1568,7 +1570,7 @@ export async function matchAniAndEp(season, episode, year, searchData, title, re
     return { resEpisode: null, resAnime: null };
   }
 
-  return { resEpisode: bestRes.episode, resAnime: bestRes.anime };
+  return { resEpisode: bestRes.episode, resAnime: bestRes.anime, matchOrigin: bestRes.matchOrigin || 'direct' };
 }
 
 export async function fallbackMatchAniAndEp(searchData, req, season, episode, year, title, resEpisode, resAnime, offsets, detailStore = null) {
@@ -1583,7 +1585,7 @@ export async function fallbackMatchAniAndEp(searchData, req, season, episode, ye
     }
   }
 
-  for (const anime of searchData.requireSameSeason ? sameSeasonAnimes : [...sameSeasonAnimes, ...restAnimes]) {
+  for (const anime of [...sameSeasonAnimes, ...restAnimes]) {
     // 年份匹配优先（如果提供了年份）
     if (year && !matchYear(anime, year)) {
       log("info", `Fallback: Year mismatch: anime year ${extractYear(anime.animeTitle)} vs query year ${year}`);
@@ -1612,7 +1614,7 @@ export async function fallbackMatchAniAndEp(searchData, req, season, episode, ye
       }
 
       // 使用新的集数匹配策略
-      const matchedEpisode = findEpisodeByNumber(filteredEpisodes, episode, targetEpisode, null, searchData.numberingResolved || searchData.requireSameSeason);
+      const matchedEpisode = findEpisodeByNumber(filteredEpisodes, episode, targetEpisode, null);
       if (matchedEpisode) {
         resEpisode = matchedEpisode;
         resAnime = anime;
@@ -1780,12 +1782,13 @@ async function selectAnimeMatch({ season, episode, year, searchData, title, req,
   let resAnime = null;
   let resEpisode = null;
   let spilloverMatched = false;
+  let matchOrigin = 'direct';
 
-  const aiMatchResult = searchData.requireSameSeason ? {} : await matchAniAndEpByAi(
+  const aiMatchResult = await matchAniAndEpByAi(
     season, episode, year, searchData, title, req, dynamicPlatformOrder, preferAnimeId, detailStore
   );
   if (aiMatchResult.resAnime && aiMatchResult.resEpisode) {
-    return { resAnime: aiMatchResult.resAnime, resEpisode: aiMatchResult.resEpisode, spilloverMatched: false };
+    return { resAnime: aiMatchResult.resAnime, resEpisode: aiMatchResult.resEpisode, spilloverMatched: false, matchOrigin: 'ai' };
   }
 
   for (const platform of dynamicPlatformOrder) {
@@ -1794,6 +1797,7 @@ async function selectAnimeMatch({ season, episode, year, searchData, title, req,
     );
     resEpisode = matched.resEpisode;
     resAnime = matched.resAnime;
+    matchOrigin = matched.matchOrigin || 'direct';
     if (resAnime) {
       log("info", `[system] [match] Found match with platform: ${platform || 'default'}`);
       break;
@@ -1807,9 +1811,10 @@ async function selectAnimeMatch({ season, episode, year, searchData, title, req,
     resEpisode = fallback.resEpisode;
     resAnime = fallback.resAnime;
     spilloverMatched = fallback.isSpillover;
+    matchOrigin = fallback.isSpillover ? 'spillover' : 'fallback';
   }
 
-  return { resAnime, resEpisode, spilloverMatched };
+  return { resAnime, resEpisode, spilloverMatched, matchOrigin };
 }
 
 function createMatchPlatformOrder(preferredPlatform, secondaryPreferredPlatform = null) {
@@ -1824,18 +1829,20 @@ function createMatchPlatformOrder(preferredPlatform, secondaryPreferredPlatform 
   return withoutSecondary;
 }
 
-async function executeMatchAttempt({ req, title, season, episode, year, preferredPlatform, secondaryPreferredPlatform, preferAnimeId, preferSource, offsets, mapping, seasonBoundary = null, requireSameSeason = false }) {
+async function executeMatchAttempt(options) {
+  const recoveryData = {};
+  const result = await executeMatchAttemptBody(options, recoveryData);
+  return { ...result, recoveryData };
+}
+
+async function executeMatchAttemptBody({ req, title, season, episode, year, preferredPlatform, secondaryPreferredPlatform, preferAnimeId, preferSource, offsets, mapping }, recoveryData) {
   const dynamicPlatformOrder = createMatchPlatformOrder(preferredPlatform, secondaryPreferredPlatform);
   const targetPlatform = dynamicPlatformOrder.length > 0 ? dynamicPlatformOrder[0] : null;
   const detailStore = new Map();
   const searchUrl = buildSearchAnimeUrl(req.url, title, season, episode);
   const searchRes = await searchAnime(searchUrl, preferAnimeId, preferSource, detailStore, targetPlatform);
   const searchData = await searchRes.json();
-  searchData.requireSameSeason = requireSameSeason;
-  if (seasonBoundary) {
-    searchData.animes = (searchData.animes || []).filter(anime => matchesSeasonBoundary(anime, seasonBoundary));
-    searchData.numberingResolved = true;
-  }
+  Object.assign(recoveryData, { searchData, detailStore, dynamicPlatformOrder });
   log("info", `[system] [match] searchData: ${searchData.animes}`);
   log("info", `[system] [match] Dynamic platformOrder: ${dynamicPlatformOrder}`);
   log("info", `[system] [match] Preferred platform: ${preferredPlatform || 'none'}`);
@@ -1867,7 +1874,7 @@ async function executeMatchAttempt({ req, title, season, episode, year, preferre
     if (mapping && pass.label === 'fallback' && (mapping.targetYear || mapping.targetType)) {
       log('info', `[system] [auto-match-mapping] Relaxing target qualifiers for "${mapping.targetDisplayTitle}" while keeping the target title`);
     }
-    let selected = await selectAnimeMatch({
+    const selected = await selectAnimeMatch({
       season,
       episode,
       year: pass.year,
@@ -1879,9 +1886,6 @@ async function executeMatchAttempt({ req, title, season, episode, year, preferre
       offsets,
       detailStore
     });
-    if (seasonBoundary && selected.resAnime && selected.resEpisode) {
-      selected = await findNumberedMatchWithComments(selected, pass.searchData, title, season, episode, req, detailStore);
-    }
     if (selected.resAnime && selected.resEpisode) {
       if (mapping && pass.label === 'qualified') {
         log('info', `[system] [auto-match-mapping] Matched preferred target qualifiers for "${mapping.targetDisplayTitle}"`);
@@ -1977,7 +1981,6 @@ export async function matchAnime(url, req, clientIp) {
 
     let attempt;
     let mappingApplied = false;
-    let automaticEpisodeMapping = null;
 
     if (mapping) {
       const mappedTitle = prepareQueryTitle(mapping.targetTitle);
@@ -2008,28 +2011,30 @@ export async function matchAnime(url, req, clientIp) {
       const [preferAnimeId, preferSource, offsets] = globals.rememberLastSelect
         ? getPreferAnimeId(preferenceKey, originalSeason)
         : [null, null, null];
-      const requireSameSeason = Boolean(globals.useBangumiData && originalSeason && originalEpisode && !manualPreferenceTitle && !globals.titleMappingTable?.get(parsed.title));
-      const boundaries = requireSameSeason ? await getTmdbSeasonBoundaries(parsed.title) : null;
-      automaticEpisodeMapping = resolveTmdbEpisodeMapping(boundaries, originalSeason, originalEpisode);
-      const season = automaticEpisodeMapping?.season ?? originalSeason;
-      const episode = automaticEpisodeMapping?.episode ?? originalEpisode;
-      const seasonBoundary = automaticEpisodeMapping?.boundary || (season > 1 ? boundaries?.find(item => item.order === season) : null);
       log("info", `[system] [match] prefer animeId: ${preferAnimeId} from ${preferSource}`);
-      attempt = await executeMatchAttempt({
+      const recoveryRequest = { title, season: originalSeason, episode: originalEpisode, year: originalYear };
+      const favorite = resolveFavoriteForSearchKeyword(`${title}_S${originalSeason}`);
+      const canRecover = globals.useBangumiData && !configuredMapping && !manualPreferenceTitle && !globals.titleMappingTable?.get(parsed.title)
+        && !favorite && !preferAnimeId && !preferSource && offsets?.[String(originalSeason)] === undefined;
+      const recoveryTicket = canRecover && !globals.aiValid ? recoveryCacheTicket(recoveryRequest, preferredPlatform) : null;
+      attempt = recoveryTicket ? recoveryMatchCache.read(recoveryTicket, recoveryCacheOptions) : null;
+      if (attempt) log('info', '[system] [absolute-episode] Reusing verified recovery match', recoveryRequest);
+      attempt ??= await executeMatchAttempt({
         req,
         title,
-        season,
-        episode,
-        year: automaticEpisodeMapping ? null : originalYear,
+        season: originalSeason,
+        episode: originalEpisode,
+        year: originalYear,
         preferredPlatform,
         secondaryPreferredPlatform: null,
         preferAnimeId,
         preferSource,
         offsets,
-        mapping: null,
-        seasonBoundary,
-        requireSameSeason
+        mapping: null
       });
+      if (canRecover && attempt.matchOrigin !== 'recovery') {
+        attempt = await recoverNumberedMatch(attempt, recoveryRequest, req, recoveryTicket);
+      }
     }
 
     const { resAnime, resEpisode, spilloverMatched } = attempt;
@@ -2054,9 +2059,9 @@ export async function matchAnime(url, req, clientIp) {
           autoMatchMappingApplied: true,
           mappingTargetTitle: mapping.targetTitle
         } : {
-          title: automaticEpisodeMapping ? originalTitle : attempt.title,
-          season: automaticEpisodeMapping ? originalSeason : attempt.season,
-          episode: automaticEpisodeMapping ? originalEpisode : attempt.episode,
+          title: attempt.title,
+          season: attempt.season,
+          episode: attempt.episode,
           episodeId: resEpisode.episodeId
         });
       }
@@ -2076,8 +2081,8 @@ export async function matchAnime(url, req, clientIp) {
     }
 
     if (resData["matches"] && resData["matches"].length > 0) {
-      const favoriteTitle = (mappingApplied || automaticEpisodeMapping) ? originalTitle : attempt.title;
-      const favoriteSeason = (mappingApplied || automaticEpisodeMapping) ? originalSeason : attempt.season;
+      const favoriteTitle = mappingApplied ? originalTitle : attempt.title;
+      const favoriteSeason = mappingApplied ? originalSeason : attempt.season;
       const favoriteKey = favoriteSeason !== null ? `${favoriteTitle}_S${favoriteSeason}` : favoriteTitle;
       if (resolveFavoriteForSearchKeyword(favoriteKey)) {
         resData["matches"] = resData["matches"].map(m => ({ ...m, isFavorite: true }));
@@ -2098,26 +2103,110 @@ export async function matchAnime(url, req, clientIp) {
   }
 }
 
-// An automatically converted episode is useful only if its source can supply comments.
-// Probe the selected source first, then only candidates already constrained to that season.
-// getComment caches a successful result; the player's next request follows the configured cache policy.
-async function findNumberedMatchWithComments(initialMatch, searchData, title, season, episode, req, detailStore) {
-  const candidates = [initialMatch.resAnime, ...searchData.animes.filter(anime => anime.animeId !== initialMatch.resAnime.animeId)];
-  for (const anime of candidates) {
-    const match = anime === initialMatch.resAnime ? initialMatch : await matchAniAndEp(
-      season, episode, null, { ...searchData, animes: [anime] }, title, req, null, null, null, detailStore
-    );
-    if (!match.resEpisode) continue;
+function recoveryCacheTicket(request, preferredPlatform) {
+  return recoveryMatchCache.ticket({
+    searchCache: globals.searchCache,
+    request,
+    preferredPlatform,
+    signature: JSON.stringify([globals.envs, globals.aiValid], (_key, value) => value instanceof Map
+      ? [...value] : value instanceof RegExp ? String(value) : value),
+    generation: getBangumiDataGeneration()
+  });
+}
+
+const recoveryCacheOptions = {
+  ttlMs: () => globals.searchCacheMinutes * 60000,
+  generation: getBangumiDataGeneration,
+  current: ticket => recoveryCacheTicket(ticket.request, ticket.preferredPlatform),
+  isFavorite: key => Boolean(resolveFavoriteForSearchKeyword(key)),
+  isPlayable: attempt => {
+    const episode = attempt.resEpisode;
+    if (findUrlById(episode.episodeId) !== episode.url || findTitleById(episode.episodeId) !== episode.episodeTitle
+        || findAnimeTitleById(episode.episodeId) !== attempt.resAnime.animeTitle) return false;
+    const comments = getCommentCache(resolveCommentCacheKey(episode.url));
+    return Array.isArray(comments) && comments.length > 0;
+  }
+};
+
+async function recoverNumberedMatch(attempt, request, req, recoveryTicket) {
+  if (attempt.resEpisode && !['spillover', 'fallback'].includes(attempt.matchOrigin)) return attempt;
+  if (!Number.isSafeInteger(request.season) || request.season < 1 || !Number.isSafeInteger(request.episode) || request.episode < 1) return attempt;
+  let context;
+  try {
+    context = resolveRecoveryContext(await searchBangumiData(request.title, ['tmdb']), request);
+  } catch (error) {
+    log('warn', `[system] [absolute-episode] Metadata unavailable: ${error.name}`);
+    return attempt;
+  }
+  if (!context) return attempt;
+  const { searchData, detailStore, dynamicPlatformOrder } = attempt.recoveryData;
+  const episodesFor = anime => (getBangumiDataForMatch(anime, detailStore)?.bangumi?.episodes || [])
+    .filter(episode => !globals.episodeTitleFilter.test(episode.episodeTitle));
+  if (attempt.resEpisode) {
+    const inspection = inspectRecoveryCandidate(attempt.resAnime, episodesFor(attempt.resAnime), context, request);
+    if (!isProvenWrongEpisode(inspection, attempt.resEpisode)) return attempt;
+  }
+  const rejected = [];
+  const collect = animes => {
+    const candidates = [];
+    for (const anime of animes) {
+      if (globals.animeTitleFilter?.test(anime.animeTitle)) continue;
+      const inspection = inspectRecoveryCandidate(anime, episodesFor(anime), context, request);
+      if (!inspection.targets.length) rejected.push({ animeId: anime.animeId, reason: inspection.reason });
+      for (const episode of inspection.targets) candidates.push({ resAnime: anime, resEpisode: episode });
+    }
+    return candidates;
+  };
+  let candidates = collect(searchData.animes || []);
+  if (!candidates.length && !resolveFavoriteForSearchKeyword(`${request.title}_S${context.season}`)) {
     try {
-      const response = await getComment(`/api/v2/comment/${match.resEpisode.episodeId}`, 'json', false, null);
-      const body = await response.json();
-      if (response.ok && body.comments?.length > 0) return match;
-      log('info', `[system] [absolute-episode] Empty comments, trying another source: ${anime.animeTitle}; ${match.resEpisode.episodeTitle}`);
+      const targetDetails = new Map();
+      const cached = getSearchCache(`${request.title}_S${context.season}`, targetDetails);
+      for (const [key, value] of targetDetails) detailStore.set(key, value);
+      candidates = collect(cached || []);
+      if (!candidates.length) {
+        targetDetails.clear();
+        const searchUrl = buildSearchAnimeUrl(req.url, request.title, context.season, context.relativeEpisode);
+        const response = await searchAnime(searchUrl, null, null, targetDetails, dynamicPlatformOrder[0] || null, true, true);
+        const refreshed = await response.json();
+        for (const [key, value] of targetDetails) detailStore.set(key, value);
+        candidates = collect(refreshed.animes || []);
+      }
     } catch (error) {
-      log('warn', `[system] [absolute-episode] Comment probe failed (${error.name}), trying another source: ${anime.animeTitle}`);
+      log('warn', `[system] [absolute-episode] Target season search failed: ${error.name}`);
     }
   }
-  return { resAnime: null, resEpisode: null };
+  const ordered = [];
+  const seen = new Set();
+  for (const platform of [...new Set([...dynamicPlatformOrder, null])]) {
+    const ranked = candidates.map(candidate => {
+      const identity = extractPlatformFromTitle(candidate.resAnime.animeTitle) || candidate.resAnime.source;
+      const episodePlatform = extractEpisodeTitle(candidate.resEpisode.episodeTitle);
+      const combined = [...new Set([identity, episodePlatform].filter(Boolean)
+        .flatMap(value => value.split(/[&＆]/).map(part => part.trim().toLowerCase())))].join('&');
+      return { candidate, score: platform ? getPlatformMatchScore(combined, platform) : 1 };
+    }).filter(row => row.score > 0).sort((left, right) => right.score - left.score);
+    for (const { candidate } of ranked) {
+      const key = candidate.resEpisode.url || String(candidate.resEpisode.episodeId);
+      if (!seen.has(key)) {
+        seen.add(key);
+        ordered.push(candidate);
+      }
+    }
+  }
+  const verifiedTicket = recoveryTicket ? recoveryMatchCache.capture(recoveryTicket) : null;
+  const result = await probeRecoveryCandidates(ordered, candidate => probeCommentResponse(() =>
+    getComment(`/api/v2/comment/${candidate.resEpisode.episodeId}`, 'json', false, null, false, true)));
+  log('info', '[system] [absolute-episode] Recovery result', {
+    request, tmdbId: context.boundary.tmdbId, season: context.season,
+    episode: context.relativeEpisode, absoluteEpisode: context.absoluteEpisode,
+    rejected, probes: result.diagnostics, matched: Boolean(result.selected)
+  });
+  const selectedStatus = result.diagnostics.findLast(entry => entry.episodeId === result.selected?.resEpisode.episodeId)?.status;
+  const recovered = { ...attempt, resAnime: null, resEpisode: null, ...result.selected, spilloverMatched: false, matchOrigin: 'recovery',
+    recoveryAvailable: selectedStatus === 'available', recoverySeason: context.season };
+  if (verifiedTicket) recoveryMatchCache.write(verifiedTicket, recovered, recoveryCacheOptions);
+  return recovered;
 }
 
 // Extracted function for GET /api/v2/search/episodes
@@ -2527,7 +2616,7 @@ async function fetchMergedComments(url, animeTitle, commentId) {
 }
 
 // Extracted function for GET /api/v2/comment/:commentId
-export async function getComment(path, queryFormat, segmentFlag, clientIp, includeDuration = false) {
+export async function getComment(path, queryFormat, segmentFlag, clientIp, includeDuration = false, probeOnly = false) {
   const commentId = parseInt(path.split("/").pop());
   let animeTitle = findAnimeTitleById(commentId);
   let url = findUrlById(commentId);
@@ -2667,7 +2756,7 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
   }
 
   const [animeId, source, episodeTitle, animeAliases] = findAnimeIdByCommentId(commentId);
-  if (animeId && source) {
+  if (animeId && source && !probeOnly) {
     let lastTitle = null;
     let lastSeason = null;
     let offset = null;

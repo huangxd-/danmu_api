@@ -1,10 +1,12 @@
 import { globals } from '../configs/globals.js';
+import { recordProbeFailure } from './comment-probe-util.js';
 
 // =====================
 // 日志记录工具
 // =====================
 
 export function log(level, ...args) {
+  if (level === 'error') recordProbeFailure();
   // 根据日志级别决定是否输出
   const levels = { error: 0, warn: 1, info: 2 };
   const currentLevelValue = levels[globals.logLevel] !== undefined ? levels[globals.logLevel] : 1;

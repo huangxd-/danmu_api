@@ -1,4 +1,3 @@
-import { buildTmdbSeasonBoundaries } from './episode-mapping-util.js';
 export { buildTmdbSeasonBoundaries } from './episode-mapping-util.js';
 import { globals } from '../configs/globals.js';
 import { log } from './log-util.js'
@@ -772,14 +771,31 @@ export function smartTitleReplace(animes, cnAlias) {
  * @param {(title: string, siteKeys: string[]) => Promise<Array<Object>>} [searchFn]
  * @returns {Promise<Array<{order:number, startEpisode:number, title:string, tmdbId:string}>|null>}
  */
-export async function getTmdbSeasonBoundaries(title, searchFn = searchBangumiData, options = {}) {
+export async function getTmdbSeasonBoundaries(title, searchFn = searchBangumiData) {
   if (!globals.useBangumiData) return null;
 
   try {
     const matches = await searchFn(title, ['tmdb']);
-    return buildTmdbSeasonBoundaries(matches, options);
+    return buildLegacySeasonBoundaries(matches);
   } catch (e) {
     log('warn', `[system] [tmdb] Bangumi-Data 本地获取TMDB季边界失败: ${e.message}（检索词：${title}）`);
     return null;
   }
+}
+
+function buildLegacySeasonBoundaries(matches) {
+  const groups = new Map();
+  for (const item of matches) {
+    if (!item || item.matchedSiteKey !== 'tmdb' || !item.siteId) continue;
+    const site = item.siteId.match(/^(tv\/\d+)(?:\/season\/\d+\/episode\/(\d+))?$/);
+    if (!site) continue;
+    const entry = { order: 0, startEpisode: site[2] ? Number(site[2]) : 1, title: item.title || '', tmdbId: site[1] };
+    if (!groups.has(site[1])) groups.set(site[1], []);
+    groups.get(site[1]).push(entry);
+  }
+  const best = [...groups.values()].sort((left, right) => right.length - left.length)[0];
+  if (!best || best.length < 2) return null;
+  best.sort((left, right) => left.startEpisode - right.startEpisode);
+  best.forEach((entry, index) => { entry.order = index + 1; });
+  return best;
 }

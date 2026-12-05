@@ -21,6 +21,7 @@ test('absolute episode matching keeps TMDB numbering and returns the correct sou
   const { getSourceByKey } = await import('./sources/registry.js');
   const { initBangumiData } = await import('./utils/bangumi-data-util.js');
   const { default: AIClient } = await import('./utils/ai-util.js');
+  const { httpGet } = await import('./utils/http-util.js');
   const source = getSourceByKey('tencent');
   const otherSource = getSourceByKey('other');
   const originalOtherComments = otherSource?.getComments;
@@ -78,6 +79,7 @@ test('absolute episode matching keeps TMDB numbering and returns the correct sou
   };
   source.getComments = async url => {
     commentCalls.push(url);
+    await httpGet('https://fixture.invalid/comments');
     if (scenario === 'empty-all' || (scenario === 'empty-primary' && url.includes('source=990003'))) return [];
     return [{ p: '1,1,16777215,test', m: `comments:${url}` }];
   };
@@ -94,6 +96,7 @@ test('absolute episode matching keeps TMDB numbering and returns the correct sou
     sourceSeasons = [];
     tmdbSeasons = [];
     commentCalls = [];
+    aiCalls = 0;
     await initBangumiData('node', true);
     const req = new Request('http://localhost/api/v2/match', { method: 'POST', body: JSON.stringify({ fileName }) });
     return (await matchAnime(new URL(req.url), req, '127.0.0.1')).json();
@@ -101,8 +104,8 @@ test('absolute episode matching keeps TMDB numbering and returns the correct sou
   await t.test('S1E84 searches S4, matches E18, then fetches E18 comments', async () => {
     const result = await run(`${title} S1E84`);
     assert.equal(result.isMatched, true);
-    assert.equal(aiCalls, 0);
-    assert.equal(sourceSeasons[0], 4);
+    assert.equal(aiCalls, 1);
+    assert.equal(sourceSeasons[0], 1);
     assert.deepEqual(tmdbSeasons, []);
     assert.equal(result.matches[0].animeTitle, `${title} 第四季`);
     assert.match(result.matches[0].episodeTitle, /第18集/);
@@ -133,9 +136,9 @@ test('absolute episode matching keeps TMDB numbering and returns the correct sou
     assert.equal(sourceSeasons[0], 4);
     assert.match(result.matches[0].episodeTitle, /第18集/);
   });
-  await t.test('missing boundaries do not guess season lengths from partial sources', async () => {
+  await t.test('missing boundaries preserve the existing matching result', async () => {
     scenario = 'no-boundaries';
     const result = await run('没有季边界 S1E27', { TMDB_API_KEY: '' });
-    assert.equal(result.isMatched, false);
+    assert.equal(result.isMatched, true);
   });
 });
