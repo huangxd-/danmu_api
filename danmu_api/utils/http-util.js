@@ -1,7 +1,6 @@
 import { globals } from '../configs/globals.js';
-import { log } from './log-util.js'
+import { log, observeProbeHttp } from './log-util.js'
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { observeProbeHttp } from './comment-probe-util.js';
 import https from 'node:https';
 import http from 'node:http';
 import { extractPageTitle } from './http-shared.js';

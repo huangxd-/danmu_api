@@ -5,7 +5,7 @@ import assert from 'node:assert';
 import IqiyiSource from '../../sources/iqiyi.js';
 import { Globals, globals } from '../../configs/globals.js';
 import { withMockFetch, mockJsonResponse, resetSearchState } from '../helpers/context.js';
-import { probeCommentResponse } from '../../utils/comment-probe-util.js';
+import { probeCommentResponse } from '../../utils/log-util.js';
 
 const iqiyi = new IqiyiSource();
 const buildTitle = (epData) => iqiyi._buildEpisodeTitle(epData);

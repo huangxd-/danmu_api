@@ -1,6 +1,6 @@
 import { globals } from '../configs/globals.js';
 import { getPageTitle, jsonResponse, httpGet, sourceLogContext, runWithHttpCache, httpCacheContext } from '../utils/http-util.js';
-import { log } from '../utils/log-util.js'
+import { log, probeCommentResponse, probeRecoveryCandidates } from '../utils/log-util.js'
 import { simplized } from '../utils/zh-util.js';
 import { platformKey, platformTitleKey } from '../utils/platform-util.js';
 import { setRedisKey, updateRedisCaches } from "../utils/redis-util.js";
@@ -8,7 +8,8 @@ import { setLocalRedisKey, updateLocalRedisCaches } from "../utils/local-redis-u
 import {
     setCommentCache, addAnime, findAnimeIdByCommentId, findTitleById, findUrlById, getCommentCache, getPreferAnimeId,
     getSearchCache, getExactMatchCache, matchSearchCacheKey, setMatchSearchCache, removeRelatedSearchCaches, relatedAnimeDetails, removeEarliestAnime, resolveAnimeById, resolveAnimeByIdFromDetailStore, setPreferByAnimeId, setPreferForTitle, setSearchCache, storeAnimeIdsToMap, writeCacheToFile,
-    updateLocalCaches, setLastSearch, getLastSearch, findAnimeTitleById, findIndexById, hasSeasonSpecificPreference, hasLegacySeasonPreference, getAddAnimeError, mergeAddAnimeError
+    updateLocalCaches, setLastSearch, getLastSearch, findAnimeTitleById, findIndexById, hasSeasonSpecificPreference, hasLegacySeasonPreference, getAddAnimeError, mergeAddAnimeError,
+    createRecoveryMatchCache
 } from "../utils/cache-util.js";
 import { resolveFavoriteForSearchKeyword, resolveFileFavorite, fileFavoriteKey } from "../utils/favorite-util.js";
 import { formatDanmuResponse, convertToDanmakuJson } from "../utils/danmu-util.js";
@@ -19,7 +20,7 @@ import {
   extractEpisodeTitle, stripEpisodePlatform, convertChineseNumber, parseFileName, createDynamicPlatformOrder, normalizeTitleForMatch,
   extractYear, titleMatches, extractAnimeInfo, extractEpisodeNumberFromTitle, extractSeasonNumberFromAnimeTitle, extractAnimeTitle
 } from "../utils/common-util.js";
-import { getTMDBChineseTitle, getTmdbSeasonBoundaries } from "../utils/tmdb-util.js";
+import { getTMDBChineseTitle, getTmdbSeasonBoundaries, resolveRecoveryContext, inspectRecoveryCandidate, isProvenWrongEpisode } from "../utils/tmdb-util.js";
 import { applyMergeLogic, mergeDanmakuList, MERGE_DELIMITER, alignSourceTimelines, sanitizeUrl } from "../utils/merge-util.js";
 import { getHanjutvSourceLabel } from "../utils/hanjutv-util.js";
 import AIClient from '../utils/ai-util.js';
@@ -28,10 +29,7 @@ import { isHongguoPlayerUrl, isHongguoSeriesId } from "../sources/hongguo.js";
 import BilibiliSource from "../sources/bilibili.js"; // resolveB23Link 为 BilibiliSource 实例方法，单测中仍需直接 new
 import { Anime, AnimeMatch, Episodes, Bangumi } from "../models/dandan-model.js";
 import { createPhaseTimer, describeConfigValue, maskCredentialParams, markStepActive, peekConfigEffects, traceStep, recordConfigEffect } from "../utils/pipeline-trace.js";
-import { resolveRecoveryContext, inspectRecoveryCandidate, isProvenWrongEpisode } from '../utils/episode-mapping-util.js';
-import { probeCommentResponse, probeRecoveryCandidates } from '../utils/comment-probe-util.js';
 import { searchBangumiData, getBangumiDataGeneration } from '../utils/bangumi-data-util.js';
-import { createRecoveryMatchCache } from '../utils/recovery-match-cache-util.js';
 
 // =====================
 // 兼容弹弹play接口

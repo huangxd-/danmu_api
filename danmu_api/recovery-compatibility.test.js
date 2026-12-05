@@ -8,8 +8,9 @@ test('recovery preserves ordinary matches, priorities and request state', async 
   const originalDirectory = process.cwd();
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'danmu-recovery-'));
   await fs.mkdir(path.join(directory, '.cache'));
-  await fs.copyFile(new URL('./test-fixtures/rezero-bangumi.json', import.meta.url), path.join(directory, '.cache/bangumi-data-cache.json'));
   process.chdir(directory);
+  const { rezeroBangumiData } = await import('./tests/helpers/context.js');
+  await fs.writeFile(path.join(directory, '.cache/bangumi-data-cache.json'), JSON.stringify(rezeroBangumiData()));
   suite.after(async () => { process.chdir(originalDirectory); await fs.rm(directory, { recursive: true, force: true }); });
   const { Globals } = await import('./configs/globals.js');
   const { matchAnime, getComment } = await import('./apis/dandan-api.js');
@@ -103,6 +104,21 @@ test('recovery preserves ordinary matches, priorities and request state', async 
     Globals.aiValid = true; aiIndex = 0;
     assert.equal((await run(`${title} S4E18`)).isMatched, true);
     assert.equal(calls.ai, 1); assert.equal(calls.comments.length, 0);
+  });
+
+  await suite.test('real Re:Zero fixture maps S1E84 to S4E18 and ignores spinoffs', async () => {
+    await reset();
+    catalog = [
+      makeAnime(`${title} 休息时间 第四季`, 4, 1, 24, 'tencent', 990041),
+      makeAnime(`${title} 第四季 Part 2`, 4, 1, 24, 'tencent', 990042),
+      makeAnime(`${title} 第四季`, 4)
+    ];
+    const result = await run(`${title} S1E84`);
+    assert.equal(result.isMatched, true);
+    assert.equal(result.matches[0].animeId, 990031);
+    assert.match(result.matches[0].episodeTitle, /第18集/);
+    const comments = await (await getComment(`/api/v2/comment/${result.matches[0].episodeId}`, 'json', false, 'recovery-client')).json();
+    assert.equal(comments.comments.length, 1);
   });
 
   await suite.test('explicit mappings, title mappings, manual selections and favorites stay on the old path', async () => {
