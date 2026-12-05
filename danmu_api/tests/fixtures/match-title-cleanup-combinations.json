@@ -1,0 +1,551 @@
+{
+  "commit": "0d286794a13fee077e144d36196c27c0da0c3f7f",
+  "inputsSha256": "e7072846c4524eddcb4ef33d318a808ba558d4127fba8e785ef72355bc8f4be9",
+  "results": [
+    {
+      "id": "filtered-old-season-rule",
+      "status": 200,
+      "body": {
+        "errorCode": 0,
+        "success": true,
+        "errorMessage": "",
+        "isMatched": true,
+        "matches": [
+          {
+            "episodeId": 9365792,
+            "animeId": 936579,
+            "animeTitle": "Target A(2019)【TV】from iqiyi",
+            "episodeTitle": "【qiyi】 第2集",
+            "type": "tvseries",
+            "typeDescription": "TV",
+            "shift": 0,
+            "imageUrl": "https://example.com/favorite.jpg",
+            "url": "https://v.qq.com/x/cover/favorite/ep2.html"
+          }
+        ]
+      },
+      "calls": [
+        [
+          "source",
+          "Target A",
+          null,
+          null
+        ],
+        [
+          "details",
+          "Target A"
+        ]
+      ],
+      "selection": {
+        "title": "Joy of Life (2019) -",
+        "season": 1,
+        "episode": 1,
+        "episodeId": 9365792,
+        "autoMatchMappingApplied": true,
+        "mappingTargetTitle": "Target A"
+      }
+    },
+    {
+      "id": "simplified-old-season-rule",
+      "status": 200,
+      "body": {
+        "errorCode": 0,
+        "success": true,
+        "errorMessage": "",
+        "isMatched": true,
+        "matches": [
+          {
+            "episodeId": 9365782,
+            "animeId": 936578,
+            "animeTitle": "Target A(2019)【TV】from tencent",
+            "episodeTitle": "【qq】 第2集",
+            "type": "tvseries",
+            "typeDescription": "TV",
+            "shift": 0,
+            "imageUrl": "https://example.com/favorite.jpg",
+            "url": "https://v.qq.com/x/cover/favorite/ep2.html"
+          }
+        ]
+      },
+      "calls": [
+        [
+          "source",
+          "Target A",
+          null,
+          null
+        ],
+        [
+          "details",
+          "Target A"
+        ]
+      ],
+      "selection": {
+        "title": "庆余年 (2019) -",
+        "season": 1,
+        "episode": 1,
+        "episodeId": 9365782,
+        "autoMatchMappingApplied": true,
+        "mappingTargetTitle": "Target A"
+      }
+    },
+    {
+      "id": "mapped-target-preference-before-original-default",
+      "status": 200,
+      "body": {
+        "errorCode": 0,
+        "success": true,
+        "errorMessage": "",
+        "isMatched": true,
+        "matches": [
+          {
+            "episodeId": 9365781,
+            "animeId": 936578,
+            "animeTitle": "Target A(2019)【TV】from tencent",
+            "episodeTitle": "【qq】 第1集",
+            "type": "tvseries",
+            "typeDescription": "TV",
+            "shift": 0,
+            "imageUrl": "https://example.com/favorite.jpg",
+            "url": "https://v.qq.com/x/cover/favorite/ep1.html"
+          }
+        ]
+      },
+      "calls": [
+        [
+          "source",
+          "Target A",
+          null,
+          null
+        ],
+        [
+          "details",
+          "Target A"
+        ]
+      ],
+      "selection": {
+        "title": "Target A",
+        "season": 1,
+        "episode": 1,
+        "episodeId": 9365781
+      }
+    },
+    {
+      "id": "mapped-target-offset-before-original-default",
+      "status": 200,
+      "body": {
+        "errorCode": 0,
+        "success": true,
+        "errorMessage": "",
+        "isMatched": true,
+        "matches": [
+          {
+            "episodeId": 9365782,
+            "animeId": 936578,
+            "animeTitle": "Target A(2019)【TV】from tencent",
+            "episodeTitle": "【qq】 第2集",
+            "type": "tvseries",
+            "typeDescription": "TV",
+            "shift": 0,
+            "imageUrl": "https://example.com/favorite.jpg",
+            "url": "https://v.qq.com/x/cover/favorite/ep2.html"
+          }
+        ]
+      },
+      "calls": [
+        [
+          "source",
+          "Target A",
+          null,
+          null
+        ],
+        [
+          "details",
+          "Target A"
+        ]
+      ],
+      "selection": {
+        "title": "Target A",
+        "season": 1,
+        "episode": 1,
+        "episodeId": 9365782
+      }
+    },
+    {
+      "id": "unpreferred-mapping-does-not-inherit-original-default",
+      "status": 200,
+      "body": {
+        "errorCode": 0,
+        "success": true,
+        "errorMessage": "",
+        "isMatched": true,
+        "matches": [
+          {
+            "episodeId": 9365781,
+            "animeId": 936578,
+            "animeTitle": "Target A(2019)【TV】from tencent",
+            "episodeTitle": "【qq】 第1集",
+            "type": "tvseries",
+            "typeDescription": "TV",
+            "shift": 0,
+            "imageUrl": "https://example.com/favorite.jpg",
+            "url": "https://v.qq.com/x/cover/favorite/ep1.html"
+          }
+        ]
+      },
+      "calls": [
+        [
+          "source",
+          "Target A",
+          null,
+          null
+        ],
+        [
+          "details",
+          "Target A"
+        ]
+      ],
+      "selection": {
+        "title": "Target A",
+        "season": 1,
+        "episode": 1,
+        "episodeId": 9365781
+      }
+    },
+    {
+      "id": "mapped-original-favorite-mark",
+      "status": 200,
+      "body": {
+        "errorCode": 0,
+        "success": true,
+        "errorMessage": "",
+        "isMatched": true,
+        "matches": [
+          {
+            "episodeId": 9365782,
+            "animeId": 936578,
+            "animeTitle": "Target A(2019)【TV】from tencent",
+            "episodeTitle": "【qq】 第2集",
+            "type": "tvseries",
+            "typeDescription": "TV",
+            "shift": 0,
+            "imageUrl": "https://example.com/favorite.jpg",
+            "url": "https://v.qq.com/x/cover/favorite/ep2.html",
+            "isFavorite": true
+          }
+        ]
+      },
+      "calls": [
+        [
+          "source",
+          "Target A",
+          null,
+          null
+        ],
+        [
+          "details",
+          "Target A"
+        ]
+      ],
+      "selection": {
+        "title": "Joy of Life (2019) -",
+        "season": 1,
+        "episode": 1,
+        "episodeId": 9365782,
+        "autoMatchMappingApplied": true,
+        "mappingTargetTitle": "Target A"
+      }
+    },
+    {
+      "id": "filtered-mapped-original-favorite-mark",
+      "status": 200,
+      "body": {
+        "errorCode": 0,
+        "success": true,
+        "errorMessage": "",
+        "isMatched": true,
+        "matches": [
+          {
+            "episodeId": 9365782,
+            "animeId": 936578,
+            "animeTitle": "Target A(2019)【TV】from tencent",
+            "episodeTitle": "【qq】 第2集",
+            "type": "tvseries",
+            "typeDescription": "TV",
+            "shift": 0,
+            "imageUrl": "https://example.com/favorite.jpg",
+            "url": "https://v.qq.com/x/cover/favorite/ep2.html",
+            "isFavorite": true
+          }
+        ]
+      },
+      "calls": [
+        [
+          "source",
+          "Target A",
+          null,
+          null
+        ],
+        [
+          "details",
+          "Target A"
+        ]
+      ],
+      "selection": {
+        "title": "Joy of Life (2019) -",
+        "season": 1,
+        "episode": 1,
+        "episodeId": 9365782,
+        "autoMatchMappingApplied": true,
+        "mappingTargetTitle": "Target A"
+      }
+    },
+    {
+      "id": "old-favorite-before-clean-search-cache",
+      "status": 200,
+      "body": {
+        "errorCode": 0,
+        "success": true,
+        "errorMessage": "",
+        "isMatched": true,
+        "matches": [
+          {
+            "episodeId": 9365771,
+            "animeId": 936577,
+            "animeTitle": "Joy of Life(2019)【TV】from iqiyi",
+            "episodeTitle": "【qiyi】 第1集",
+            "type": "tvseries",
+            "typeDescription": "TV",
+            "shift": 0,
+            "imageUrl": "https://example.com/favorite.jpg",
+            "url": "https://v.qq.com/x/cover/favorite/ep1.html",
+            "isFavorite": true
+          }
+        ]
+      },
+      "calls": [],
+      "selection": {
+        "title": "Joy of Life (2019) -",
+        "season": 1,
+        "episode": 1,
+        "episodeId": 9365771
+      }
+    },
+    {
+      "id": "filtered-old-favorite-before-clean-search-cache",
+      "status": 200,
+      "body": {
+        "errorCode": 0,
+        "success": true,
+        "errorMessage": "",
+        "isMatched": true,
+        "matches": [
+          {
+            "episodeId": 9365771,
+            "animeId": 936577,
+            "animeTitle": "Joy of Life(2019)【TV】from iqiyi",
+            "episodeTitle": "【qiyi】 第1集",
+            "type": "tvseries",
+            "typeDescription": "TV",
+            "shift": 0,
+            "imageUrl": "https://example.com/favorite.jpg",
+            "url": "https://v.qq.com/x/cover/favorite/ep1.html",
+            "isFavorite": true
+          }
+        ]
+      },
+      "calls": [],
+      "selection": {
+        "title": "Joy of Life (2019) -",
+        "season": 1,
+        "episode": 1,
+        "episodeId": 9365771
+      }
+    },
+    {
+      "id": "filtered-old-normal-cache",
+      "status": 200,
+      "body": {
+        "errorCode": 0,
+        "success": true,
+        "errorMessage": "",
+        "isMatched": true,
+        "matches": [
+          {
+            "episodeId": 9365771,
+            "animeId": 936577,
+            "animeTitle": "Joy of Life(2019)【TV】from iqiyi",
+            "episodeTitle": "【qiyi】 第1集",
+            "type": "tvseries",
+            "typeDescription": "TV",
+            "shift": 0,
+            "imageUrl": "https://example.com/favorite.jpg",
+            "url": "https://v.qq.com/x/cover/favorite/ep1.html"
+          }
+        ]
+      },
+      "calls": [],
+      "selection": {
+        "title": "Joy of Life (2019) -",
+        "season": 1,
+        "episode": 1,
+        "episodeId": 9365771
+      }
+    },
+    {
+      "id": "old-default-before-clean-season-preference",
+      "status": 200,
+      "body": {
+        "errorCode": 0,
+        "success": true,
+        "errorMessage": "",
+        "isMatched": true,
+        "matches": [
+          {
+            "episodeId": 9365771,
+            "animeId": 936577,
+            "animeTitle": "Joy of Life(2019)【TV】from iqiyi",
+            "episodeTitle": "【qiyi】 第1集",
+            "type": "tvseries",
+            "typeDescription": "TV",
+            "shift": 0,
+            "imageUrl": "https://example.com/favorite.jpg",
+            "url": "https://v.qq.com/x/cover/favorite/ep1.html"
+          }
+        ]
+      },
+      "calls": [
+        [
+          "source",
+          "Joy of Life (2019) -",
+          null,
+          null
+        ],
+        [
+          "details",
+          "Joy of Life (2019) -"
+        ]
+      ],
+      "selection": {
+        "title": "Joy of Life (2019) -",
+        "season": 1,
+        "episode": 1,
+        "episodeId": 9365771
+      }
+    },
+    {
+      "id": "old-default-does-not-block-season-mapping",
+      "status": 200,
+      "body": {
+        "errorCode": 0,
+        "success": true,
+        "errorMessage": "",
+        "isMatched": true,
+        "matches": [
+          {
+            "episodeId": 9365782,
+            "animeId": 936578,
+            "animeTitle": "Target A(2019)【TV】from tencent",
+            "episodeTitle": "【qq】 第2集",
+            "type": "tvseries",
+            "typeDescription": "TV",
+            "shift": 0,
+            "imageUrl": "https://example.com/favorite.jpg",
+            "url": "https://v.qq.com/x/cover/favorite/ep2.html"
+          }
+        ]
+      },
+      "calls": [
+        [
+          "source",
+          "Target A",
+          null,
+          null
+        ],
+        [
+          "details",
+          "Target A"
+        ]
+      ],
+      "selection": {
+        "title": "Joy of Life (2019) -",
+        "season": 1,
+        "episode": 1,
+        "episodeId": 9365782,
+        "autoMatchMappingApplied": true,
+        "mappingTargetTitle": "Target A"
+      }
+    },
+    {
+      "id": "old-explicit-preference-before-season-mapping",
+      "status": 200,
+      "body": {
+        "errorCode": 0,
+        "success": true,
+        "errorMessage": "",
+        "isMatched": true,
+        "matches": [
+          {
+            "episodeId": 9365771,
+            "animeId": 936577,
+            "animeTitle": "Joy of Life(2019)【TV】from iqiyi",
+            "episodeTitle": "【qiyi】 第1集",
+            "type": "tvseries",
+            "typeDescription": "TV",
+            "shift": 0,
+            "imageUrl": "https://example.com/favorite.jpg",
+            "url": "https://v.qq.com/x/cover/favorite/ep1.html"
+          }
+        ]
+      },
+      "calls": [
+        [
+          "source",
+          "Joy of Life (2019) -",
+          null,
+          null
+        ],
+        [
+          "details",
+          "Joy of Life (2019) -"
+        ]
+      ],
+      "selection": {
+        "title": "Joy of Life (2019) -",
+        "season": 1,
+        "episode": 1,
+        "episodeId": 9365771
+      }
+    },
+    {
+      "id": "both-old-and-clean-favorites",
+      "status": 200,
+      "body": {
+        "errorCode": 0,
+        "success": true,
+        "errorMessage": "",
+        "isMatched": true,
+        "matches": [
+          {
+            "episodeId": 9365771,
+            "animeId": 936577,
+            "animeTitle": "Joy of Life(2019)【TV】from iqiyi",
+            "episodeTitle": "【qiyi】 第1集",
+            "type": "tvseries",
+            "typeDescription": "TV",
+            "shift": 0,
+            "imageUrl": "https://example.com/favorite.jpg",
+            "url": "https://v.qq.com/x/cover/favorite/ep1.html",
+            "isFavorite": true
+          }
+        ]
+      },
+      "calls": [],
+      "selection": {
+        "title": "Joy of Life (2019) -",
+        "season": 1,
+        "episode": 1,
+        "episodeId": 9365771
+      }
+    }
+  ]
+}

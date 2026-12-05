@@ -16,13 +16,28 @@ class XiguaSource extends BaseSource {
     try {
       const searchUrl = `https://m.ixigua.com/s/${keyword}`;
 
-      const searchResp = await httpGet(searchUrl, {
-        headers: {
-          "user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 15_0 like Mac OS X) AppleWebKit/603.1.30 (KHTML, like Gecko) Version/17.5 Mobile/15A5370a Safari/602.1"
+      const retryStatusCodes = [500, 502, 503, 504];
+      let searchResp;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        searchResp = await httpGet(searchUrl, {
+          headers: {
+            "user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 15_0 like Mac OS X) AppleWebKit/603.1.30 (KHTML, like Gecko) Version/17.5 Mobile/15A5370a Safari/602.1"
+          },
+          validStatusCodes: retryStatusCodes,
+          bypassCache: attempt > 0,
+        });
+        const status = Number(searchResp?.statusCode ?? searchResp?.status ?? 200);
+        if (attempt === 0 && retryStatusCodes.includes(status)) {
+          log("warn", `[xigua] 搜索 HTTP ${status}，重试一次`);
+          await new Promise(resolve => setTimeout(resolve, 250));
+          continue;
         }
-      });
+        if (status >= 400) throw new Error(`搜索 HTTP ${status}`);
+        break;
+      }
 
-      const html = searchResp.data;
+      const html = searchResp?.data;
+      if (typeof html !== "string") throw new Error("搜索响应不是有效的 HTML 文本");
       const animes = [];
 
       // 首先提取包含"相关视频"的section (注意:s-long-video-card后面可能还有其他内容)
@@ -345,7 +360,7 @@ class XiguaSource extends BaseSource {
         format: "json"
       });
 
-      const danmuUrl = `https://ib.snssdk.com/vapp/danmaku/list/v1/?${danmuQueryString}`;
+      const danmuUrl = `https://api.ixigua.com/vapp/danmaku/list/v1/?${danmuQueryString}`;
       
       segmentList.push({
         "type": "xigua",
@@ -363,7 +378,11 @@ class XiguaSource extends BaseSource {
 
   async getEpisodeSegmentDanmu(segment) {
     try {
-      const response = await httpGet(segment.url, {
+      const danmuUrl = segment.url.replace(
+        /^(https?:\/\/)ib\.snssdk\.com(?=\/vapp\/danmaku\/list\/v1\/(?:[?#]|$))/i,
+        '$1api.ixigua.com'
+      );
+      const response = await httpGet(danmuUrl, {
         headers: {
           "user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 15_0 like Mac OS X) AppleWebKit/603.1.30 (KHTML, like Gecko) Version/17.5 Mobile/15A5370a Safari/602.1"
         },
@@ -380,7 +399,11 @@ class XiguaSource extends BaseSource {
 
       return contents;
     } catch (error) {
-      log("error", "[xigua] 请求分片弹幕失败:", error);
+      log("error", "[xigua] 请求分片弹幕失败:", {
+        message: error.message,
+        name: error.name,
+        code: error.cause?.code || error.code,
+      });
       return []; // 返回空数组而不是抛出错误，保持与getEpisodeDanmu一致的行为
     }
   }

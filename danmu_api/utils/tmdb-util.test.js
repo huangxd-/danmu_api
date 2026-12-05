@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { buildTmdbSeasonBoundaries } from './tmdb-util.js';
-import { resolveTmdbEpisodeMapping, matchesSeasonBoundary } from './episode-mapping-util.js';
+import { resolveTmdbEpisodeMapping, matchesSeasonBoundary, buildTmdbSeasonBoundaries } from './episode-mapping-util.js';
 
 const fixture = JSON.parse(readFileSync(new URL('../test-fixtures/rezero-bangumi.json', import.meta.url)));
 const matches = fixture.items.flatMap(item => item.sites.map(site => ({
