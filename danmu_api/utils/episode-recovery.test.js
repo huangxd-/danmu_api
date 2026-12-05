@@ -46,6 +46,25 @@ test('missing target never uses a list position or last episode; unknown evidenc
   }
 });
 
+test('reset numbering is rejected while explicit scoped cumulative numbering is accepted', () => {
+  const reset = [
+    ...episodes(1, 12),
+    ...episodes(1, 24)
+  ];
+  const resetResult = inspectRecoveryCandidate(anime, reset, context, request);
+  assert.equal(resetResult.targets.length, 0);
+  assert.equal(resetResult.reason, '编号出现重置');
+
+  const scopedCumulative = Array.from({ length: 24 }, (_, index) => ({
+    episodeTitle: `第4季 第${67 + index}集`,
+    episodeId: 100 + index
+  }));
+  const scopedResult = inspectRecoveryCandidate(anime, scopedCumulative, context, request);
+  assert.equal(scopedResult.mode, 'absolute');
+  assert.equal(scopedResult.target, 84);
+  assert.equal(scopedResult.targets[0].episodeId, 117);
+});
+
 test('distinct cour aliases may share an original title; conflicting identical records are rejected', () => {
   const row = (title, start, titles) => ({ title, titles, matchedSiteKey: 'tmdb', siteId: `tv/123/season/1/episode/${start}` });
   const base = row('Example', 1, ['Example']);

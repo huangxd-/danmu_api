@@ -147,18 +147,23 @@ export function inspectRecoveryCandidate(anime, episodes, context, request) {
   const numbered = rows.filter(row => Number.isSafeInteger(row.number) && row.number > 0);
   const numbers = [...new Set(numbered.map(row => row.number))].sort((left, right) => left - right);
   if (!numbers.length) return reject('无明确集号');
+  const sequence = numbered.map(row => row.number);
+  if (sequence.some((number, index) => index > 0 && number < sequence[index - 1])) return reject('编号出现重置');
   const first = numbers[0];
   const last = numbers[numbers.length - 1];
   const count = context.end === null ? null : context.end - context.boundary.startEpisode + 1;
   let mode = null;
-  if (numbered.every(row => row.season === context.season)) mode = 'relative';
-  else if (numbered.some(row => row.season !== null)) return reject('分集季号冲突');
-  else if (primary.season === null) {
+  const relativeRange = first >= 1 && (count === null ? last < context.boundary.startEpisode : last <= count);
+  const absoluteRange = first >= context.boundary.startEpisode && (context.end === null || last <= context.end);
+  if (numbered.every(row => row.season === context.season)) {
+    if (relativeRange !== absoluteRange) mode = relativeRange ? 'relative' : 'absolute';
+    else if (relativeRange && absoluteRange) return reject('编号范围存在歧义');
+  } else if (numbered.some(row => row.season !== null)) {
+    return reject('分集季号冲突');
+  } else if (primary.season === null) {
     if (first === 1 && last >= context.absoluteEpisode && numbers.length === last) mode = 'absolute';
-  } else {
-    const relative = first === 1 && (count === null ? last < context.boundary.startEpisode : last <= count);
-    const absolute = first === context.boundary.startEpisode && (context.end === null || last <= context.end);
-    if (relative !== absolute) mode = relative ? 'relative' : 'absolute';
+  } else if (relativeRange !== absoluteRange) {
+    mode = relativeRange ? 'relative' : 'absolute';
   }
   if (!mode) return reject('编号范围存在歧义');
   const target = mode === 'relative' ? context.relativeEpisode : context.absoluteEpisode;
