@@ -3326,7 +3326,7 @@ function renderAnimeCachePanel(data, listContainer) {
 
     newItems.forEach(item => {
         const cleanTitle = cleanTitleStr(item.animeTitle);
-        const coverHtml = item.imageUrl ? \`<img class="anime-cache-cover" src="\${escapeHtml(item.imageUrl)}" alt="" referrerpolicy="no-referrer" loading="lazy">\` : '<div class="anime-cache-cover"></div>';
+        const coverHtml = item.imageUrl ? \`<img class="anime-cache-cover" src="\${escapeHtml(item.imageUrl)}" alt="" referrerpolicy="no-referrer" loading="lazy" onerror="applyAnimeCoverFallback(this)">\` : '<div class="anime-cache-cover"></div>';
 
         // 1. 构建合并子源模块
         let childrenHtml = '';
@@ -3336,7 +3336,7 @@ function renderAnimeCachePanel(data, listContainer) {
             const childItems = item.mergedChildren.map(child => {
                 const childCleanTitle = cleanTitleStr(child.animeTitle);
 
-                const childCoverHtml = child.imageUrl ? \`<img class="anime-cache-child-cover" src="\${escapeHtml(child.imageUrl)}" alt="" referrerpolicy="no-referrer" loading="lazy">\` : '<div class="anime-cache-child-cover"></div>';
+                const childCoverHtml = child.imageUrl ? \`<img class="anime-cache-child-cover" src="\${escapeHtml(child.imageUrl)}" alt="" referrerpolicy="no-referrer" loading="lazy" onerror="applyAnimeCoverFallback(this)">\` : '<div class="anime-cache-child-cover"></div>';
 
                 // 解析映射数据并按匹配状态排序
                 let mappingHtml = '';

@@ -56,6 +56,7 @@ const maiduiduiSource = getSourceByKey('maiduidui');
 const aiyifanSource = getSourceByKey('aiyifan');
 const hongguoSource = getSourceByKey('hongguo');
 const animekoSource = getSourceByKey('animeko');
+const lanercSource = getSourceByKey('lanerc');
 const otherSource = getSourceByKey('other');
 const localSource = getSourceByKey('local');
 const doubanSource = getSourceByKey('douban');
@@ -4563,6 +4564,8 @@ export async function getSegmentComment(segment, queryFormat) {
       danmus = await sourceLogContext.run('dandan', () => dandanSource.getSegmentComments(segment));
     } else if (platform === "animeko") {
       danmus = await sourceLogContext.run('animeko', () => animekoSource.getSegmentComments(segment));
+    } else if (platform === "lanerc") {
+      danmus = await sourceLogContext.run('lanerc', () => lanercSource.getSegmentComments(segment));
     } else if (platform === "custom") {
       danmus = await sourceLogContext.run('custom', () => customSource.getSegmentComments(segment));
     } else if (platform === "local") {

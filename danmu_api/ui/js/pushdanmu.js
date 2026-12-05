@@ -94,7 +94,7 @@ function displayAnimeListForPush(animes, pushUrl) {
         const imageUrl = anime.imageUrl || 'https://placehold.co/150x200?text=No+Image';
         html += \`
             <div class="anime-item" onclick="getBangumiForPush(\${anime.animeId}, '\${pushUrl}')">
-                <img src="\${imageUrl}" alt="\${anime.animeTitle}" referrerpolicy="no-referrer" class="anime-item-img">
+                <img src="\${imageUrl}" alt="\${anime.animeTitle}" referrerpolicy="no-referrer" class="anime-item-img" onerror="applyAnimeCoverFallback(this)">
                 <h4 class="anime-title">\${anime.animeTitle} - 共\${anime.episodeCount}集</h4>
             </div>
         \`; 

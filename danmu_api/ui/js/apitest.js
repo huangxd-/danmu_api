@@ -934,7 +934,7 @@ function renderFavoriteItem(item) {
     return \`
         <div class="env-item favorite-item">
             <div class="env-info favorite-info-row">
-                \${imageUrl ? '<img class="favorite-cover" src="' + imageUrl + '" alt="" loading="lazy">' : ''}
+                \${imageUrl ? '<img class="favorite-cover" src="' + imageUrl + '" alt="" loading="lazy" onerror="applyAnimeCoverFallback(this)">' : ''}
                 <div class="favorite-copy">
                     <strong>\${title}</strong>
                     <div class="favorite-meta">来源：\${source} · \${episodeText} · \${item.resultsCount || 0} 个搜索结果</div>
@@ -1293,7 +1293,7 @@ function displayManualAnimeList(animes) {
         if (!Number.isFinite(animeId)) return;
         const img = escapeHtml(anime.imageUrl || 'https://placehold.co/150x200?text=No+Image');
         html += '<div class="anime-item" onclick="manualGetBangumi(' + animeId + ')">';
-        html += '<img src="' + img + '" alt="' + escapeHtml(anime.animeTitle) + '" referrerpolicy="no-referrer" class="anime-item-img">';
+        html += '<img src="' + img + '" alt="' + escapeHtml(anime.animeTitle) + '" referrerpolicy="no-referrer" class="anime-item-img" onerror="applyAnimeCoverFallback(this)">';
         html += '<h4 class="anime-title">' + escapeHtml(anime.animeTitle) + ' - 共' + (anime.episodeCount || '?') + '集</h4>';
         html += '</div>';
     });

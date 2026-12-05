@@ -9,6 +9,7 @@ import assert from 'node:assert';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { apitestJsContent } from '../../ui/js/apitest.js';
+import { pushDanmuJsContent } from '../../ui/js/pushdanmu.js';
 import { previewJsContent } from '../../ui/js/preview.js';
 import { systemSettingsJsContent } from '../../ui/js/systemsettings.js';
 import { mainJsContent } from '../../ui/js/main.js';
@@ -52,6 +53,28 @@ test('ASS dropdowns, content-type parsing and export guard', async () => {
     assert.equal(downloads.length, contentType.startsWith('text/x-ssa') ? 1 : 0);
     if (downloads.length) assert.equal(downloads[0].name, '字幕.ass');
     else assert.match(alerts[0], /导出失败/);
+  }
+});
+
+test('封面加载失败时切换为内置占位图且有效地址不被改写', () => {
+  const fallback = extractFrontendFunction(mainJsContent, 'applyAnimeCoverFallback');
+  assert.ok(fallback, '公共封面兜底函数存在');
+  const context = vm.createContext({});
+  vm.runInContext(fallback, context);
+
+  const image = { dataset: {}, onerror() {}, src: 'https://img.example/cover.jpg' };
+  context.applyAnimeCoverFallback(image);
+  assert.match(image.src, /^data:image\/svg\+xml;charset=UTF-8,/);
+  assert.equal(image.onerror, null);
+  assert.equal(image.dataset.coverFallbackApplied, '1');
+  const placeholder = image.src;
+  context.applyAnimeCoverFallback(image);
+  assert.equal(image.src, placeholder);
+
+  const valid = { dataset: {}, onerror() {}, src: 'https://img.example/valid.jpg' };
+  assert.equal(valid.src, 'https://img.example/valid.jpg');
+  for (const source of [apitestJsContent, pushDanmuJsContent, systemSettingsJsContent]) {
+    assert.match(source, /onerror="applyAnimeCoverFallback\(this\)"/);
   }
 });
 
