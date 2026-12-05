@@ -7,6 +7,7 @@ import { generateValidStartDate } from "../utils/time-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { globals } from '../configs/globals.js';
 import { SegmentListResponse } from '../models/dandan-model.js';
+import { recordProbeIncomplete } from '../utils/comment-probe-util.js';
 
 // =====================
 // 获取爱奇艺弹幕
@@ -1008,6 +1009,7 @@ export default class IqiyiSource extends BaseSource {
       }
     }
     if (!duration) {
+      recordProbeIncomplete();
       return new SegmentListResponse({
         "type": "qiyi",
         "segmentList": []

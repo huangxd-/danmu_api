@@ -7,6 +7,11 @@ export function recordProbeFailure() {
   if (observation) observation.failed++;
 }
 
+export function recordProbeIncomplete() {
+  const observation = observationContext.getStore();
+  if (observation) observation.incomplete++;
+}
+
 export async function observeProbeHttp(operation) {
   const observation = observationContext.getStore();
   if (!observation) return operation();
@@ -22,14 +27,15 @@ export async function observeProbeHttp(operation) {
 }
 
 export async function probeCommentResponse(operation) {
-  const observation = { completed: 0, failed: 0 };
+  const observation = { completed: 0, failed: 0, incomplete: 0 };
   return observationContext.run(observation, async () => {
     try {
       const response = await operation();
       const body = await response.json();
       if (!response.ok || !Array.isArray(body.comments)) return 'unknown';
       if (body.comments.length) return 'available';
-      return observation.completed > 0 && observation.failed === 0 ? 'empty' : 'unknown';
+      return observation.completed > 0 && observation.failed === 0 && observation.incomplete === 0
+        ? 'empty' : 'unknown';
     } catch {
       return 'unknown';
     }

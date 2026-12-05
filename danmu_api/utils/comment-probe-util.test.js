@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { observeProbeHttp, probeCommentResponse, probeRecoveryCandidates } from './comment-probe-util.js';
+import { observeProbeHttp, probeCommentResponse, probeRecoveryCandidates, recordProbeIncomplete } from './comment-probe-util.js';
 import { httpGet, httpPost } from './http-util.js';
 import { Globals } from '../configs/globals.js';
 import { log } from './log-util.js';
@@ -18,6 +18,11 @@ test('probe distinguishes successful emptiness, swallowed failures and unobserve
   assert.equal(await probeCommentResponse(async () => {
     try { await observeProbeHttp(async () => { throw new Error('offline'); }); } catch {}
     await observeProbeHttp(async () => ({ status: 200 }));
+    return response([]);
+  }), 'unknown');
+  assert.equal(await probeCommentResponse(async () => {
+    await observeProbeHttp(async () => ({ status: 200 }));
+    recordProbeIncomplete();
     return response([]);
   }), 'unknown');
   assert.equal(await probeCommentResponse(async () => new Response('{}', { status: 404 })), 'unknown');
