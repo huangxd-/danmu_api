@@ -3266,10 +3266,11 @@ export async function matchAnime(url, req, clientIp) {
       log("info", `[system] [match] prefer animeId: ${preferAnimeId} from ${preferSource}`);
       const preference = resolveCleanedMatchPreference(parsed, title, originalSeason);
       const recoveryRequest = { title, season: originalSeason, episode: originalEpisode, year: originalYear };
-      const favorite = resolveFavoriteForSearchKeyword(`${title}_S${originalSeason}`, originalYear)
-        || resolveFileFavorite(title, originalYear, originalSeason, legacyRequestTitles);
-      const canRecover = globals.useBangumiData && !configuredMapping && !manualPreferenceTitle && !hasTitleMapping
-        && !preference && !favorite && !preferAnimeId && !preferSource && offsets?.[String(originalSeason)] === undefined;
+      const recoveryEligible = globals.useBangumiData && !configuredMapping && !manualPreferenceTitle && !hasTitleMapping
+        && !preference && !preferAnimeId && !preferSource && offsets?.[String(originalSeason)] === undefined;
+      const favorite = recoveryEligible && (resolveFavoriteForSearchKeyword(`${title}_S${originalSeason}`, originalYear)
+        || resolveFileFavorite(title, originalYear, originalSeason, legacyRequestTitles));
+      const canRecover = Boolean(recoveryEligible && !favorite);
       const recoveryTicket = canRecover && !globals.aiValid ? recoveryCacheTicket(recoveryRequest, preferredPlatform) : null;
       attempt = recoveryTicket ? recoveryMatchCache.read(recoveryTicket, recoveryCacheOptions) : null;
       if (attempt) log('info', '[system] [absolute-episode] Reusing verified recovery match', recoveryRequest);
