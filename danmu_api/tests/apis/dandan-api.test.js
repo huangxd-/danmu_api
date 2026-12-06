@@ -6,7 +6,7 @@ dotenv.config();
 
 import test from 'node:test';
 import assert from 'node:assert';
-import { extractTitleSeasonEpisode, buildSearchAnimeUrl, matchSeason, matchAniAndEp, fallbackMatchAniAndEp, filterSameEpisodeTitle, buildBangumiData, resolveEpisodeCount, applyEpisodeTitleFilter, filterEpisodesByTitle, withAvailableEpisodeCount, buildMatchScoring } from '../../apis/dandan-api.js';
+import { extractTitleSeasonEpisode, buildSearchAnimeUrl, matchSeason, matchAniAndEp, fallbackMatchAniAndEp, resolveTitlePreference, filterSameEpisodeTitle, buildBangumiData, resolveEpisodeCount, applyEpisodeTitleFilter, filterEpisodesByTitle, withAvailableEpisodeCount, buildMatchScoring } from '../../apis/dandan-api.js';
 import { getSearchCache, setSearchCache } from '../../utils/cache-util.js';
 import { addFavorite, removeFavorite, saveFavorites } from '../../utils/favorite-util.js';
 import { Globals, globals } from '../../configs/globals.js';
@@ -88,6 +88,12 @@ test('season matching unifies traditional and simplified titles', () => {
   assert.equal(matchSeason({ animeTitle: '无职英雄 技能什么的毫无用处(2025)', source: 'dandan' }, queryTitle, 3), false);
   assert.equal(matchSeason({ animeTitle: '进击的巨人 OVA(2013)【OVA】from dandan', source: 'dandan' }, '进击的巨人', 0), true);
   assert.equal(matchSeason({ animeTitle: '进击的巨人(2013)【TV】from dandan', source: 'dandan' }, '进击的巨人', 0), false);
+  assert.equal(matchSeason({ animeTitle: 'Show OVA(2013)【OVA】from dandan', source: 'dandan' }, 'Show', 0), true);
+  assert.equal(matchSeason({ animeTitle: 'The Girl from Ipanema(2020)【TV】from tencent', source: 'tencent' }, 'The Girl from Ipanema', 1), true,
+    '标题正文中的 from 不能被当成来源后缀删除');
+  assert.equal(matchSeason({ animeTitle: 'Man from Atlantis(1977)【TV】from tencent', source: 'tencent' }, 'Man from Atlantis', 1), true);
+  assert.equal(matchSeason({ animeTitle: '86(2021)【TV】from tencent', source: 'tencent' }, '86', 1), true,
+    '纯数字作品名不能被当成季号');
 });
 test('movie matching unifies traditional and simplified titles', async () => {
   Globals.init({ LOG_LEVEL: 'error' });
@@ -123,15 +129,19 @@ test('movie matching unifies traditional and simplified titles', async () => {
 });
 test('S00 matching only accepts explicit special candidates', async () => {
   Globals.init({ LOG_LEVEL: 'error', REMEMBER_LAST_SELECT: 'false' });
-  const buildAnime = (animeId, animeTitle) => ({
+  const buildAnime = (animeId, animeTitle, episodeCount = 1) => ({
     animeId,
     bangumiId: String(animeId),
     animeTitle,
     aliases: [],
     source: 'tencent',
-    links: [{ id: animeId * 10 + 1, title: '【qq】第1集', url: `test-${animeId}-1` }],
+    links: Array.from({ length: episodeCount }, (_, index) => ({
+      id: animeId * 10 + index + 1,
+      title: `【qq】第${index + 1}集`,
+      url: `test-${animeId}-${index + 1}`,
+    })),
   });
-  const normal = buildAnime(4101, '进击的巨人(2013)【TV】from tencent');
+  const normal = buildAnime(4101, '进击的巨人(2013)【TV】from tencent', 25);
   const special = buildAnime(4102, '进击的巨人 OVA(2013)【OVA】from tencent');
   const detailStore = new Map([[normal.animeId, normal], [special.animeId, special]]);
 
@@ -141,6 +151,25 @@ test('S00 matching only accepts explicit special candidates', async () => {
 
   const noSpecial = await matchAniAndEp(0, 1, null, { animes: [normal] }, '进击的巨人', null, null, null, null, detailStore);
   assert.equal(noSpecial.resAnime, null);
+
+  const fallbackSpecial = await fallbackMatchAniAndEp({ animes: [normal, special] }, null, 0, 1, null, '进击的巨人', null, null, null, detailStore);
+  assert.equal(fallbackSpecial.resAnime?.animeId, special.animeId, 'fallback 也必须只接受特别篇');
+
+  const fallbackNormal = await fallbackMatchAniAndEp({ animes: [normal] }, null, 0, 1, null, '进击的巨人', null, null, null, detailStore);
+  assert.equal(fallbackNormal.resAnime, null, 'fallback 不能用普通第一季冒充 S00');
+});
+test('S00 title preference remains season scoped', () => {
+  Globals.init({ LOG_LEVEL: 'error', TITLE_PLATFORM_MAP: '' });
+  const previous = globals.titlePlatformMap;
+  globals.titlePlatformMap = new Map([['进击的巨人', 'qq']]);
+  try {
+    const preference = resolveTitlePreference('进击的巨人', '进击的巨人', 0, { episodeList: true });
+    assert.equal(preference?.matches({ animeTitle: '进击的巨人(2013)【TV】from qq', aliases: [] }), false);
+    assert.equal(preference?.matches({ animeTitle: '进击的巨人 第二季(2017)【TV】from qq', aliases: [] }), false);
+    assert.equal(preference?.matches({ animeTitle: '进击的巨人 OVA(2013)【OVA】from qq', aliases: [] }), true);
+  } finally {
+    globals.titlePlatformMap = previous;
+  }
 });
 test('fallback matching prefers the candidate of the target season', async () => {
   Globals.init({ LOG_LEVEL: 'error' });

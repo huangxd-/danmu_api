@@ -9,6 +9,27 @@ import { normalizePlatformGroup } from './platform-util.js';
 // 通用工具方法
 // =====================
 
+const SOURCE_SUFFIX_PATTERN = /(?<![A-Za-z])from\s+(?:360|vod|tmdb|douban|tencent|youku|iqiyi|imgo|bilibili1?|migu|renren|hanjutv|sohu|leshi|xigua|maiduidui|aiyifan|hongguo|dandan|bahamut|animeko|lanerc|5dm|custom|local)\s*$/i;
+const SPECIAL_SEASON_SUFFIX_PATTERN = /(?:特别篇|特別篇|番外篇?|(?<![A-Za-z])(?:OVA|OAD|SP|Specials?))$/i;
+
+function stripSeasonMarkerDecorations(text) {
+  let value = String(text || '').trim();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const next = value
+      .replace(/【[^】]*】\s*from\s+\S+\s*$/i, '')
+      .replace(SOURCE_SUFFIX_PATTERN, '')
+      .replace(/\s*【[^】]*】\s*$/g, '')
+      .replace(/\s*[（(]\s*(?:(?:19|20)\d{2}|N\/A)\s*[)）]\s*$/i, '');
+    if (next !== value) {
+      value = next.trim();
+      changed = true;
+    }
+  }
+  return value;
+}
+
 // 打印数据前200个字符
 export function printFirst200Chars(data) {
   let dataToPrint;
@@ -225,9 +246,16 @@ export function strictTitleMatch(title, query, parsedSeason = null) {
 
   // 标题以搜索词开头，且后面为季号或有效关键词时，允许严格匹配通过
   if (t.startsWith(q) && t.length > q.length) {
+    if (candidateSeason === 0) {
+      const specialBase = stripSeasonMarkerDecorations(cleanTitle)
+        .replace(SPECIAL_SEASON_SUFFIX_PATTERN, '')
+        .trim();
+      if (normalizeTitleForMatch(specialBase) === q) return true;
+    }
     const suffix = t.substring(q.length);
-    const seasonPattern = /^(?:[\dⅡⅢⅣⅤⅥⅦⅧⅨⅩⅰⅱⅲⅳⅴⅵⅶⅷⅸⅹ]|s\d+|Season\s*\d+|Part\s*\d+|第\d+|[第]?\s*[零一二三四五六七八九十]+\s*[季期部]|特别篇|特別篇|番外篇?|OVA|OAD|SP|Specials?|年番|合集|部(?!分)|部分|篇|剧场|完结|最终)/i;
+    const seasonPattern = /^(?:[\dⅡⅢⅣⅤⅥⅦⅧⅨⅩⅰⅱⅲⅳⅴⅵⅶⅷⅸⅹ]|s\d+|Season\s*\d+|Part\s*\d+|第\d+|[第]?\s*[零一二三四五六七八九十]+\s*[季期部]|年番|合集|部(?!分)|部分|篇|剧场|完结|最终)/i;
     if (seasonPattern.test(suffix)) return true;
+    if (/^(?:特别篇|特別篇|番外篇?|OVA|OAD|SP|Specials?)$/i.test(suffix)) return true;
   }
 
   return false;
@@ -251,8 +279,7 @@ export function getExplicitSeasonNumber(text) {
 
   // Emby/Jellyfin 将特别篇保存为 Season 00；源站标题未必写 S00，
   // 因此把常见特别篇后缀统一归入第 0 季。
-  const trimmed = String(text).trim().replace(/[】)）\]\s]+$/g, '');
-  if (/(?:特别篇|特別篇|番外篇?)$/.test(trimmed) || /(?:^|[^A-Za-z])(?:OVA|OAD|SP|Specials?)$/i.test(trimmed)) {
+  if (SPECIAL_SEASON_SUFFIX_PATTERN.test(stripSeasonMarkerDecorations(text))) {
     return 0;
   }
   return null;
@@ -450,25 +477,18 @@ export function extractSeasonNumberFromAnimeTitle(animeTitle) {
     };
   }
 
-  // 4) 尾部阿拉伯数字（如"某某 2" 或 "某某2"，但不超过2位）
-  // 特别篇/番外/OVA/OAD/SP/Special：统一映射为 Emby 的第 0 季。
-  const chineseSpecialMatch = titleWithoutYear.match(/(?:特别篇|特別篇|番外篇?)$/);
-  if (chineseSpecialMatch) {
+  // 4) 特别篇/番外/OVA/OAD/SP/Special：统一映射为 Emby 的第 0 季。
+  const seasonMarkerText = stripSeasonMarkerDecorations(rawTitleWithoutYear);
+  const specialMatch = seasonMarkerText.match(SPECIAL_SEASON_SUFFIX_PATTERN);
+  if (specialMatch) {
     return {
       season: 0,
-      baseTitle: titleWithoutYear.slice(0, chineseSpecialMatch.index).trim(),
-      fullTitle: titleWithoutYear,
-    };
-  }
-  const latinSpecialMatch = titleWithoutYear.match(/(^|[^A-Za-z])(OVA|OAD|SP|Specials?)$/i);
-  if (latinSpecialMatch) {
-    return {
-      season: 0,
-      baseTitle: titleWithoutYear.slice(0, latinSpecialMatch.index + latinSpecialMatch[1].length).trim(),
+      baseTitle: stripNonTitleChars(seasonMarkerText.slice(0, specialMatch.index).trim()),
       fullTitle: titleWithoutYear,
     };
   }
 
+  // 5) 尾部阿拉伯数字（如"某某 2" 或 "某某2"，但不超过2位）
   const trailingNumber = titleWithoutYear.match(/(?:^|\s|[^\d])(\d{1,2})$/);
   if (trailingNumber) {
     const season = parseInt(trailingNumber[1], 10);
@@ -525,7 +545,8 @@ export function extractEpisodeNumberFromTitle(episodeTitle, ordinalOnly = false)
 
   // 匹配格式：01、1（纯数字，通常在标题开头或结尾）
   // 同时兼容“剧名_32”“剧名.32”“剧名-32”等站点常见命名。
-  const numberMatch = episodeTitle.match(/(?:^|[\s._-])(\d{1,3})(?:\s|$)/);
+  // 负向后行断言避免把 “Show.5.1”“2024-01” 这类版本号/日期的尾段当成集号。
+  const numberMatch = episodeTitle.match(/(?:^|[\s._-])(?<!\d[._-])(\d+)(?:\s|$)/);
   if (numberMatch) {
     return parseInt(numberMatch[1], 10);
   }

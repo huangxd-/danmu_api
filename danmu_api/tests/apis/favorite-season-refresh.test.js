@@ -63,6 +63,25 @@ test('分季收藏身份和刷新写入保护', async suite => {
     assert.equal(actual.calls.length, 0);
   });
 
+  await suite.test('S00 收藏保留第0季身份并可持久化恢复', async () => {
+    const special = cleanupCandidate(`${common.clean} OVA`, 936599);
+    await run({
+      ...common,
+      animes: [],
+      cache: { key: `${common.clean}_S0`, animes: [special] },
+      favorite: { key: `${common.clean} (2019)`, animes: [special] }
+    });
+    const favorite = Globals.favoriteCache.get(`${common.clean} (2019)`);
+    favorite.fileIdentity = { title: common.clean, year: 2019, season: 0 };
+
+    const added = await addFile(`${common.dirty} S00E01`);
+    assert.equal(added.keyword, `${common.clean} (2019)`);
+    assert.equal(Globals.favoriteCache.get(added.keyword).fileIdentity.season, 0);
+
+    loadFavorites(JSON.parse(JSON.stringify(saveFavorites())));
+    assert.equal(Globals.favoriteCache.get(added.keyword).fileIdentity.season, 0);
+  });
+
   await suite.test('整剧收藏仍可包含多季，不被再次按文件名收藏缩为单季', async () => {
     await run({ ...common, animes: [], favorite: { key: common.dirty, animes: [first, second] } });
     await addFile(common.fileName);

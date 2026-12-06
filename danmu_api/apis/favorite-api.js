@@ -35,7 +35,7 @@ async function resolveTitleForFavorite(fileName) {
   const mapped = resolveFileTitleMapping(parsed);
   title = prepareFavoriteTitle(mapped || title);
 
-  const fileIdentity = !mapped && year && season > 0 && episode > 0 ? { title, year } : null;
+  const fileIdentity = !mapped && year && season >= 0 && episode > 0 ? { title, year } : null;
   const legacyTitles = !mapped && parsed.legacyRequestTitle
     ? [...new Set([prepareFavoriteTitle(parsed.legacyRequestTitle), parsed.legacyRequestTitle])] : [];
   const existing = fileIdentity ? resolveFileFavorite(title, year, season, legacyTitles) : null;
