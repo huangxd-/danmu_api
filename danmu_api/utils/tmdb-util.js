@@ -2,6 +2,7 @@ import { globals } from '../configs/globals.js';
 import { log } from './log-util.js'
 import { httpGet } from "./http-util.js";
 import { isNonChinese } from "./zh-util.js";
+import { normalizeTitleForMatch, convertChineseNumber, extractEpisodeNumberFromTitle, extractYear } from "./common-util.js";
 import { searchBangumiData } from './bangumi-data-util.js';
 
 // ---------------------
@@ -118,37 +119,67 @@ async function getTmdbAlternativeTitles(mediaType, tmdbId, options = {}) {
   return await tmdbApiGet(url, options);
 }
 
-// 从别名中提取中文别名相关函数
-function extractChineseTitleFromAlternatives(altData, mediaType, queryTitle = "") {
-  // 兼容不同 mediaType 的层级结构
-  const titles = altData?.data?.results || altData?.data?.titles || [];
+// 兼容不同 mediaType 的别名层级结构（电影为 titles，剧集为 results）
+const getAlternativeEntries = altData => altData?.data?.results || altData?.data?.titles || [];
+
+// 别名条目的显示文本（alt 接口统一为 title，兼容 name）
+const getAlternativeText = entry => entry.title || entry.name || "";
+
+const hasChineseTitle = title => Boolean(title) && !isNonChinese(title);
+
+async function findAliasConfirmedChineseTitle({ mediaType, results, queryKey, excludedIds, getLocalized, getOriginal }) {
+  const candidates = results.filter(result => result?.id != null && !excludedIds.has(result.id)
+    && (hasChineseTitle(getLocalized(result)) || hasChineseTitle(getOriginal(result))));
+  const matched = [];
+
+  for (const result of candidates.slice(0, 5)) {
+    const alternatives = await getTmdbAlternativeTitles(mediaType, result.id);
+    const aliasMatched = getAlternativeEntries(alternatives).some(entry =>
+      normalizeTitleForMatch(getAlternativeText(entry)).toLowerCase() === queryKey);
+    if (!aliasMatched) continue;
+
+    const chineseTitle = pickChineseTitleFromAlternatives(alternatives)
+      || (hasChineseTitle(getLocalized(result)) ? getLocalized(result) : null)
+      || (hasChineseTitle(getOriginal(result)) ? getOriginal(result) : null);
+    if (chineseTitle) matched.push(chineseTitle);
+  }
+
+  const unique = new Map();
+  for (const title of matched) unique.set(normalizeTitleForMatch(title).toLowerCase(), title);
+  return {
+    title: unique.size === 1 ? [...unique.values()][0] : null,
+    ambiguous: unique.size > 1,
+  };
+}
+
+// 从别名池中按地区优先级提取中文标题（CN > TW > HK > SG > 任意中文）
+function pickChineseTitleFromAlternatives(altData) {
+  const titles = getAlternativeEntries(altData);
+  if (!titles.length) return null;
+
+  // 地区优先级：按 CN > TW > HK > SG 依次查找中文别名
+  for (const region of ['CN', 'TW', 'HK', 'SG']) {
+    const match = titles.find(t => (t.iso_3166_1 || t.iso_639_1) === region && !isNonChinese(getAlternativeText(t)));
+    if (match) return getAlternativeText(match);
+  }
+
+  // 兜底：任意包含中文的别名
+  const anyChinese = titles.find(t => !isNonChinese(getAlternativeText(t)));
+  return anyChinese ? getAlternativeText(anyChinese) : null;
+}
+
+// 从别名中提取中文别名：精确命中检索词优先，其次按地区优先级
+function extractChineseTitleFromAlternatives(altData, queryTitle = "") {
+  const titles = getAlternativeEntries(altData);
   if (!titles.length) return null;
 
   const cleanQuery = (queryTitle || "").toLowerCase().trim();
-  const getStr = t => t.title || t.name || "";
-
-  // 定义优先级判定规则数组，按先后顺序依次验证
-  const priorityRules = [
-    // 1. 最高优先级：精确命中用户搜索词
-    t => cleanQuery && getStr(t).toLowerCase().trim() === cleanQuery,
-    // 2. 地区优先级：按 CN > TW > HK > SG 顺序映射出 4 个规则函数
-    ...['CN', 'TW', 'HK', 'SG'].map(region => 
-      t => (t.iso_3166_1 || t.iso_639_1) === region && !isNonChinese(getStr(t))
-    ),
-    // 3. 兜底优先级：任何包含中文的别名
-    t => !isNonChinese(getStr(t))
-  ];
-
-  // 遍历策略链，一旦有规则命中 (find 返回了对象)，立即提取并结束
-  for (const rule of priorityRules) {
-    const match = titles.find(rule);
-    if (match) {
-      const bestMatchTitle = getStr(match);
-      log("info", `[system] [tmdb] 按优先级策略成功提取最佳中文别名: ${bestMatchTitle}`);
-      return bestMatchTitle;
-    }
+  const exactMatch = cleanQuery && titles.find(t => getAlternativeText(t).toLowerCase().trim() === cleanQuery);
+  const chineseTitle = exactMatch ? getAlternativeText(exactMatch) : pickChineseTitleFromAlternatives(altData);
+  if (chineseTitle) {
+    log("info", `[system] [tmdb] 按优先级策略成功提取最佳别名: ${chineseTitle}`);
+    return chineseTitle;
   }
-
   return null;
 }
 
@@ -185,10 +216,10 @@ async function getChineseTitleForResult(result, signal, queryTitle = "") {
       throw new DOMException('Aborted', 'AbortError');
     }
 
-    const chineseTitle = extractChineseTitleFromAlternatives(altResp, mediaType, queryTitle);
+    const chineseTitle = extractChineseTitleFromAlternatives(altResp, queryTitle);
 
     if (chineseTitle) {
-      log("info", `[system] [tmdb] 将使用中文别名进行相似匹配: ${chineseTitle}`);
+      log("info", `[system] [tmdb] 将使用别名进行相似匹配: ${chineseTitle}`);
       return chineseTitle;
     } else {
       log("info", `[system] [tmdb] 未找到中文别名，使用原标题: ${resultTitle}`);
@@ -216,7 +247,7 @@ export async function getTmdbJaOriginalTitle(title, signal = null, sourceLabel =
   if (globals.useBangumiData) {
     const localMatches = await searchBangumiData(cleanTitle, ['tmdb', 'bangumi', 'anidb']);
     if (localMatches && localMatches.length > 0) {
-      // 按精确度排序：将正好匹配检索词的条目排在前面，避免子串混淆（如 "机动战士高达00" 匹配到 "机动战士高达0079"）
+      // searchBangumiData 已按归一化标题排序；此处再按字面相等优先，把与检索词完全一致的条目前置，避免子串混淆（如 "机动战士高达00" 匹配到 "机动战士高达0079"）
       if (localMatches.length > 1) {
         localMatches.sort((a, b) => {
           const aExact = a.titles.some(t => t === cleanTitle);
@@ -231,7 +262,7 @@ export async function getTmdbJaOriginalTitle(title, signal = null, sourceLabel =
       const jaOriginalTitle = m.title; // Bangumi Data 的主标题就是原名
 
       log("info", `[system] [tmdb] Bangumi-Data 本地命中，提取原名成功: 原名=${jaOriginalTitle}, 别名=${displayTitle}（检索词：${cleanTitle}）`);
-      return { title: jaOriginalTitle, cnAlias: displayTitle };
+      return { title: stripSeasonMarker(jaOriginalTitle), cnAlias: displayTitle };
     }
   }
 
@@ -487,7 +518,7 @@ export async function getTmdbJaOriginalTitle(title, signal = null, sourceLabel =
         }
 
         // 返回对象，包含原名和别名
-        return { title: jaOriginalTitle, cnAlias: bestMatchChineseTitle };
+        return { title: stripSeasonMarker(jaOriginalTitle), cnAlias: bestMatchChineseTitle };
 
       } catch (error) {
          if (error.name === 'AbortError') {
@@ -619,29 +650,58 @@ export async function getTMDBChineseTitle(title, season = null, episode = null) 
       return title;
     }
 
-    // 获取第一个匹配结果的 ID
-    // 查找第一个 name/title 包含中文的结果
-    const firstResult = searchResponse.data.results.find(result => {
-      const resultName = isTV ? result.name : result.title;
-      return resultName && !isNonChinese(resultName);
-    });
+    const results = searchResponse.data.results;
+    const getLocalized = result => isTV ? result.name : result.title;
+    const getOriginal = result => isTV ? result.original_name : result.original_title;
+    const titleKey = value => normalizeTitleForMatch(value).toLowerCase();
+    const queryKey = titleKey(title);
 
-    // 如果没有找到包含中文的结果，使用第一个结果
-    const selectedResult = firstResult || searchResponse.data.results[0];
+    // 原标题或本地化标题与查询词一致的作品才是同一部，避免同名无关条目抢先命中
+    const exactMatches = results.filter(result =>
+      titleKey(getOriginal(result)) === queryKey || titleKey(getLocalized(result)) === queryKey
+    );
 
-    // 电视剧使用 name 字段，电影使用 title 字段
-    const chineseTitle = isTV ? selectedResult.name : selectedResult.title;
+    // 精确命中时从命中池选择，否则沿用首个含中文名的结果、再回退首个结果
+    const candidatePool = exactMatches.length > 0 ? exactMatches : results;
+    const selectedResult = candidatePool.find(result => {
+      const localized = getLocalized(result);
+      return localized && !isNonChinese(localized);
+    }) || candidatePool[0];
+
+    // 本地化标题为中文时直接使用，否则从别名中提取中文名
+    let chineseTitle = getLocalized(selectedResult);
+    if (exactMatches.length > 0 && !hasChineseTitle(chineseTitle)) {
+      const alternatives = await getTmdbAlternativeTitles(mediaType, selectedResult.id);
+      chineseTitle = pickChineseTitleFromAlternatives(alternatives) || chineseTitle;
+    }
+
+    if (exactMatches.length > 0 && !hasChineseTitle(chineseTitle)) {
+      const aliasMatch = await findAliasConfirmedChineseTitle({
+        mediaType,
+        results,
+        queryKey,
+        excludedIds: new Set(exactMatches.map(result => result.id)),
+        getLocalized,
+        getOriginal,
+      });
+      if (aliasMatch.title) {
+        chineseTitle = aliasMatch.title;
+        log("info", `[system] [tmdb] 精确同名条目无中文，按别名确认中文标题: ${chineseTitle}`);
+      } else if (aliasMatch.ambiguous) {
+        log("warn", `[system] [tmdb] 多个中文候选均匹配别名 "${title}"，无法确认版本，保留原标题`);
+      }
+    }
 
     // 如果有中文标题则返回，否则返回原标题
     if (chineseTitle) {
-      log("info", `原标题: ${title} -> 中文标题: ${chineseTitle}`);
+      log("info", `[system] [tmdb] 原标题: ${title} -> 中文标题: ${chineseTitle}`);
       return chineseTitle;
     } else {
       return title;
     }
 
   } catch (error) {
-    log("error", '查询 TMDB 时出错:', error);
+    log("error", '[system] [tmdb] 查询 TMDB 时出错:', error);
     return title;
   }
 }
@@ -650,10 +710,22 @@ export async function getTMDBChineseTitle(title, season = null, episode = null) 
 // 智能标题替换相关函数
 // =====================
 
-// 识别季度、剧场版、外传、副标题等后缀信息的正则白名单
-const SUFFIX_PATTERN = /(?:\s+|^)(?:第?\s*(?:\d+|[一二三四五六七八九十]+)\s*[季期部]|season\s*\d+|s\d+|part\s*\d+|act\s*\d+|phase\s*\d+|the\s+final\s+season|(?:movie|film|ova|oad|sp|剧场版|劇場版|续[篇集]|外传)(?![a-z]))|[:：~～]|\s+.*?篇|(?<=\s|^)\d+$/i
+// 季与分部标记：第X季/期/部、第X赛段、2nd Season、1st STAGE、season N、sN、part/act/phase N、the final season
+const SEASON_MARKER_SOURCE = '第?\\s*(?:\\d+|[一二三四五六七八九十]+)\\s*(?:[季期部]|赛段)|\\d+(?:st|nd|rd|th)\\s+(?:season|stage)|season\\s*\\d+|s\\d+|part\\s*\\d+|act\\s*\\d+|phase\\s*\\d+|the\\s+final\\s+season';
 
-const SEPARATOR_REGEX = /[ :：~～]/;
+// 假名范围：波浪号两侧同为假名时属词内长音符（如「も～っと」「地獄先生ぬ～べ～」），不构成副标题分隔
+const KANA_SOURCE = '\\u3041-\\u3096\\u30A1-\\u30FA\\u30FC';
+
+// 副标题分隔：冒号后须有空白；波浪号至少一侧非假名；半角、全角与 U+301C 波浪号一并识别
+const SUBTITLE_SEPARATOR_SOURCE = `[:：]\\s|[~～\\u301C](?![${KANA_SOURCE}]|$)|(?<![${KANA_SOURCE}])[~～\\u301C]`;
+
+// 识别季度、赛段、剧场版、外传、副标题等后缀信息的正则白名单
+const SUFFIX_PATTERN = new RegExp(`(?:\\s+|^)(?:${SEASON_MARKER_SOURCE}|(?:movie|film|ova|oad|sp|剧场版|劇場版|续[篇集]|外传)(?![a-z]))|${SUBTITLE_SEPARATOR_SOURCE}|\\s+.*?篇|(?<=\\s|^)\\d+$`, 'i');
+
+// 出站检索词只剥离季与分部标记，分隔符与影片类型词属于标题本身
+const SEASON_MARKER_PATTERN = new RegExp(`(?:\\s+|^)(?:${SEASON_MARKER_SOURCE})`, 'i');
+
+const SEPARATOR_REGEX = new RegExp(` |${SUBTITLE_SEPARATOR_SOURCE}`);
 
 /**
  * 寻找标题中属于后缀或季度信息的起始位置
@@ -676,6 +748,17 @@ export function cleanSearchQuery(title) {
     return title.substring(0, limit).trim();
   }
   return title;
+}
+
+/**
+ * 剥离标题中的季与分部标记，得到适合作为检索关键词的标题主体
+ * 标记出现在标题开头或剥离后为空时保留原标题，避免检索关键词被清空
+ * @param {string} title 原始标题
+ * @returns {string} 去除季与分部标记的标题
+ */
+export function stripSeasonMarker(title) {
+  const match = title.match(SEASON_MARKER_PATTERN);
+  return match ? title.substring(0, match.index).trim() || title : title;
 }
 
 /**
@@ -822,4 +905,174 @@ export async function getTmdbSeasonBoundaries(title, searchFn = searchBangumiDat
     log('warn', `[system] [tmdb] Bangumi-Data 本地获取TMDB季边界失败: ${e.message}（检索词：${title}）`);
     return null;
   }
+}
+
+const recoveryExcludedTitle = /剧场|劇場|电影|電影|特别|特別|外传|外傳|番外|休息时间|休憩時間|\b(?:movie|film|ova|oad|special|spin[- ]?off)\b/i;
+const recoveryTitleKey = value => normalizeTitleForMatch(value).replace(/\s+/g, '').toLowerCase();
+
+function parseRecoverySeasonTitle(value) {
+  const title = String(value || '').replace(/\s*from\s+.+$/i, '').replace(/[（(](?:19|20)\d{2}[)）]|【[^】]*】/g, '').trim();
+  const match = title.match(/第\s*([一二三四五六七八九十百\d]+)\s*[季期]|\b(?:season\s*|s)(\d+)\b|\b(\d+)(?:st|nd|rd|th)\s*season\b/i);
+  return {
+    season: match ? (match[1] ? convertChineseNumber(match[1]) : Number(match[2] || match[3])) : null,
+    base: recoveryTitleKey(match ? title.slice(0, match.index) : title),
+    suffix: match ? title.slice(match.index + match[0].length).trim() : '',
+    partOnly: !match && /\b(?:part|cour)\s*\d+|[前後后]半|[篇編]/i.test(title)
+  };
+}
+
+function recoverySeasonIdentity(titles) {
+  const parsed = titles.map(parseRecoverySeasonTitle);
+  const seasons = new Set(parsed.map(t => t.season).filter(s => s !== null));
+  return { parsed, season: seasons.size === 1 ? [...seasons][0] : null, conflict: seasons.size > 1 };
+}
+
+export function buildRecoverySeasonBoundaries(matches, { tvId = null } = {}) {
+  const groups = new Map();
+  for (const item of Array.isArray(matches) ? matches : []) {
+    if (item?.matchedSiteKey !== 'tmdb' || (item.type && item.type !== 'tv') || recoveryExcludedTitle.test(item.title || '')) continue;
+    const site = String(item.siteId || '').match(/^tv\/(\d+)(?:\/season\/(\d+)\/episode\/(\d+))?$/);
+    if (!site || (tvId !== null && String(tvId) !== site[1]) || (site[2] && Number(site[2]) !== 1)) continue;
+    const key = `tv/${site[1]}`;
+    if (!groups.has(key)) groups.set(key, []);
+    const titles = [...new Set([item.title, ...(item.titles || [])].filter(Boolean))].sort();
+    const identity = recoverySeasonIdentity(titles);
+    // A bare series URL on a sequel duplicates the parent; it is not an episode-1 boundary.
+    if (!site[3] && identity.season > 1 && !identity.conflict) continue;
+    groups.get(key).push({ title: item.title, startEpisode: Number(site[3] || 1), titles, identity, year: Number(String(item.begin || '').slice(0, 4)) || null });
+  }
+  // Do not choose whichever unrelated TMDB ID happens to have the most entries.
+  if (groups.size !== 1) return null;
+  const [tmdbId, rows] = [...groups][0];
+  const seasons = new Map();
+  const titleStarts = new Map();
+  for (const row of rows) {
+    const { identity, startEpisode } = row;
+    if (identity.conflict || !Number.isSafeInteger(startEpisode) || startEpisode < 1) return null;
+    const identityKey = row.titles.map(recoveryTitleKey).sort().join('|');
+    if (titleStarts.has(identityKey) && titleStarts.get(identityKey) !== startEpisode) return null;
+    titleStarts.set(identityKey, startEpisode);
+    const order = identity.season ?? (startEpisode === 1 && !identity.parsed.some(t => t.partOnly) ? 1 : null);
+    if (!Number.isSafeInteger(order) || order < 1) return null;
+    if (!seasons.has(order)) seasons.set(order, []);
+    seasons.get(order).push(row);
+  }
+  if (seasons.size < 2) return null;
+  const result = [...seasons].sort(([a], [b]) => a - b).map(([order, parts]) => {
+    const titles = [...new Set(parts.flatMap(p => p.titles))].sort();
+    const startEpisode = Math.min(...parts.map(p => p.startEpisode));
+    const firstPartTitles = [...new Set(parts.filter(p => p.startEpisode === startEpisode).flatMap(p => p.titles))].sort();
+    const years = [...new Set(parts.filter(part => part.startEpisode === startEpisode).map(part => part.year).filter(Boolean))];
+    return { order, startEpisode, title: titles[0], titles, firstPartTitles, tmdbId, years };
+  });
+  const baseTitles = new Set(seasons.get(1)?.flatMap(row => row.identity.parsed.map(t => t.base)));
+  for (let i = 0; i < result.length; i++) {
+    const current = result[i];
+    const next = result[i + 1];
+    if (current.order !== i + 1 || (i === 0 && current.startEpisode !== 1) || current.years.length > 1) return null;
+    if (next && seasons.get(current.order).some(row => row.startEpisode >= next.startEpisode)) return null;
+    if (seasons.get(current.order).some(row => row.startEpisode > current.startEpisode && !row.identity.parsed.some(t => t.suffix || t.partOnly))) return null;
+    if (!seasons.get(current.order).some(row => row.identity.parsed.some(t => baseTitles.has(t.base)))) return null;
+  }
+  return result;
+}
+
+export function resolveTmdbEpisodeMapping(boundaries, season, episode) {
+  if (season !== 1 || !Number.isSafeInteger(episode) || episode < 1 || !boundaries) return null;
+  const boundary = boundaries.findLast(item => episode >= item.startEpisode);
+  if (!boundary || boundary.order === 1) return null;
+  return { season: boundary.order, episode: episode - boundary.startEpisode + 1, boundary };
+}
+
+export function matchesSeasonBoundary(anime, boundary) {
+  if (!anime || /movie|ova|oad|special|电影|剧场|特[别別]/i.test(`${anime.type || ''} ${anime.typeDescription || ''}`)) return false;
+  const identity = recoverySeasonIdentity([anime.animeTitle, ...(anime.aliases || [])].filter(Boolean));
+  if (identity.conflict || identity.season !== boundary.order) return false;
+  const bases = new Set(boundary.titles.map(parseRecoverySeasonTitle).filter(t => t.season === boundary.order).map(t => t.base));
+  const primary = parseRecoverySeasonTitle(anime.animeTitle);
+  if (primary.season !== boundary.order || !bases.has(primary.base)) return false;
+  if (!primary.suffix) return true;
+  return (boundary.firstPartTitles || []).some(title => {
+    const first = parseRecoverySeasonTitle(title);
+    return first.base === primary.base && first.season === primary.season && normalizeTitleForMatch(first.suffix) === normalizeTitleForMatch(primary.suffix);
+  });
+}
+
+export function resolveRecoveryContext(matches, request) {
+  if (!Number.isSafeInteger(request.season) || request.season < 1 || !Number.isSafeInteger(request.episode) || request.episode < 1) return null;
+  const boundaries = buildRecoverySeasonBoundaries(matches);
+  if (!boundaries) return null;
+  const query = parseRecoverySeasonTitle(request.title);
+  const bases = [...new Set(boundaries[0].titles.map(parseRecoverySeasonTitle).map(entry => entry.base))];
+  if (!bases.includes(query.base) || query.partOnly || recoveryExcludedTitle.test(request.title)) return null;
+  let boundary = boundaries.find(entry => entry.order === request.season);
+  if (!boundary) return null;
+  const firstYear = boundaries[0].years[0] || null;
+  if (request.year && request.year !== firstYear && request.year !== boundary.years[0]) return null;
+  const absoluteEpisode = request.season === 1 ? request.episode : boundary.startEpisode + request.episode - 1;
+  if (request.season === 1) {
+    boundary = [...boundaries].reverse().find(entry => absoluteEpisode >= entry.startEpisode);
+    if (boundary.order === 1) return null;
+  }
+  const next = boundaries.find(entry => entry.order === boundary.order + 1);
+  if (next && absoluteEpisode >= next.startEpisode) return null;
+  return { boundary, boundaries, bases, firstYear, absoluteEpisode, relativeEpisode: absoluteEpisode - boundary.startEpisode + 1, season: boundary.order, end: next ? next.startEpisode - 1 : null };
+}
+
+function readRecoveryEpisodeNumber(episode) {
+  const title = String(episode.episodeTitle || '').replace(/【[^】]*】/g, '').trim();
+  if (recoveryExcludedTitle.test(title) || /^(?:OP|ED|Opening|Ending)\b/i.test(title)) return { number: null, season: null };
+  const scoped = title.match(/\bS(\d+)E(\d+)\b|第\s*(\d+)\s*季\s*第\s*(\d+)\s*[集话話回]/i);
+  return scoped
+    ? { number: Number(scoped[2] || scoped[4]), season: Number(scoped[1] || scoped[3]) }
+    : { number: extractEpisodeNumberFromTitle(title) ?? (title.match(/[_\-.](\d+)$/) ? Number(title.match(/[_\-.](\d+)$/)[1]) : null), season: null };
+}
+
+export function inspectRecoveryCandidate(anime, episodes, context, request) {
+  const primary = parseRecoverySeasonTitle(anime.animeTitle);
+  const identity = recoverySeasonIdentity([anime.animeTitle, ...(anime.aliases || [])].filter(Boolean));
+  const reject = reason => ({ reason, targets: [], provenWrong: false });
+  if (anime.source === 'local' || identity.conflict || !context.bases.includes(primary.base) || primary.partOnly) return reject('作品身份不明确');
+  if (primary.season === null && identity.season !== null) return reject('全集与别名季号存在歧义');
+  const year = extractYear(anime.animeTitle) || Number(String(anime.startDate || '').slice(0, 4)) || null;
+  const candidateBoundary = context.boundaries.find(entry => entry.order === primary.season) || context.boundary;
+  const years = [context.firstYear, ...candidateBoundary.years].filter(Boolean);
+  if (request.year && (!year || !years.length)) return reject('缺少版本年份证据');
+  if (year && years.length && !years.includes(year)) return reject('版本年份不符');
+  if (recoveryExcludedTitle.test(`${anime.animeTitle} ${anime.type || ''} ${anime.typeDescription || ''}`)) return reject('非正片候选');
+  if (primary.season !== null && primary.season !== context.season) return { ...reject('非目标季'), provenWrong: true };
+  if (primary.suffix && !context.boundary.firstPartTitles.some(title => {
+    const first = parseRecoverySeasonTitle(title);
+    return first.base === primary.base && recoveryTitleKey(first.suffix) === recoveryTitleKey(primary.suffix);
+  })) return reject('分段编号无证据');
+  const rows = episodes.map(episode => ({ episode, ...readRecoveryEpisodeNumber(episode) }));
+  const numbered = rows.filter(row => Number.isSafeInteger(row.number) && row.number > 0);
+  const numbers = [...new Set(numbered.map(row => row.number))].sort((left, right) => left - right);
+  if (!numbers.length) return reject('无明确集号');
+  const sequence = numbered.map(row => row.number);
+  if (sequence.some((number, index) => index > 0 && number < sequence[index - 1])) return reject('编号出现重置');
+  const first = numbers[0];
+  const last = numbers[numbers.length - 1];
+  const count = context.end === null ? null : context.end - context.boundary.startEpisode + 1;
+  let mode = null;
+  const relativeRange = first >= 1 && (count === null ? last < context.boundary.startEpisode : last <= count);
+  const absoluteRange = first >= context.boundary.startEpisode && (context.end === null || last <= context.end);
+  if (numbered.every(row => row.season === context.season)) {
+    if (relativeRange !== absoluteRange) mode = relativeRange ? 'relative' : 'absolute';
+    else if (relativeRange && absoluteRange) return reject('编号范围存在歧义');
+  } else if (numbered.some(row => row.season !== null)) {
+    return reject('分集季号冲突');
+  } else if (primary.season === null) {
+    if (first === 1 && last >= context.absoluteEpisode && numbers.length === last) mode = 'absolute';
+  } else if (relativeRange !== absoluteRange) {
+    mode = relativeRange ? 'relative' : 'absolute';
+  }
+  if (!mode) return reject('编号范围存在歧义');
+  const target = mode === 'relative' ? context.relativeEpisode : context.absoluteEpisode;
+  return { reason: `${mode}:${target}`, targets: numbered.filter(row => row.number === target).map(row => row.episode), mode, target, provenWrong: false };
+}
+
+export function isProvenWrongEpisode(inspection, episode) {
+  const { number } = readRecoveryEpisodeNumber(episode);
+  return number !== null && (inspection.provenWrong || (inspection.mode && number !== inspection.target));
 }

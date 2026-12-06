@@ -1,6 +1,7 @@
 import { globals } from '../configs/globals.js';
 import { log } from './log-util.js';
 import { normalizeFavoriteSchedule } from './favorite-schedule-util.js';
+import { extractYear } from './common-util.js';
 
 function normalizeEntry(entry) {
   if (!entry || typeof entry !== 'object') return null;
@@ -11,7 +12,12 @@ function normalizeEntry(entry) {
     timestamp,
     // 旧缓存只有 timestamp；将其作为最近一次生成收藏快照的时间兼容恢复。
     lastRefreshAt: Number(entry.lastRefreshAt) || timestamp,
-    refreshSchedule: normalizeFavoriteSchedule(entry.refreshSchedule)
+    refreshSchedule: normalizeFavoriteSchedule(entry.refreshSchedule),
+    ...(entry.fileIdentity && typeof entry.fileIdentity.title === 'string' && Number.isInteger(entry.fileIdentity.year)
+      ? { fileIdentity: {
+        title: entry.fileIdentity.title, year: entry.fileIdentity.year,
+        ...(Number.isInteger(entry.fileIdentity.season) && entry.fileIdentity.season > 0 ? { season: entry.fileIdentity.season } : {})
+      } } : {})
   };
 }
 
@@ -40,7 +46,7 @@ function toFavoriteMap(value) {
 // 从持久化快照恢复收藏。serverless 环境可不调用，继续使用实例内存。
 export function loadFavorites(value = {}) {
   globals.favoriteCache = toFavoriteMap(value);
-  log('info', `[favorite] Restored ${globals.favoriteCache.size} favorite entries`);
+  log('info', `[system] [favorite] Restored ${globals.favoriteCache.size} favorite entries`);
   return globals.favoriteCache;
 }
 
@@ -55,6 +61,42 @@ export function stripSeasonSuffix(keyword) {
   return String(keyword || '').replace(/_S\d+$/i, '').trim();
 }
 
+export function fileFavoriteKey(title, year) {
+  return `${title} (${year})`;
+}
+
+export function favoriteSeasonConstraint(keyword, entry) {
+  const suffix = String(keyword || '').match(/_S(\d+)$/i);
+  return suffix ? Number(suffix[1]) : entry?.fileIdentity?.season ?? null;
+}
+
+export function acceptsFavoriteRequest(keyword, entry, year, season = null) {
+  if (!year || !entry?.fileIdentity) return true;
+  const constraint = favoriteSeasonConstraint(keyword, entry);
+  return entry.fileIdentity.year === year && (season === null || constraint === null || constraint === season);
+}
+
+export function resolveFileFavorite(title, year, season, legacyTitles = []) {
+  const exactTitles = [...new Set([...legacyTitles, fileFavoriteKey(title, year)])];
+  for (const scoped of [true, false]) {
+    for (const name of exactTitles) {
+      const keyword = scoped ? `${name}_S${season}` : name;
+      const entry = globals.favoriteCache.get(keyword);
+      if (entry && acceptsFavoriteRequest(keyword, entry, year, season)) return { keyword, entry };
+    }
+    for (const [keyword, entry] of globals.favoriteCache) {
+      const constraint = favoriteSeasonConstraint(keyword, entry);
+      if (entry.fileIdentity?.title === title && entry.fileIdentity.year === year
+          && (scoped ? constraint === season : constraint === null)) return { keyword, entry };
+    }
+  }
+  for (const key of [`${title}_S${season}`, title]) {
+    const entry = globals.favoriteCache.get(key);
+    if (!entry?.fileIdentity && entry?.results?.length && entry.results.every(anime => extractYear(anime.animeTitle) === year)) return { keyword: key, entry };
+  }
+  return null;
+}
+
 function getEntryTitles(keyword, entry) {
   const titles = new Set([stripSeasonSuffix(keyword)]);
   for (const anime of Array.isArray(entry?.results) ? entry.results : []) {
@@ -66,11 +108,13 @@ function getEntryTitles(keyword, entry) {
 
 // 搜索只能用完整标题命中收藏，避免短关键词误复用更长标题的收藏结果。
 // 季度缓存键和收藏结果中的完整标题仍视为同一部剧。
-export function resolveFavoriteForSearchKeyword(keyword) {
+export function resolveFavoriteForSearchKeyword(keyword, year = null) {
   const key = String(keyword || '').trim();
   if (!key || !(globals.favoriteCache instanceof Map) || globals.favoriteCache.size === 0) return null;
 
-  if (globals.favoriteCache.has(key)) {
+  const season = key.match(/_S(\d+)$/i)?.[1];
+  const accepts = (keyword, entry) => acceptsFavoriteRequest(keyword, entry, year, season === undefined ? null : Number(season));
+  if (globals.favoriteCache.has(key) && accepts(key, globals.favoriteCache.get(key))) {
     return { keyword: key, entry: globals.favoriteCache.get(key) };
   }
 
@@ -78,6 +122,7 @@ export function resolveFavoriteForSearchKeyword(keyword) {
   if (!queryTitle) return null;
 
   for (const [favoriteKeyword, entry] of globals.favoriteCache.entries()) {
+    if (!accepts(favoriteKeyword, entry)) continue;
     if (stripSeasonSuffix(favoriteKeyword) === queryTitle || getEntryTitles(favoriteKeyword, entry).includes(queryTitle)) {
       return { keyword: favoriteKeyword, entry };
     }
@@ -114,7 +159,7 @@ export function addFavorite(keyword, results, details = []) {
   const now = Date.now();
   const entry = normalizeEntry({ results, details, timestamp: now, lastRefreshAt: now });
   globals.favoriteCache.set(key, entry);
-  log('info', `[favorite] Added favorite "${key}" with ${entry.results.length} results`);
+  log('info', `[system] [favorite] Added favorite "${key}" with ${entry.results.length} results`);
   return entry;
 }
 
@@ -123,7 +168,7 @@ export function removeFavorite(keyword) {
   if (!resolved) return false;
 
   globals.favoriteCache.delete(resolved.keyword);
-  log('info', `[favorite] Removed favorite "${resolved.keyword}"`);
+  log('info', `[system] [favorite] Removed favorite "${resolved.keyword}"`);
   return true;
 }
 
@@ -139,11 +184,12 @@ export function refreshFavorite(keyword, results, details = []) {
     details,
     timestamp: Number(resolved?.entry?.timestamp) || now,
     lastRefreshAt: now,
-    refreshSchedule: resolved?.entry?.refreshSchedule || null
+    refreshSchedule: resolved?.entry?.refreshSchedule || null,
+    ...(resolved?.entry?.fileIdentity && { fileIdentity: resolved.entry.fileIdentity })
   });
   if (!(globals.favoriteCache instanceof Map)) globals.favoriteCache = new Map();
   globals.favoriteCache.set(key, entry);
-  log('info', `[favorite] Refreshed favorite "${key}" with ${entry.results.length} results`);
+  log('info', `[system] [favorite] Refreshed favorite "${key}" with ${entry.results.length} results`);
   return entry;
 }
 

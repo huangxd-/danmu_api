@@ -33,28 +33,31 @@ function renderCategoryHeading(category) {
 
 const previewGroupDefinitions = {
     api: [
-        { name: '访问认证', keys: ['TOKEN', 'ADMIN_TOKEN', 'FAVORITE_REQUIRE_ADMIN'] },
+        { name: '访问认证', keys: ['TOKEN', 'ADMIN_TOKEN', 'FAVORITE_REQUIRE_ADMIN', 'LOCAL_DANMU_NOT_REQUIRE_ADMIN'] },
         { name: '请求控制', keys: ['RATE_LIMIT_MAX_REQUESTS'] }
     ],
     source: [
         { name: '源选择与合并', keys: ['SOURCE_ORDER', 'MERGE_SOURCE_PAIRS', 'CUSTOM_MERGE_RULES'] },
         { name: '第三方与 VOD 服务', keys: ['OTHER_SERVER', 'CUSTOM_SOURCE_API_URL', 'VOD_SERVERS', 'VOD_RETURN_MODE', 'VOD_REQUEST_TIMEOUT'] },
-        { name: '平台凭证与并发', keys: ['BILIBILI_COOKIE', 'DOUBAN_COOKIE', 'YOUKU_CONCURRENCY'] },
+        { name: '平台凭证与并发', keys: ['BILIBILI_COOKIE', 'DOUBAN_COOKIE', 'YOUKU_CONCURRENCY', 'TENCENT_CONCURRENCY', 'IQIYI_CONCURRENCY'] },
         { name: 'NipaPlay 中转弹弹play服务端', keys: ['DANDANPLAY_ACCOUNT', 'DANDANPLAY_PASSWORD'] }
     ],
     match: [
-        { name: '匹配策略', keys: ['PLATFORM_ORDER', 'STRICT_TITLE_MATCH', 'ENABLE_ANIME_EPISODE_FILTER'] },
-        { name: '标题处理', keys: ['ANIME_TITLE_FILTER', 'EPISODE_TITLE_FILTER', 'TITLE_TO_CHINESE', 'ANIME_TITLE_SIMPLIFIED', 'TITLE_MAPPING_TABLE', 'AUTO_MATCH_MAPPING_TABLE', 'TITLE_NOISE_FILTER'] },
+        { name: '匹配策略', keys: ['PLATFORM_ORDER', 'TITLE_PLATFORM_MAP'] },
+        { name: '剧名清洗与映射', keys: ['TITLE_NOISE_FILTER', 'ANIME_TITLE_SIMPLIFIED', 'TITLE_TO_CHINESE', 'TITLE_MAPPING_TABLE', 'TITLE_MAPPING_TABLE_URL', 'AUTO_MATCH_MAPPING_TABLE', 'AUTO_MATCH_MAPPING_TABLE_URL'] },
+        { name: '结果过滤', keys: ['ANIME_TITLE_FILTER', 'EPISODE_TITLE_FILTER', 'ENABLE_ANIME_EPISODE_FILTER'] },
+        { name: '匹配严格度', keys: ['STRICT_TITLE_MATCH'] },
         { name: 'AI 匹配', keys: ['AI_BASE_URL', 'AI_MODEL', 'AI_API_KEY', 'AI_MATCH_PROMPT'] },
         { name: '动画元数据', keys: ['USE_BANGUMI_DATA'] }
     ],
     danmu: [
         { name: '过滤与数量', keys: ['BLOCKED_WORDS', 'GROUP_MINUTE', 'DANMU_LIMIT'] },
         { name: '显示与转换', keys: ['DANMU_SIMPLIFIED_TRADITIONAL', 'CONVERT_TOP_BOTTOM_TO_SCROLL', 'CONVERT_COLOR', 'COLOR_POOL', 'GRADIENT_CHANCE', 'GRADIENT_COLORS', 'LIKE_SWITCH'] },
-        { name: '输出与推送', keys: ['DANMU_OUTPUT_FORMAT', 'DANMU_PUSH_URL'] },
-        { name: '时间与来源适配', keys: ['DANMU_OFFSET', 'HONGGUO_MERGE_ALL_EPISODES'] }
+        { name: '时间与来源适配', keys: ['DANMU_OFFSET', 'HONGGUO_MERGE_ALL_EPISODES'] },
+        { name: '输出与推送', keys: ['DANMU_OUTPUT_FORMAT', 'ASS_FONT_NAME', 'ASS_FONT_SIZE', 'ASS_OPACITY', 'ASS_DISPLAY_AREA', 'ASS_SCROLL_DURATION', 'ASS_STATIC_DURATION', 'DANMU_PUSH_URL'] }
     ],
     cache: [
+        { name: '文件缓存', keys: ['LOCAL_CACHE_ENABLED'] },
         { name: '缓存时效', keys: ['SEARCH_CACHE_MINUTES', 'COMMENT_CACHE_MINUTES', 'COMMENT_CACHE_MIN_COUNT', 'BANGUMI_DATA_CACHE_DAYS'] },
         { name: '容量与历史', keys: ['REMEMBER_LAST_SELECT', 'MAX_LAST_SELECT_MAP', 'MAX_ANIMES'] },
         { name: 'Redis 服务', keys: ['UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'LOCAL_REDIS_URL'] }
@@ -80,7 +83,12 @@ function renderPreview() {
     const proxyConfigContainer = document.getElementById('proxy-config-container');
 
     if (preview) {
-        preview.innerHTML = '<p class="text-gray">正在加载配置...</p>';
+        preview.innerHTML = '<p class="text-gray">正在加载配置...</p>'
+            + '<div class="skeleton-stack">'
+            + '<span class="skeleton-line"></span>'
+            + '<span class="skeleton-line"></span>'
+            + '<span class="skeleton-line"></span>'
+            + '</div>';
     }
 
     fetch(buildApiUrl('/api/config'))
@@ -351,9 +359,10 @@ function clearPreviewSearch(shouldRender = true) {
     }
 }
 
+// 折叠取值供配置预览与接口详情共用：按 aria-controls 定位目标，避免依赖具体容器结构
 function togglePreviewValue(button) {
-    const item = button.closest('.preview-item');
-    const value = item ? item.querySelector('.preview-value') : null;
+    const id = button.getAttribute('aria-controls');
+    const value = id ? document.getElementById(id) : null;
     if (!value) return;
 
     const willExpand = value.classList.contains('is-collapsed');

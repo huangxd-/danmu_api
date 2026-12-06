@@ -9,6 +9,8 @@ import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { printFirst200Chars, titleMatches, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle } from "../utils/common-util.js";
 import { SegmentListResponse } from '../models/dandan-model.js';
 
+const WEB_SEARCH_KEY = "8a4af424bd714be5b2baacbe3cf5bbbe0131effeb92e99356ef1662884558f28";
+
 // =====================
 // 获取埋堆堆弹幕
 // =====================
@@ -70,19 +72,29 @@ class MaiduiduiSource extends BaseSource {
     return { 0: "剧集", 1: "电影", 2: "综艺" };
   }
 
-  // 旧接口 getAllSearchResult4820.action 已失效(返回空数组)，新接口去掉版本号后缀
-  // 新接口数据结构变化：typeItem.typeName 不再存在，改用 vodItem.vodType + vodItem.materialName
+  getWebSearchPayload(keyword) {
+    const time = Date.now();
+    return {
+      time,
+      sign: md5(`time:${time}|privateKey:${WEB_SEARCH_KEY}|data:keyWord=${keyword}&`),
+      data: { keyWord: keyword },
+      reqEncrypt: 0,
+      respEncrypt: 0,
+    };
+  }
+
   async search(keyword) {
     try {
-      const urlSuffix = "/searchApi/search/getAllSearchResult.action";
-      const searchUrl = `${this.domain}${urlSuffix}`;
-      const dataBody = {
-        "keyWord": keyword
-      };
+      const searchUrl = "https://www.mddcloud.com.cn/oweApi/search/searchAllResultNew";
 
-      const response = await httpPost(searchUrl, JSON.stringify(this.getPlayload(urlSuffix, dataBody)), {
-        headers: this.headers
+      const response = await httpPost(searchUrl, JSON.stringify(this.getWebSearchPayload(keyword)), {
+        headers: {
+          "Content-Type": "application/json"
+        }
       });
+
+      const status = Number(response?.statusCode ?? response?.status ?? 200);
+      if (status >= 400) throw new Error(`搜索 HTTP ${status}`);
 
       if (!response || !response.data) {
         log("info", "[maiduidui] 搜索响应为空");
@@ -90,15 +102,26 @@ class MaiduiduiSource extends BaseSource {
       }
 
       const data = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
+      if (data?.msgType !== 0) {
+        throw new Error(`搜索失败 (msgType=${data?.msgType}): ${data?.msg || "未知错误"}`);
+      }
+      if (!Array.isArray(data?.data?.searchResultList)) {
+        throw new Error("搜索响应缺少有效的 searchResultList 数组");
+      }
+      if (data.data.searchResultList.length === 0) {
+        log("info", `[maiduidui] 上游搜索返回空 searchResultList (HTTP ${status}, msgType=0)`);
+        return [];
+      }
 
       const animes = [];
-      const typeList = Array.isArray(data?.data) ? data.data : [];
+      const typeList = data.data.searchResultList;
       for (const typeItem of typeList) {
-        // 新接口不再有 typeName 字段，改为遍历 vodList，根据 vodType 判断类型
-        const vodList = Array.isArray(typeItem?.vodList) ? typeItem.vodList : [];
+        const vodList = Array.isArray(typeItem?.resultData) ? typeItem.resultData : [];
         for (const vodItem of vodList) {
           if (!vodItem?.name || !vodItem?.uuid) continue;
 
+          if (typeof vodItem.vodType !== "number"
+            && (typeof vodItem.vodType !== "string" || !vodItem.vodType.trim())) continue;
           const vodType = Number(vodItem.vodType);
           // 仅保留映射表中的正剧、电影和综艺；未收录的类型（如短视频/花絮 3）直接过滤。
           if (!Number.isInteger(vodType) || !Object.prototype.hasOwnProperty.call(MaiduiduiSource.VOD_TYPE_MAP, vodType)) continue;

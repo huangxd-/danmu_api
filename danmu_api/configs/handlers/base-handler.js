@@ -64,7 +64,7 @@ export default class BaseHandler {
         category: config.category,
         type: config.type,
         description: config.description,
-        options: config.options // 仅对 select 和 multi-select 类型有效
+        options: config.options // 对 select、multi-select 和 combo 类型有效
       };
     }
     

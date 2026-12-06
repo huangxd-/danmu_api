@@ -1,5 +1,10 @@
 // language=JavaScript
 export const apitestJsContent = /* javascript */ `
+async function parseDanmuApiResponse(response) {
+    const isJson = (response.headers.get('content-type') || '').toLowerCase().includes('json');
+    return { data: await (isJson ? response.json() : response.text()), format: isJson ? 'json' : 'text' };
+}
+
 // API 配置
 const apiConfigs = {
     searchAnime: {
@@ -41,7 +46,7 @@ const apiConfigs = {
         path: '/api/v2/comment/:commentId',
         params: [
             { name: 'commentId', label: '弹幕ID', type: 'text', required: true, placeholder: '示例: 10009' },
-            { name: 'format', label: '格式', type: 'select', required: false, placeholder: '可选: json或xml', options: ['json', 'xml'] },
+            { name: 'format', label: '格式', type: 'select', required: false, placeholder: '可选: json、xml 或 ass', options: ['json', 'xml', 'ass'] },
             { name: 'duration', label: '附带时长', type: 'select', required: false, placeholder: '可选: true或false', options: ['true', 'false'] },
             { name: 'segmentflag', label: '分片标志', type: 'select', required: false, placeholder: '可选: true或false', options: ['true', 'false'] }
         ]
@@ -51,7 +56,7 @@ const apiConfigs = {
         method: 'POST',
         path: '/api/v2/segmentcomment',
         params: [
-            { name: 'format', label: '格式', type: 'select', required: false, placeholder: '可选: json或xml', options: ['json', 'xml'] },
+            { name: 'format', label: '格式', type: 'select', required: false, placeholder: '可选: json、xml 或 ass', options: ['json', 'xml', 'ass'] },
         ],
         hasBody: true,
         bodyType: 'json'
@@ -68,6 +73,7 @@ let danmuTestState = {
     currentEpisodeId: null,
     currentTitle: '',
     currentDuration: 0,
+    currentCollectionEpisodeCount: 0,
     currentSourceUrl: '',
     currentSearchQuery: '',
     currentCallTrace: null,
@@ -366,31 +372,15 @@ function testApi() {
                 throw new Error(\`HTTP error! status: \${response.status}\`);
             }
             
-            // 检查format参数以确定如何处理响应
-            const formatParam = params.format || 'json';
-            
-            if (formatParam.toLowerCase() === 'xml') {
-                // 对于XML格式，返回文本内容
-                return response.text().then(text => ({
-                    data: text,
-                    format: 'xml'
-                }));
-            } else {
-                // 对于JSON格式或其他情况，返回JSON对象
-                return response.json().then(json => ({
-                    data: json,
-                    format: 'json'
-                }));
-            }
+            return parseDanmuApiResponse(response);
         })
         .then(result => {
             // 显示响应结果
             document.getElementById('api-response-container').style.display = 'block';
             
-            if (result.format === 'xml') {
-                // 显示XML响应
+            if (result.format === 'text') {
                 document.getElementById('api-response').textContent = result.data;
-                document.getElementById('api-response').className = 'api-response xml'; // 使用XML专用样式类
+                document.getElementById('api-response').className = 'api-response';
             } else {
                 // 显示JSON响应
                 document.getElementById('api-response').className = 'json-response';
@@ -944,7 +934,7 @@ function renderFavoriteItem(item) {
     return \`
         <div class="env-item favorite-item">
             <div class="env-info favorite-info-row">
-                \${imageUrl ? '<img class="favorite-cover" src="' + imageUrl + '" alt="" loading="lazy">' : ''}
+                \${imageUrl ? '<img class="favorite-cover" src="' + imageUrl + '" alt="" loading="lazy" onerror="applyAnimeCoverFallback(this)">' : ''}
                 <div class="favorite-copy">
                     <strong>\${title}</strong>
                     <div class="favorite-meta">来源：\${source} · \${episodeText} · \${item.resultsCount || 0} 个搜索结果</div>
@@ -1189,7 +1179,9 @@ async function autoMatchTest() {
             });
             addLog('自动匹配命中: ' + title + ' (共' + data.matches.length + '个结果，取第1个)', 'success');
             setDanmuFlowButtonLoading(btn, flowRequestId, false);
-            fetchDanmuForTest(best.episodeId, title, 'auto', trace, best.url);
+            const collectionMatch = String(best.episodeTitle || '').match(/(?:全集|合集).*?共\\s*(\\d+)\\s*集/);
+            const collectionEpisodeCount = collectionMatch ? Number(collectionMatch[1]) : 0;
+            fetchDanmuForTest(best.episodeId, title, 'auto', trace, best.url, collectionEpisodeCount);
             return;
         } else {
             finishDanmuCallEmpty(trace, matchStartedAt, {
@@ -1301,7 +1293,7 @@ function displayManualAnimeList(animes) {
         if (!Number.isFinite(animeId)) return;
         const img = escapeHtml(anime.imageUrl || 'https://placehold.co/150x200?text=No+Image');
         html += '<div class="anime-item" onclick="manualGetBangumi(' + animeId + ')">';
-        html += '<img src="' + img + '" alt="' + escapeHtml(anime.animeTitle) + '" referrerpolicy="no-referrer" class="anime-item-img">';
+        html += '<img src="' + img + '" alt="' + escapeHtml(anime.animeTitle) + '" referrerpolicy="no-referrer" class="anime-item-img" onerror="applyAnimeCoverFallback(this)">';
         html += '<h4 class="anime-title">' + escapeHtml(anime.animeTitle) + ' - 共' + (anime.episodeCount || '?') + '集</h4>';
         html += '</div>';
     });
@@ -1339,8 +1331,12 @@ async function manualGetBangumi(animeId) {
                 result: '获取到 ' + episodes.length + ' 个剧集'
             });
             danmuTestState.currentManualEpisodeCallTraceBase = cloneDanmuCallTrace(requestTrace);
-            displayManualEpisodeList(data.bangumi.animeTitle, episodes);
-            addLog('获取到 ' + episodes.length + ' 个剧集', 'success');
+            const declaredEpisodeCount = Math.max(
+                episodes.length,
+                Number(data.bangumi.seasons && data.bangumi.seasons[0] && data.bangumi.seasons[0].episodeCount) || 0
+            );
+            displayManualEpisodeList(data.bangumi.animeTitle, episodes, declaredEpisodeCount);
+            addLog('获取到 ' + episodes.length + ' 个入口，实际共 ' + declaredEpisodeCount + ' 集', 'success');
         } else {
             finishDanmuCallEmpty(requestTrace, bangumiStartedAt, {
                 name: '番剧详情',
@@ -1368,31 +1364,41 @@ async function manualGetBangumi(animeId) {
     }
 }
 
-function displayManualEpisodeList(animeTitle, episodes) {
+function displayManualEpisodeList(animeTitle, episodes, declaredEpisodeCount) {
     const container = document.getElementById('manual-episode-list');
+    const totalEpisodeCount = Math.max(episodes.length, Number(declaredEpisodeCount) || 0);
+    const isCollection = episodes.length === 1 && totalEpisodeCount > 1 && /全集|合集/.test(String(episodes[0].episodeTitle || ''));
     let html = backBtnHtml('返回搜索结果', 'backToManualSearch()');
     html += '<h3 class="danmu-section-title danmu-section-title-spaced">剧集列表</h3>';
     html += '<h4 class="text-yellow-gold">' + escapeHtml(animeTitle) + '</h4>';
-    
-    // 添加跳转到指定集数的功能
-    html += \`
-    <div class="jump-to-episode">
-        <span>跳转到第</span>
-        <input type="number" id="jump-episode-input" class="jump-episode-input" placeholder="输入集数" min="1">
-        <span>集</span>
-        <button class="btn btn-primary btn-sm jump-episode-btn" onclick="jumpToEpisode()">跳转</button>
-        <span class="jump-episode-total">共\${episodes.length}集</span>
-    </div>\`;
-    
+
+    if (isCollection) {
+        html += '<div class="jump-to-episode"><strong>红果合集：共 ' + totalEpisodeCount + ' 集</strong>' +
+            '<span>获取时会请求整套弹幕，请确认集数无误后再继续。</span></div>';
+    } else {
+        html += \`
+        <div class="jump-to-episode">
+            <span>跳转到第</span>
+            <input type="number" id="jump-episode-input" class="jump-episode-input" placeholder="输入集数" min="1">
+            <span>集</span>
+            <button class="btn btn-primary btn-sm jump-episode-btn" onclick="jumpToEpisode()">跳转</button>
+            <span class="jump-episode-total">共\${totalEpisodeCount}集</span>
+        </div>\`;
+    }
+
     html += '<div class="episode-list-container">';
     episodes.forEach(ep => {
         const episodeId = Number.parseInt(ep.episodeId, 10);
         const episodeNumber = Number.parseInt(ep.episodeNumber, 10);
         if (!Number.isFinite(episodeId) || !Number.isFinite(episodeNumber)) return;
-        const title = String(animeTitle || '') + ' 第' + episodeNumber + '集';
+        const collectionEpisodeCount = isCollection ? totalEpisodeCount : 0;
+        const title = collectionEpisodeCount > 0
+            ? String(animeTitle || '') + ' 全集（共' + collectionEpisodeCount + '集）'
+            : String(animeTitle || '') + ' 第' + episodeNumber + '集';
         html += '<div class="episode-item" id="episode-item-' + episodeNumber + '">';
-        html += '<div class="episode-item-content"><strong>第' + episodeNumber + '集</strong> - ' + escapeHtml(ep.episodeTitle || '无标题') + '</div>';
-        html += '<button class="btn btn-success btn-sm" onclick="fetchDanmuForTest(' + episodeId + ', ' + inlineJsString(title) + ', \\'manual\\', null, ' + inlineJsString(ep.url) + ')">获取弹幕</button>';
+        html += '<div class="episode-item-content"><strong>' + (collectionEpisodeCount > 0 ? '全集' : '第' + episodeNumber + '集') + '</strong> - ' + escapeHtml(ep.episodeTitle || '无标题') + '</div>';
+        html += '<button class="btn btn-success btn-sm" onclick="fetchDanmuForTest(' + episodeId + ', ' + inlineJsString(title) + ', \\'manual\\', null, ' + inlineJsString(ep.url) + ', ' + collectionEpisodeCount + ')">' +
+            (collectionEpisodeCount > 0 ? '获取全集弹幕（' + collectionEpisodeCount + '集）' : '获取弹幕') + '</button>';
         html += '</div>';
     });
     html += '</div>';
@@ -1443,7 +1449,83 @@ function isCurrentDanmuRequest(requestId) {
 // =====================
 // 获取弹幕并展示结果
 // =====================
-async function fetchDanmuForTest(episodeId, title, source, traceBase, sourceUrl) {
+async function fetchHongguoCollectionDanmu(episodeId, resultArea, requestId) {
+    const segmentListUrl = '/api/v2/comment/' + episodeId + '?format=json&segmentflag=true';
+    const segmentListResponse = await fetch(buildApiUrl(segmentListUrl));
+    if (!segmentListResponse.ok) throw new Error('获取合集分片失败: HTTP ' + segmentListResponse.status);
+    const segmentPayload = await segmentListResponse.json();
+    const segmentData = segmentPayload && segmentPayload.comments;
+    const segments = segmentData && Array.isArray(segmentData.segmentList) ? segmentData.segmentList : [];
+    if (segments.length === 0) throw new Error('合集没有可下载的弹幕分片');
+
+    const groupedComments = new Array(segments.length);
+    let nextIndex = 0;
+    let completed = 0;
+    let firstError = null;
+    const workerCount = Math.min(4, segments.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+        while (nextIndex < segments.length) {
+            const index = nextIndex++;
+            let error = null;
+            for (let attempt = 0; attempt < 2; attempt++) {
+                try {
+                    const response = await fetch(buildApiUrl('/api/v2/segmentcomment?format=json'), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(segments[index])
+                    });
+                    if (!response.ok) throw new Error('HTTP ' + response.status);
+                    const data = await response.json();
+                    groupedComments[index] = Array.isArray(data.comments) ? data.comments : [];
+                    error = null;
+                    break;
+                } catch (e) {
+                    error = e;
+                }
+            }
+            if (error && !firstError) firstError = new Error('第 ' + (index + 1) + '/' + segments.length + ' 个分片下载失败: ' + error.message);
+            completed++;
+            if (isCurrentDanmuRequest(requestId)) {
+                const loadingText = resultArea.querySelector('.loading-text');
+                if (loadingText) loadingText.textContent = '正在分片下载合集弹幕... ' + completed + '/' + segments.length;
+            }
+        }
+    });
+    await Promise.all(workers);
+    if (firstError) throw firstError;
+
+    const comments = [];
+    const seen = new Set();
+    groupedComments.flat().forEach(comment => {
+        const key = String(comment.p || '') + '\\u0000' + String(comment.m || '');
+        if (seen.has(key)) return;
+        seen.add(key);
+        comments.push(comment);
+    });
+    comments.sort((left, right) => {
+        const leftTime = Number(left.t !== undefined ? left.t : String(left.p || '').split(',')[0]) || 0;
+        const rightTime = Number(right.t !== undefined ? right.t : String(right.p || '').split(',')[0]) || 0;
+        return leftTime - rightTime;
+    });
+    return {
+        errorCode: 0,
+        success: true,
+        errorMessage: '',
+        count: comments.length,
+        comments,
+        videoDuration: Number(segmentData.duration) || 0
+    };
+}
+
+async function fetchDanmuForTest(episodeId, title, source, traceBase, sourceUrl, collectionEpisodeCount) {
+    const normalizedCollectionCount = Math.max(0, Number(collectionEpisodeCount) || 0);
+    if (normalizedCollectionCount > 1) {
+        const confirmed = await customConfirm(
+            '这是红果合集，共 ' + normalizedCollectionCount + ' 集。\\n\\n获取时会下载整套弹幕，耗时和上游请求量都明显高于单集。请确认集数无误后再继续。',
+            '确认下载红果合集'
+        );
+        if (!confirmed) return;
+    }
     addLog('获取弹幕: ' + episodeId + ' (' + title + ')', 'info');
     const requestId = ++danmuTestState.nextDanmuRequestId;
     danmuTestState.activeDanmuRequestId = requestId;
@@ -1461,6 +1543,7 @@ async function fetchDanmuForTest(episodeId, title, source, traceBase, sourceUrl)
     danmuTestState.currentEpisodeId = episodeId;
     danmuTestState.currentTitle = title;
     danmuTestState.currentDuration = 0;
+    danmuTestState.currentCollectionEpisodeCount = normalizedCollectionCount;
     danmuTestState.currentSourceUrl = getDanmuSourceUrl(sourceUrl);
     danmuTestState.currentSearchQuery = '';
 
@@ -1479,11 +1562,15 @@ async function fetchDanmuForTest(episodeId, title, source, traceBase, sourceUrl)
     const startTime = performance.now();
     try {
         const commentUrl = '/api/v2/comment/' + episodeId + '?format=json&duration=true';
-        const data = await fetch(buildApiUrl(commentUrl))
-            .then(resp => {
+        const data = normalizedCollectionCount > 1
+            ? await fetchHongguoCollectionDanmu(episodeId, resultArea, requestId)
+            : await fetch(buildApiUrl(commentUrl)).then(resp => {
                 if (!resp.ok) throw new Error('HTTP ' + resp.status);
                 return resp.json();
             });
+        const requestParams = normalizedCollectionCount > 1
+            ? 'episodeId: ' + episodeId + '，红果合集分片下载，共' + normalizedCollectionCount + '集'
+            : 'episodeId: ' + episodeId + '，format=json，duration=true';
         if (!isCurrentDanmuRequest(requestId)) return;
         const elapsed = ((performance.now() - startTime) / 1000).toFixed(2);
         const durationSeconds = Number((data && data.videoDuration) || 0);
@@ -1493,7 +1580,7 @@ async function fetchDanmuForTest(episodeId, title, source, traceBase, sourceUrl)
                 name: '弹幕',
                 method: 'GET',
                 url: commentUrl,
-                params: 'episodeId: ' + episodeId + '，format=json，duration=true'
+                params: requestParams
             }, '该剧集暂无弹幕数据');
             customAlert('该剧集暂无弹幕数据');
             addLog('无弹幕数据', 'warn');
@@ -1507,7 +1594,7 @@ async function fetchDanmuForTest(episodeId, title, source, traceBase, sourceUrl)
             name: '弹幕',
             method: 'GET',
             url: commentUrl,
-            params: 'episodeId: ' + episodeId + '，format=json，duration=true',
+            params: requestParams,
             result: data.comments.length + ' 条弹幕'
         });
 
@@ -1528,6 +1615,7 @@ async function fetchDanmuForTest(episodeId, title, source, traceBase, sourceUrl)
                     '<optgroup label="通用格式">' +
                         '<option value="json">通用 JSON</option>' +
                         '<option value="xml">Bilibili XML（内置）</option>' +
+                        '<option value="ass">ASS 字幕</option>' +
                     '</optgroup>' +
                     '<optgroup label="播放器格式">' +
                         '<option value="ddplay.json">弹弹Play JSON</option>' +
@@ -1591,6 +1679,50 @@ async function fetchDanmuForTest(episodeId, title, source, traceBase, sourceUrl)
 // =====================
 // 导出弹幕（直接请求后端获取格式化数据）
 // =====================
+function escapeDanmuXml(value, attribute) {
+    let text = String(value == null ? '' : value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    if (attribute) text = text.replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+    return text;
+}
+
+function downloadDanmuBlob(blob, fileName) {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+}
+
+function exportLoadedCollection(format, safeTitle) {
+    if (format === 'json') {
+        const payload = {
+            errorCode: 0,
+            success: true,
+            errorMessage: '',
+            count: danmuTestState.allComments.length,
+            comments: danmuTestState.allComments,
+            videoDuration: danmuTestState.currentDuration
+        };
+        downloadDanmuBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), safeTitle + '.json');
+        return true;
+    }
+    if (format === 'xml') {
+        const items = danmuTestState.allComments.map(comment =>
+            '<d p="' + escapeDanmuXml(comment.p || '', true) + '">' + escapeDanmuXml(comment.m || '', false) + '</d>'
+        ).join('');
+        const xml = '<?xml version="1.0" encoding="UTF-8"?><i>' + items + '</i>';
+        downloadDanmuBlob(new Blob([xml], { type: 'application/xml;charset=utf-8' }), safeTitle + '.xml');
+        return true;
+    }
+    return false;
+}
+
 async function exportDanmu() {
     const id = danmuTestState.currentEpisodeId;
     if (!id) { customAlert('无弹幕数据可导出'); return; }
@@ -1604,21 +1736,21 @@ async function exportDanmu() {
 
     addLog('导出弹幕 ' + format + '...', 'info');
     try {
+        if (danmuTestState.currentCollectionEpisodeCount > 1 && exportLoadedCollection(format, safeTitle)) {
+            addLog('导出合集弹幕 ' + format + ' 成功（复用已下载数据）', 'success');
+            return;
+        }
         const resp = await fetch(buildApiUrl('/api/v2/comment/' + id + '?format=' + encodeURIComponent(format)));
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
 
         const contentType = (resp.headers && resp.headers.get ? (resp.headers.get('content-type') || '') : '').toLowerCase();
+        if (format === 'ass' && contentType.split(';')[0].trim() !== 'text/x-ssa') {
+            throw new Error('后端未返回 ASS 字幕');
+        }
         const blob = contentType.includes('json')
             ? new Blob([JSON.stringify(await resp.json(), null, 2)], { type: 'application/json' })
             : new Blob([await resp.arrayBuffer()], { type: contentType || 'application/octet-stream' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = safeTitle + '.' + format;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
+        downloadDanmuBlob(blob, safeTitle + '.' + format);
         addLog('导出弹幕 ' + format + ' 成功', 'success');
     } catch (e) {
         customAlert('导出失败: ' + e.message);
