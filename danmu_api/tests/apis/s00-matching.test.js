@@ -81,7 +81,8 @@ test('S00 rejects ordinary seasons and near-title candidates', async () => {
     ['普通 TV', buildAnime(5300, 'Show(2013)【TV】from tencent')],
     ['第二季', buildAnime(5301, 'Show 第二季(2013)【TV】from tencent')],
     ['尾部 00', buildAnime(5302, 'Show 00(2013)【TV】from tencent')],
-    ['不同基础剧名', buildAnime(5303, 'Other OVA(2013)【OVA】from tencent')]
+    ['不同基础剧名', buildAnime(5303, 'Other OVA(2013)【OVA】from tencent')],
+    ['前缀相同的另一部特别篇', buildAnime(5305, 'Show Other OVA(2013)【OVA】from tencent')]
   ];
 
   for (const [label, anime] of cases) {

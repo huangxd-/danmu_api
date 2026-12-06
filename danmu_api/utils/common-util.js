@@ -296,6 +296,13 @@ export function getExplicitSeasonNumber(text) {
   return null;
 }
 
+export function extractSeasonZeroBaseTitle(text) {
+  const baseTitle = extractSeasonNumberFromAnimeTitle(text).baseTitle || text;
+  return normalizeTitleForMatch(
+    stripSeasonMarkerDecorations(baseTitle).replace(SPECIAL_SEASON_SUFFIX_PATTERN, '').trim()
+  );
+}
+
 /**
  * 标题匹配路由函数：支持严格模式，或 宽松模式下的"包含+相似度"混合策略
  * @param {string} title - 动漫标题
@@ -349,7 +356,7 @@ export function titleMatches(title, query, parsedSeason = null, forceNonStrict =
   // 季度特征提取：提前提取季数以支撑策略2的去季包含匹配
   const querySeason = parsedSeason !== null ? parsedSeason : getExplicitSeasonNumber(queryText);
   const seasonZeroQueryBase = querySeason === 0
-    ? normalizeTitleForMatch(extractSeasonNumberFromAnimeTitle(queryText).baseTitle || queryText).toLowerCase()
+    ? normalizeTitleForMatch(extractSeasonZeroBaseTitle(queryText)).toLowerCase()
     : '';
 
   // 查询词含季号时，将去季后的干净查询词加入候选池
@@ -384,10 +391,11 @@ export function titleMatches(title, query, parsedSeason = null, forceNonStrict =
     } else if (querySeason === 0) {
       // 第 0 季只接受明确标记为特别篇的结果，不能让无季号的第一季混入。
       if (titleSeason !== 0) return finish(false, '季度校验：仅接受明确标记为特别篇的候选');
-      const titleBase = normalizeTitleForMatch(extractSeasonNumberFromAnimeTitle(titleText).baseTitle || titleText).toLowerCase();
+      const titleBase = normalizeTitleForMatch(extractSeasonZeroBaseTitle(titleText)).toLowerCase();
       if (seasonZeroQueryBase && titleBase === seasonZeroQueryBase) {
         return finish(true, '季度校验：S00 基础剧名匹配');
       }
+      return finish(false, '季度校验：S00 基础剧名不一致');
     }
   }
 

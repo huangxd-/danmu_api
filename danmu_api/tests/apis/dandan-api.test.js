@@ -92,6 +92,7 @@ test('season matching unifies traditional and simplified titles', () => {
   assert.equal(matchSeason({ animeTitle: '进击的巨人(2013)【OVA】from dandan', source: 'dandan' }, '进击的巨人', 1), false);
   assert.equal(matchSeason({ animeTitle: '进击的巨人 OVA 2', source: 'dandan' }, '进击的巨人', 0), true);
   assert.equal(matchSeason({ animeTitle: '进击的巨人(2013)【TV】from dandan', source: 'dandan' }, '进击的巨人', 0), false);
+  assert.equal(matchSeason({ animeTitle: '进击的巨人 外传 OVA(2013)【OVA】from dandan', source: 'dandan' }, '进击的巨人', 0), false);
   assert.equal(matchSeason({ animeTitle: 'Show OVA(2013)【OVA】from dandan', source: 'dandan' }, 'Show', 0), true);
   assert.equal(matchSeason({ animeTitle: 'The Girl from Ipanema(2020)【TV】from tencent', source: 'tencent' }, 'The Girl from Ipanema', 1), true,
     '标题正文中的 from 不能被当成来源后缀删除');

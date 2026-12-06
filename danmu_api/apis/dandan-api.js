@@ -18,7 +18,7 @@ import { filterMappingQualifierCandidates, filterMappingTargetCandidates, resolv
 import { ensureRemoteAutoMatchMapping, getEffectiveAutoMatchMappingRules } from "../utils/auto-match-mapping-url-util.js";
 import { 
   extractEpisodeTitle, stripEpisodePlatform, convertChineseNumber, parseFileName, createDynamicPlatformOrder, normalizeTitleForMatch,
-  extractYear, titleMatches, extractAnimeInfo, extractEpisodeNumberFromTitle, extractSeasonNumberFromAnimeTitle, extractAnimeTitle
+  extractYear, titleMatches, extractAnimeInfo, extractEpisodeNumberFromTitle, extractSeasonNumberFromAnimeTitle, extractSeasonZeroBaseTitle, extractAnimeTitle
 } from "../utils/common-util.js";
 import { getTMDBChineseTitle, getTmdbSeasonBoundaries, resolveRecoveryContext, inspectRecoveryCandidate, isProvenWrongEpisode } from "../utils/tmdb-util.js";
 import { applyMergeLogic, mergeDanmakuList, MERGE_DELIMITER, alignSourceTimelines, sanitizeUrl } from "../utils/merge-util.js";
@@ -333,11 +333,14 @@ export function matchSeason(anime, queryTitle, season) {
   const normalizedParts = titleParts.map(value => normalizeTitleForMatch(value)).filter(Boolean);
   const candidateInfo = extractSeasonNumberFromAnimeTitle(anime?.animeTitle || originalTitle);
   const candidateSeason = candidateInfo.season;
+  const requestsSeasonZero = hasSeasonValue(season) && Number(season) === 0;
 
   const exactTitleMatch = normalizedParts.some(value => value === normalizedQueryTitle);
-  const seasonZeroBaseMatched = Number(season) === 0 && candidateSeason === 0
-    && normalizeTitleForMatch(candidateInfo.baseTitle) === normalizeTitleForMatch(extractSeasonNumberFromAnimeTitle(seasonQueryTitle).baseTitle);
-  const titleMatched = exactTitleMatch || normalizedParts.some(value => value.startsWith(normalizedQueryTitle)) || seasonZeroBaseMatched;
+  const seasonZeroBaseMatched = requestsSeasonZero && candidateSeason === 0
+    && extractSeasonZeroBaseTitle(candidateInfo.baseTitle) === extractSeasonZeroBaseTitle(seasonQueryTitle);
+  const titleMatched = requestsSeasonZero
+    ? seasonZeroBaseMatched
+    : exactTitleMatch || normalizedParts.some(value => value.startsWith(normalizedQueryTitle));
   if (!titleMatched) return false;
 
   if (candidateSeason !== null) {

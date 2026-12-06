@@ -210,6 +210,7 @@ test('common-util titleMatches 宽松模式按归一化包含匹配，严格模�
   assert.strictEqual(titleMatches('Show OVA(2013)【OVA】from dandan', 'Show', 0), true, '英文 OVA 带来源标签匹配 S00');
   assert.strictEqual(titleMatches('Show(2013)【OVA】from dandan', 'Show', 0, true), true, '年份后的类型标签可识别 S00');
   assert.strictEqual(titleMatches('Show(2013)【OVA】from dandan', 'Show OVA', 0, true), true, '文件名带 OVA 时可用基础剧名匹配');
+  assert.strictEqual(titleMatches('Show Other OVA(2013)【OVA】from dandan', 'Show', 0), false, '前缀相同的另一部特别篇不能匹配 S00');
   assert.strictEqual(titleMatches('进击的巨人', '进击的巨人', 0), false, '普通第一季不能混入 S00');
   assert.strictEqual(titleMatches('某某无职转生', '无职转生'), true, '宽松模式允许包含匹配');
   assert.strictEqual(titleMatches('无职转生', '进击的巨人'), false);
