@@ -10,6 +10,8 @@ import {
 } from '../helpers/match-regression.js';
 
 const fixture = JSON.parse(readFileSync(new URL('../fixtures/match-regression-seed-575.json', import.meta.url), 'utf8'));
+const SEASON_ZERO_FILE_PATTERN = /\.S00E\d+(?:\.|$)/i;
+const SEASON_ZERO_CALLS = Object.freeze({ search: ['测试剧'], details: 1, ai: 0, network: 0 });
 
 function indexedEntry(entries, index) {
   assert.ok(Number.isInteger(index) && index >= 0 && index < entries.length, `非法夹具索引 ${index}`);
@@ -35,6 +37,17 @@ function expectedResponse(index) {
   return {
     status: fixture.responseTemplate.status,
     body: { ...fixture.responseTemplate.body, isMatched: row !== null, matches }
+  };
+}
+
+function isSeasonZeroScenario(scenario) {
+  return SEASON_ZERO_FILE_PATTERN.test(scenario.fileName);
+}
+
+function expectedUnmatchedResponse() {
+  return {
+    status: fixture.responseTemplate.status,
+    body: { ...fixture.responseTemplate.body, isMatched: false, matches: [] }
   };
 }
 
@@ -76,12 +89,16 @@ function validateFixture(scenarios) {
     acceptedChanges.set(caseIndex, responseIndex);
   }
   assert.equal(acceptedChanges.size, 13);
-  return acceptedChanges;
+  const seasonZeroCases = new Set(scenarios.flatMap((scenario, index) => isSeasonZeroScenario(scenario) ? [index] : []));
+  for (const caseIndex of seasonZeroCases) {
+    assert.equal(acceptedChanges.has(caseIndex), false, `S00 场景不得进入年份补偿白名单 ${caseIndex}`);
+  }
+  return { acceptedChanges, seasonZeroCases };
 }
 
-test('固定种子匹配回归：保护 1703 个旧命中及全部 3000 个场景', async suite => {
+test('固定种子匹配回归：524 个 S00 负例与其余 2476 个场景', async suite => {
   const scenarios = createMatchRegressionScenarios();
-  const acceptedChanges = validateFixture(scenarios);
+  const { acceptedChanges, seasonZeroCases } = validateFixture(scenarios);
   const previousEnv = process.env;
   const previousGlobals = { ...Globals };
   const previousEnvs = {
@@ -105,8 +122,26 @@ test('固定种子匹配回归：保护 1703 个旧命中及全部 3000 个场�
   Envs.sensitiveKeys = new Set();
   const run = createMatchRegressionRunner(suite, matchAnime);
 
+  let seasonZeroCount = 0;
+  let seasonZeroOldMatched = 0;
+  let seasonZeroOldUnmatched = 0;
+  let seasonZeroOldAiCalls = 0;
+  const seasonZeroExpectedResponse = expectedUnmatchedResponse();
   for (const [index, scenario] of scenarios.entries()) {
     const [baselineResponseIndex, callsIndex] = fixture.baselineCases[index];
+    if (seasonZeroCases.has(index)) {
+      seasonZeroCount++;
+      if (expectedResponse(baselineResponseIndex).body.isMatched) seasonZeroOldMatched++;
+      else seasonZeroOldUnmatched++;
+      seasonZeroOldAiCalls += fixture.calls[callsIndex].ai;
+      await suite.test(`case-${String(index).padStart(4, '0')} S00 负例（普通 TV 禁止冒充特别篇） ${scenario.fileName}`, async () => {
+        const actual = await run(scenario);
+        const reproduction = `seed=${MATCH_REGRESSION_SEED}, caseIndex=${index}, ${JSON.stringify(scenario)}`;
+        assert.deepEqual(actual.response, seasonZeroExpectedResponse, `S00 响应回归：${reproduction}`);
+        assert.deepEqual(actual.calls, SEASON_ZERO_CALLS, `S00 搜索/详情/AI/网络调用回归：${reproduction}`);
+      });
+      continue;
+    }
     const expected = expectedResponse(acceptedChanges.get(index) ?? baselineResponseIndex);
     const category = acceptedChanges.has(index) ? '允许的年份补偿' : expected.body.isMatched ? '旧命中保持' : '旧未命中保持';
     await suite.test(`case-${String(index).padStart(4, '0')} ${category} ${scenario.fileName}`, async () => {
@@ -116,4 +151,15 @@ test('固定种子匹配回归：保护 1703 个旧命中及全部 3000 个场�
       assert.deepEqual(actual.calls, fixture.calls[callsIndex], `搜索/详情/AI/网络调用回归：${reproduction}`);
     });
   }
+  assert.deepEqual({
+    seasonZeroCount,
+    seasonZeroOldMatched,
+    seasonZeroOldUnmatched,
+    seasonZeroOldAiCalls
+  }, {
+    seasonZeroCount: 524,
+    seasonZeroOldMatched: 426,
+    seasonZeroOldUnmatched: 98,
+    seasonZeroOldAiCalls: 45
+  }, 'S00 场景数量或旧基线分布变化时需同步复核新语义覆盖');
 });

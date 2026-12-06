@@ -257,7 +257,7 @@ export function normalizeLocalSeason(value) {
   if (value === undefined || value === null || String(value).trim() === '') return 1;
   const match = String(value).trim().match(/^(?:S(?:EASON)?|第)?\s*(\d+)\s*(?:季)?$/i);
   const season = match ? Number(match[1]) : NaN;
-  return Number.isSafeInteger(season) && season > 0 ? season : null;
+  return Number.isSafeInteger(season) && season >= 0 ? season : null;
 }
 
 function localDanmuIdentity({ year, type, season = 1, episode = null }, cleanTitle) {
@@ -266,7 +266,7 @@ function localDanmuIdentity({ year, type, season = 1, episode = null }, cleanTit
   const cleanSeason = normalizeLocalSeason(season);
   const cleanEpisode = normalizeLocalEpisode(episode);
   if (!cleanTitle) throw new Error('标题为必填项');
-  if (cleanSeason === null) throw new Error('季数必须是大于 0 的整数');
+  if (cleanSeason === null) throw new Error('季数必须是 0 或正整数');
   const parts = [cleanTitle, cleanYear ?? 'any', cleanType || 'any'];
   if (cleanSeason !== 1) parts.push(`s${cleanSeason}`);
   parts.push(cleanEpisode ?? 'all');

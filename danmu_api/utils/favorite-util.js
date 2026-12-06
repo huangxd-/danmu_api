@@ -16,7 +16,7 @@ function normalizeEntry(entry) {
     ...(entry.fileIdentity && typeof entry.fileIdentity.title === 'string' && Number.isInteger(entry.fileIdentity.year)
       ? { fileIdentity: {
         title: entry.fileIdentity.title, year: entry.fileIdentity.year,
-        ...(Number.isInteger(entry.fileIdentity.season) && entry.fileIdentity.season > 0 ? { season: entry.fileIdentity.season } : {})
+        ...(Number.isInteger(entry.fileIdentity.season) && entry.fileIdentity.season >= 0 ? { season: entry.fileIdentity.season } : {})
       } } : {})
   };
 }

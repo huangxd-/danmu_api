@@ -6,7 +6,10 @@ import { titleMatches } from '../utils/common-util.js';
 import { convertToAsciiSum } from '../utils/codec-util.js';
 import { SegmentListResponse } from '../models/dandan-model.js';
 
-const seasonTitle = resource => `${resource.title} 第${normalizeLocalSeason(resource.season)}季`;
+const seasonTitle = resource => {
+  const season = normalizeLocalSeason(resource.season);
+  return season === 0 ? `${resource.title} 特别篇` : `${resource.title} 第${season}季`;
+};
 
 export default class LocalSource extends BaseSource {
   async search(keyword) {

@@ -35,7 +35,7 @@ async function resolveTitleForFavorite(fileName) {
   const mapped = resolveFileTitleMapping(parsed);
   title = prepareFavoriteTitle(mapped || title);
 
-  const fileIdentity = !mapped && year && season > 0 && episode > 0 ? { title, year } : null;
+  const fileIdentity = !mapped && year && Number.isInteger(season) && season >= 0 && episode > 0 ? { title, year } : null;
   const legacyTitles = !mapped && parsed.legacyRequestTitle
     ? [...new Set([prepareFavoriteTitle(parsed.legacyRequestTitle), parsed.legacyRequestTitle])] : [];
   const existing = fileIdentity ? resolveFileFavorite(title, year, season, legacyTitles) : null;
@@ -145,7 +145,7 @@ export async function handleFavoriteAdd(req, url) {
 
     markStepActive('收藏·缓存查找');
     const cacheKey = cacheKeyFor(title, season);
-    const entry = await findSearchEntry(cacheKey, title, season, episode, url, season > 0 && episode > 0 ? year : null, fileContext?.existing);
+    const entry = await findSearchEntry(cacheKey, title, season, episode, url, Number.isInteger(season) && season >= 0 && episode > 0 ? year : null, fileContext?.existing);
     if (!entry?.results?.length) {
       phase('收藏·缓存查找', {
         status: 'miss', reason: '未找到该剧集的搜索结果，无法收藏',

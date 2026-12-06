@@ -712,11 +712,15 @@ export async function searchBangumiData(keyword, siteKeys) {
             else if (querySeason === 1) {
                 return itemSeason === null || itemSeason === 1;
             }
+            // Season 00 仅接受明确标记为特别篇/OVA 的条目。
+            else if (querySeason === 0) {
+                return itemSeason === 0;
+            }
             return true;
         });
 
-        // 仅当过滤后结果不为空时应用，防止由于解析缺失导致结果被误杀清空
-        if (tempFiltered.length > 0) {
+        // S00 必须保持严格过滤；其他季度仍在过滤为空时回退，防止解析缺失导致结果被误杀清空。
+        if ((querySeason === 0 && tempFiltered.length === 0) || tempFiltered.length > 0) {
             finalItems = tempFiltered;
         }
     }
