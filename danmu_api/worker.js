@@ -4,6 +4,7 @@ import { log, formatLogMessage } from './utils/log-util.js'
 import { getFavoriteCachesFromRedis, judgeRedisValid, initializePersistentCaches } from "./utils/redis-util.js";
 import { cleanupExpiredIPs, findUrlById, getCommentCache, judgeLocalCacheValid } from "./utils/cache-util.js";
 import { formatDanmuResponse } from "./utils/danmu-util.js";
+import { createAiVerifier } from './utils/ai-verify-util.js';
 import AIClient from './utils/ai-util.js';
 import { getBangumi, getComment, getCommentByUrl, getSegmentComment, matchAnime, resolveCommentCacheKey, searchAnime, searchEpisodes } from "./apis/dandan-api.js";
 import { handleFavoriteAdd, handleFavoriteList, handleFavoriteRefresh, handleFavoriteRemove, handleFavoriteSchedule } from "./apis/favorite-api.js";
@@ -29,6 +30,11 @@ import { createTrace, currentTrace, finishTrace, markHandlerStart, maskTraceQuer
 useAsyncLocalStorage(AsyncLocalStorage);
 
 let globals;
+const scheduleAiVerify = createAiVerifier({
+  verify: config => new AIClient(config).verify(),
+  onStatus: valid => { if (globals) globals.aiValid = valid; },
+  onError: message => log('warn', `[system] [AI] Verification failed: ${message}`)
+});
 
 const FONGMI_DANMAKU_PATHS = new Set([
   "/danmaku",
@@ -92,7 +98,7 @@ const ADMIN_ONLY_PATH_PATTERNS = [
   /^\/api\/auto-match-mapping\/refresh\/?$/,
 ];
 
-async function handleRequest(req, env, deployPlatform, clientIp) {
+async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContext = null) {
   // 加载全局变量和环境变量配置
   globals = Globals.init(env);
 
@@ -108,17 +114,11 @@ async function handleRequest(req, env, deployPlatform, clientIp) {
     await judgeLocalRedisValid(path);
   }
   await judgeRedisValid(path);
-  if (!globals.aiValid && globals.aiBaseUrl && globals.aiModel && globals.aiApiKey && path !== "/favicon.ico" && path !== "/robots.txt") {
-    const ai = new AIClient({
-      baseURL: globals.aiBaseUrl,
-      model: globals.aiModel,
-      apiKey: globals.aiApiKey,
-      systemPrompt: '回答尽量简洁',
-    })
-
-    const status = await ai.verify()
-    if (status.ok) {
-      globals.aiValid = true;
+  if (path !== '/favicon.ico' && path !== '/robots.txt') {
+    const verification = scheduleAiVerify({ baseURL: globals.aiBaseUrl, model: globals.aiModel, apiKey: globals.aiApiKey });
+    if (verification) {
+      if (typeof lifecycleContext?.waitUntil === 'function') lifecycleContext.waitUntil(verification);
+      else if (!['node', 'huggingface'].includes(deployPlatform)) await verification;
     }
   }
 
@@ -893,7 +893,7 @@ export async function handleRequestWithTrace(req, env, deployPlatform, clientIp,
   let retained = false;
   return runWithTrace(trace, async () => {
     try {
-      const response = await handleRequest(req, env, deployPlatform, clientIp);
+      const response = await handleRequest(req, env, deployPlatform, clientIp, lifecycleContext);
       trace.statusCode = response?.status ?? null;
       // 列表据此直接区分成败，不必逐条打开详情
       const record = globals.reqRecords.find(item => item.requestId === trace.id);
