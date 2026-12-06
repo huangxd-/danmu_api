@@ -1,5 +1,5 @@
 import { globals } from '../configs/globals.js';
-import { log } from './log-util.js'
+import { log, observeProbeHttp } from './log-util.js'
 import { AsyncLocalStorage } from 'node:async_hooks';
 import https from 'node:https';
 import http from 'node:http';
@@ -76,6 +76,10 @@ function shouldUseNodeFetch() {
 }
 
 export async function httpGet(url, options = {}) {
+  return observeProbeHttp(() => httpGetBody(url, options));
+}
+
+async function httpGetBody(url, options = {}) {
   // 单次搜索请求内 HTTP 响应复用: 若当前请求上下文已激活复用缓存且本 URL 已缓存, 直接返回克隆结果, 跳过重复网络请求
   const requestHttpCache = httpCacheContext.getStore();
   // 重试调用传入 bypassCache 时跳过复用，避免复用首次已缓存的失败响应而令重试被静默吞掉
@@ -313,6 +317,10 @@ export async function httpGet(url, options = {}) {
 }
 
 export async function httpPost(url, body, options = {}) {
+  return observeProbeHttp(() => httpPostBody(url, body, options));
+}
+
+async function httpPostBody(url, body, options = {}) {
   // 从 options 中获取重试次数，默认为 0
   const maxRetries = parseInt(options.retries || '0', 10) || 0;
   const validStatusCodes = Array.isArray(options.validStatusCodes) ? options.validStatusCodes : [];
@@ -456,6 +464,10 @@ export async function httpPost(url, body, options = {}) {
  * @returns {Promise<{data: any, status: number, headers: Record<string, string>}>}
  */
 async function httpRequestMethod(method, url, body, options = {}) {
+  return observeProbeHttp(() => httpRequestMethodBody(method, url, body, options));
+}
+
+async function httpRequestMethodBody(method, url, body, options = {}) {
   const currentSource = sourceLogContext.getStore() || "system";
   log("info", `[${currentSource}] [请求模拟] HTTP ${method}: ${url}`);
 
@@ -567,6 +579,10 @@ export async function getPageTitle(url) {
  * @returns {Promise<any>} 返回 JSON 数据或 null (被中断时)
  */
 export async function httpGetWithStreamCheck(url, options = {}, checkCallback) {
+  return observeProbeHttp(() => httpGetWithStreamCheckBody(url, options, checkCallback));
+}
+
+async function httpGetWithStreamCheckBody(url, options, checkCallback) {
   const { headers = {}, sniffLimit } = options;
   // 默认限制为 32KB
   const SNIFF_LIMIT = parseInt(sniffLimit || '32768', 10) || 32768;

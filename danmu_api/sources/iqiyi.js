@@ -1,5 +1,5 @@
 import BaseSource from './base.js';
-import { log } from "../utils/log-util.js";
+import { log, recordProbeIncomplete } from "../utils/log-util.js";
 import { buildQueryString, httpGet} from "../utils/http-util.js";
 import { printFirst200Chars, titleMatches, normalizeTitleForMatch, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle, extractEpisodeNumberFromTitle, extractAnimeTitle } from "../utils/common-util.js";
 import { md5, convertToAsciiSum, decodeHtmlEntities, base64ToBytes, decompressBrotli, utf8BytesToString } from "../utils/codec-util.js";
@@ -1008,6 +1008,7 @@ export default class IqiyiSource extends BaseSource {
       }
     }
     if (!duration) {
+      recordProbeIncomplete();
       return new SegmentListResponse({
         "type": "qiyi",
         "segmentList": []

@@ -5,6 +5,7 @@ import assert from 'node:assert';
 import IqiyiSource from '../../sources/iqiyi.js';
 import { Globals, globals } from '../../configs/globals.js';
 import { withMockFetch, mockJsonResponse, resetSearchState } from '../helpers/context.js';
+import { probeCommentResponse } from '../../utils/log-util.js';
 
 const iqiyi = new IqiyiSource();
 const buildTitle = (epData) => iqiyi._buildEpisodeTitle(epData);
@@ -523,6 +524,35 @@ test('iqiyi movie video id falls back to the entity id when no video link is pre
   const videoId = await withMockFetch(fetchImpl, () => source._getMovieVideoId('203472101'));
 
   assert.strictEqual(videoId, '203472101');
+});
+
+test('iqiyi missing duration stays inconclusive during a comment probe', async () => {
+  const PLAYER_URL = 'https://www.iqiyi.com/v_missing_duration.html';
+  const fetchImpl = async (input) => {
+    const url = String(input);
+    if (url === PLAYER_URL) {
+      return {
+        ok: true,
+        status: 200,
+        url,
+        headers: new Headers({ 'content-type': 'text/html' }),
+        text: async () => '<html><title>测试剧集</title></html>',
+      };
+    }
+    if (url.startsWith('https://pcw-api.iq.com/api/decode/')) {
+      return mockJsonResponse({ code: 'A00000', data: '12345' }, url);
+    }
+    if (url.startsWith('https://pcw-api.iqiyi.com/video/video/baseinfo/')) {
+      return mockJsonResponse({ code: 'A00000', data: {} }, url);
+    }
+    throw new Error(`unexpected fetch: ${url}`);
+  };
+  const status = await probeCommentResponse(() => withMockFetch(fetchImpl, async () => {
+    await new IqiyiSource().getEpisodeDanmu(PLAYER_URL);
+    return new Response(JSON.stringify({ comments: [] }));
+  }));
+
+  assert.equal(status, 'unknown');
 });
 
 test('iqiyi search items are filtered by media type and 3d tags', () => {

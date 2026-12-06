@@ -14,6 +14,7 @@ const optionalModules = {
   `,
   'danmu_api/utils/bangumi-data-util.js': `
     export async function searchBangumiData() { return []; }
+    export function getBangumiDataGeneration() { return 0; }
   `,
   'danmu_api/sources/local.js': `
     export default class LocalSource {
