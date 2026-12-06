@@ -5,6 +5,15 @@ import { parseLocalDanmu, normalizeLocalKey, normalizeLocalSeason, normalizeLoca
 import { saveLocalDanmu, listLocalDanmu, getLocalDanmu, removeLocalDanmu } from '../utils/local-danmu-store.js';
 
 let writeQueue = Promise.resolve();
+const SERIES_TYPES = new Set(['tv', 'ova', 'special']);
+
+function isSeriesType(type) {
+  return SERIES_TYPES.has(type);
+}
+
+function defaultSeasonForType(type) {
+  return type === 'ova' || type === 'special' ? 0 : 1;
+}
 
 function withLocalDanmuWrite(write) {
   const result = writeQueue.then(write);
@@ -60,13 +69,14 @@ export async function handleLocalDanmuUpload(req) {
     if (!/^[0-9]{4}$/.test(yearValue) || year < 1900 || year > currentYear) throw new Error(`年份必须在 1900–${currentYear} 年之间`);
     const type = normalizeLocalType(form.get('type'));
     if (!type) throw new Error('类型为必填项');
-    if (type !== 'tv' && type !== 'movie') throw new Error('类型只能选择 tv 或 movie');
+    if (type !== 'tv' && type !== 'movie' && type !== 'ova' && type !== 'special') throw new Error('类型只能选择 tv、movie、ova 或 special');
     const episodeValue = String(form.get('episode') || '').trim();
-    const episode = episodeValue ? normalizeLocalEpisode(episodeValue) : (type === 'tv' ? 1 : null);
+    const episode = episodeValue ? normalizeLocalEpisode(episodeValue) : (isSeriesType(type) ? 1 : null);
     if (episodeValue && (!Number.isSafeInteger(episode) || episode < 1)) throw new Error('集数必须是大于 0 的整数');
-    // movie 可以不传季和集；空季沿用已有资源键的第 1 季归一化规则。
-    const season = normalizeLocalSeason(form.get('season'));
-    if (season === null) throw new Error('季数必须是大于 0 的整数');
+    // movie 可以不传季和集；OVA/特别篇空季归入 Season 00，其他类型沿用第 1 季。
+    const seasonValue = String(form.get('season') ?? '').trim();
+    const season = seasonValue ? normalizeLocalSeason(seasonValue) : defaultSeasonForType(type);
+    if (season === null) throw new Error('季数必须是 0 或正整数');
     const filename = String(file.name || 'danmu.txt').slice(0, 240);
     const parsed = parseLocalDanmu(Buffer.from(await file.arrayBuffer()), filename);
     // videoId 作为内部资源标识，不要求用户填写；未提供时自动生成 UUID。
@@ -101,9 +111,10 @@ function validateEditFields(fields, current) {
   const currentYear = new Date().getFullYear();
   if (!/^[0-9]{4}$/.test(yearValue) || year < 1900 || year > currentYear) throw new Error(`年份必须在 1900–${currentYear} 年之间`);
   const type = normalizeLocalType(fields.type ?? current.type);
-  if (type !== 'tv' && type !== 'movie') throw new Error('类型只能选择 tv 或 movie');
-  const season = normalizeLocalSeason(fields.season ?? current.season);
-  if (season === null) throw new Error('季数必须是大于 0 的整数');
+  if (type !== 'tv' && type !== 'movie' && type !== 'ova' && type !== 'special') throw new Error('类型只能选择 tv、movie、ova 或 special');
+  const seasonValue = String(fields.season ?? current.season ?? '').trim();
+  const season = seasonValue ? normalizeLocalSeason(seasonValue) : defaultSeasonForType(type);
+  if (season === null) throw new Error('季数必须是 0 或正整数');
   return { title, year, type, season };
 }
 

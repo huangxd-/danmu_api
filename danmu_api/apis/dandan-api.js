@@ -331,10 +331,13 @@ export function matchSeason(anime, queryTitle, season) {
   const outerTitle = originalTitle.replace(/[（(][^()（）]+[)）]/g, ' ').trim();
   const titleParts = [...new Set([outerTitle, ...embeddedTitles, originalTitle].filter(Boolean))];
   const normalizedParts = titleParts.map(value => normalizeTitleForMatch(value)).filter(Boolean);
-  const candidateSeason = extractSeasonNumberFromAnimeTitle(originalTitle).season;
+  const candidateInfo = extractSeasonNumberFromAnimeTitle(anime?.animeTitle || originalTitle);
+  const candidateSeason = candidateInfo.season;
 
   const exactTitleMatch = normalizedParts.some(value => value === normalizedQueryTitle);
-  const titleMatched = exactTitleMatch || normalizedParts.some(value => value.startsWith(normalizedQueryTitle));
+  const seasonZeroBaseMatched = Number(season) === 0 && candidateSeason === 0
+    && normalizeTitleForMatch(candidateInfo.baseTitle) === normalizeTitleForMatch(extractSeasonNumberFromAnimeTitle(seasonQueryTitle).baseTitle);
+  const titleMatched = exactTitleMatch || normalizedParts.some(value => value.startsWith(normalizedQueryTitle)) || seasonZeroBaseMatched;
   if (!titleMatched) return false;
 
   if (candidateSeason !== null) {
@@ -605,26 +608,26 @@ export function resolveTitlePreference(title, mappedTitle, season, { episodeList
   const requestedSeason = hasSeasonValue(season) ? season
     : bareRequest?.season || (titleKeys.length > 1 ? extractSeasonNumberFromAnimeTitle(title).season : null);
   const requestsSeasonZero = hasSeasonValue(requestedSeason) && Number(requestedSeason) === 0;
-  const candidateSeasonMatches = (name, anySeason) => {
+  const candidateSeasonMatches = (anime, anySeason) => {
     if (!hasSeasonValue(requestedSeason) || anySeason) return true;
     if (!requestsSeasonZero) return true;
-    return extractSeasonNumberFromAnimeTitle(name).season === 0;
+    return resolveCandidateSeason(anime) === 0;
   };
   const matches = (anime, anySeason) => {
     if (bareRequest && (isMovieMatchCandidate(anime) || (!anySeason && resolveCandidateSeason(anime) !== requestedSeason))) return false;
     return [...displayTitleNames(anime.animeTitle), ...(anime.aliases || [])].some(name => {
       const [key, base] = platformTitleKeys(name);
-      if (keys.has(key)) return candidateSeasonMatches(name, anySeason);
+      if (keys.has(key)) return candidateSeasonMatches(anime, anySeason);
       if (keys.has(base)) {
         return requestsSeasonZero
-          ? candidateSeasonMatches(name, anySeason)
+          ? candidateSeasonMatches(anime, anySeason)
           : !requestedSeason || anySeason || extractSeasonNumberFromAnimeTitle(key).season === requestedSeason;
       }
       if ((!episodeList && !hasSeasonValue(requestedSeason)) || (episodeList && isMovieMatchCandidate(anime))) return false;
       const candidate = bareTitleSeason(key);
       if (!candidate || !keys.has(candidate.base)) return false;
       return requestsSeasonZero
-        ? candidateSeasonMatches(name, anySeason)
+        ? candidateSeasonMatches(anime, anySeason)
         : !requestedSeason || anySeason || candidate.season === requestedSeason;
     });
   };
@@ -2443,6 +2446,12 @@ export async function fallbackMatchAniAndEp(searchData, req, season, episode, ye
     if (year && !matchYear(anime, year)) {
       log("info", `[system] [match] Fallback: Year mismatch: anime year ${extractYear(anime.animeTitle)} vs query year ${year}`);
       continue;
+    }
+    if (hasSeasonValue(season) && Number(season) === 0) {
+      const candidateTitles = [anime.animeTitle, ...(anime.aliases || [])];
+      const matchesSpecialTitle = candidateTitles.some(candidateTitle => candidateTitle
+        && matchSeason({ ...anime, animeTitle: candidateTitle }, title, season));
+      if (!matchesSpecialTitle) continue;
     }
     
     const bangumiData = getBangumiDataForMatch(anime, detailStore);

@@ -47,17 +47,32 @@ function checkLocalDanmuWritePermission(action, event) {
   return false;
 }
 function updateLocalDanmuTypeFields() {
-  const isMovie = document.getElementById('local-danmu-type').value === 'movie';
+  const type = document.getElementById('local-danmu-type').value;
+  const isMovie = type === 'movie';
+  const isSpecial = type === 'ova' || type === 'special';
   const season = document.getElementById('local-danmu-season');
   const episode = document.getElementById('local-danmu-episode');
-  document.getElementById('local-danmu-season-label').textContent = isMovie ? '季（可选）' : '季';
+  document.getElementById('local-danmu-season-label').textContent = isMovie ? '季（可选）' : isSpecial ? '季（S00）' : '季';
   document.getElementById('local-danmu-episode-label').textContent = isMovie ? '集（可选）' : '集';
-  season.placeholder = isMovie ? '可不填' : '默认 1';
+  season.placeholder = isMovie ? '可不填' : isSpecial ? '默认 0' : '默认 1';
   episode.placeholder = isMovie ? '可不填' : '默认 1';
-  for (const input of [season, episode]) {
-    if (isMovie && input.value === '1') input.value = '';
-    else if (!isMovie && !input.value) input.value = '1';
+  if (isMovie) {
+    if (season.value === '1' || season.value === '0') season.value = '';
+    if (episode.value === '1') episode.value = '';
+  } else if (isSpecial) {
+    if (!season.value || season.value === '1') season.value = '0';
+    if (!episode.value) episode.value = '1';
+  } else {
+    if (!season.value || season.value === '0') season.value = '1';
+    if (!episode.value) episode.value = '1';
   }
+}
+function updateLocalDanmuEditTypeFields() {
+  const type = document.getElementById('local-danmu-edit-type').value;
+  const season = document.getElementById('local-danmu-edit-season');
+  if (!season) return;
+  if ((type === 'ova' || type === 'special') && (!season.value || season.value === '1')) season.value = '0';
+  else if (type === 'tv' && season.value === '0') season.value = '1';
 }
 function initializeLocalDanmuForm() {
   const year = document.getElementById('local-danmu-year');
@@ -73,6 +88,7 @@ function initializeLocalDanmuForm() {
   year.value = String(currentYear);
   document.getElementById('local-danmu-file').addEventListener('change', updateLocalDanmuUploadFiles);
   document.getElementById('local-danmu-type').addEventListener('change', updateLocalDanmuTypeFields);
+  document.getElementById('local-danmu-edit-type')?.addEventListener('change', updateLocalDanmuEditTypeFields);
   document.getElementById('local-danmu-search')?.addEventListener('input', filterLocalDanmuGroups);
   updateLocalDanmuTypeFields();
   updateLocalDanmuUploadFiles();
@@ -151,7 +167,7 @@ function renderLocalDanmuGroups(box, groups, emptyText = '暂无资源') {
     card.dataset.groupKey = group.groupKey;
     card.open = openStates.get(group.groupKey) ?? false;
     const summary = localDanmuElement('summary');
-    const seasonText = group.type === 'movie' && group.season === 1 ? '' : ' · 第' + group.season + '季';
+    const seasonText = group.season === 0 ? ' · S00' : group.type === 'movie' && group.season === 1 ? '' : ' · 第' + group.season + '季';
     summary.append(
       localDanmuElement('span', 'local-danmu-group-title', group.title),
       localDanmuElement('span', 'local-danmu-group-meta', (group.year || '年份未填写') + ' · ' + (typeNames[group.type] || group.type || '类型未填写') + seasonText),
@@ -288,18 +304,20 @@ async function uploadLocalDanmu() {
   const currentYear = new Date().getFullYear();
   if (!/^[0-9]{4}$/.test(year) || Number(year) < 1900 || Number(year) > currentYear) { s.textContent = '年份必须在 1900–' + currentYear + ' 年之间'; return; }
   const type = document.getElementById('local-danmu-type').value;
-  if (type !== 'tv' && type !== 'movie') { s.textContent = '请选择类型（tv 或 movie）'; return; }
-  if (isBatch && type !== 'tv') { s.textContent = '批量导入用于同一部电视剧，请选择 tv 类型；电影请逐个上传。'; return; }
+  if (type !== 'tv' && type !== 'movie' && type !== 'ova' && type !== 'special') { s.textContent = '请选择类型（tv、movie、ova 或 special）'; return; }
+  const isSeries = type === 'tv' || type === 'ova' || type === 'special';
+  if (isBatch && !isSeries) { s.textContent = '批量导入用于同一部剧集，请选择 tv、ova 或 special 类型；电影请逐个上传。'; return; }
   const seasonInput = document.getElementById('local-danmu-season');
   const episodeInput = document.getElementById('local-danmu-episode');
   const seasonValue = seasonInput.value.trim();
   const episodeValue = episodeInput.value.trim();
-  const season = seasonValue ? Number(seasonValue) : (type === 'tv' ? 1 : null);
-  const episode = isBatch ? null : episodeValue ? Number(episodeValue) : (type === 'tv' ? 1 : null);
-  if (seasonInput.validity?.badInput || (season !== null && (!Number.isSafeInteger(season) || season < 1))) { s.textContent = '季数必须是大于 0 的整数'; return; }
+  const defaultSeason = type === 'ova' || type === 'special' ? 0 : 1;
+  const season = seasonValue ? Number(seasonValue) : (isSeries ? defaultSeason : null);
+  const episode = isBatch ? null : episodeValue ? Number(episodeValue) : (isSeries ? 1 : null);
+  if (seasonInput.validity?.badInput || (season !== null && (!Number.isSafeInteger(season) || season < 0))) { s.textContent = '季数必须是 0 或正整数'; return; }
   if (!isBatch && (episodeInput.validity?.badInput || (episode !== null && (!Number.isSafeInteger(episode) || episode < 1)))) { s.textContent = '集数必须是大于 0 的整数'; return; }
-  if (type === 'tv' && !seasonValue) seasonInput.value = '1';
-  if (!isBatch && type === 'tv' && !episodeValue) episodeInput.value = '1';
+  if (isSeries && !seasonValue) seasonInput.value = String(defaultSeason);
+  if (!isBatch && isSeries && !episodeValue) episodeInput.value = '1';
   const uploads = isBatch
     ? localDanmuUploadItems.map(item => ({ ...item, episode: Number(item.input.value.trim()) }))
     : [{ file: files[0], episode }];
@@ -350,7 +368,13 @@ async function uploadLocalDanmu() {
       if (errorMessage) failed++;
       else { succeeded++; totalComments += count; }
       if (item.status) item.status.textContent = errorMessage ? '失败：' + errorMessage : '成功 · ' + count + ' 条弹幕';
-      if (!isBatch) s.textContent = errorMessage || (type === 'movie' ? '电影上传成功' : '第' + (resource?.season || season || 1) + '季上传成功') + '，共 ' + count + ' 条弹幕';
+      const storedSeason = resource?.season ?? season;
+      const successText = type === 'movie'
+        ? '电影上传成功'
+        : storedSeason === 0
+          ? (type === 'special' ? '特别篇上传成功' : 'OVA上传成功')
+          : '第' + (storedSeason ?? 1) + '季上传成功';
+      if (!isBatch) s.textContent = errorMessage || successText + '，共 ' + count + ' 条弹幕';
     }
     if (isBatch) s.textContent = '批量导入完成：成功 ' + succeeded + ' 个，失败 ' + failed + ' 个，共 ' + totalComments + ' 条弹幕';
     if (succeeded) await loadLocalDanmuList();

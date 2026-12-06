@@ -87,6 +87,10 @@ test('season matching unifies traditional and simplified titles', () => {
   assert.equal(normalizeTitleForMatch('无职英雄 技能什么的毫无用处').includes(normalizeTitleForMatch(queryTitle)), false);
   assert.equal(matchSeason({ animeTitle: '无职英雄 技能什么的毫无用处(2025)', source: 'dandan' }, queryTitle, 3), false);
   assert.equal(matchSeason({ animeTitle: '进击的巨人 OVA(2013)【OVA】from dandan', source: 'dandan' }, '进击的巨人', 0), true);
+  assert.equal(matchSeason({ animeTitle: '进击的巨人(2013)【OVA】from dandan', source: 'dandan' }, '进击的巨人', 0), true);
+  assert.equal(matchSeason({ animeTitle: '进击的巨人(2013)【OVA】from dandan', source: 'dandan' }, '进击的巨人 OVA', 0), true);
+  assert.equal(matchSeason({ animeTitle: '进击的巨人(2013)【OVA】from dandan', source: 'dandan' }, '进击的巨人', 1), false);
+  assert.equal(matchSeason({ animeTitle: '进击的巨人 OVA 2', source: 'dandan' }, '进击的巨人', 0), true);
   assert.equal(matchSeason({ animeTitle: '进击的巨人(2013)【TV】from dandan', source: 'dandan' }, '进击的巨人', 0), false);
   assert.equal(matchSeason({ animeTitle: 'Show OVA(2013)【OVA】from dandan', source: 'dandan' }, 'Show', 0), true);
   assert.equal(matchSeason({ animeTitle: 'The Girl from Ipanema(2020)【TV】from tencent', source: 'tencent' }, 'The Girl from Ipanema', 1), true,
@@ -166,6 +170,7 @@ test('S00 title preference remains season scoped', () => {
     const preference = resolveTitlePreference('进击的巨人', '进击的巨人', 0, { episodeList: true });
     assert.equal(preference?.matches({ animeTitle: '进击的巨人(2013)【TV】from qq', aliases: [] }), false);
     assert.equal(preference?.matches({ animeTitle: '进击的巨人 第二季(2017)【TV】from qq', aliases: [] }), false);
+    assert.equal(preference?.matches({ animeTitle: '进击的巨人(2013)【OVA】from qq', aliases: [] }), true);
     assert.equal(preference?.matches({ animeTitle: '进击的巨人 OVA(2013)【OVA】from qq', aliases: [] }), true);
   } finally {
     globals.titlePlatformMap = previous;

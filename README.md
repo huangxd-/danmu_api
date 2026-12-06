@@ -233,7 +233,7 @@ LogVar 弹幕 API 服务器
    > `configs/cache-persistence.test.js` 与 `configs/cache-backends.test.js` 的子进程依赖 `--experimental-test-module-mocks`。
    > 全新 clone 里没有 `config/.env`（仅跟踪 `config/.env.example`），相关用例会自行临时生成并清理，无需手工准备。
 
-   > `apis/match-regression.test.js` 固化了种子 `575` 的 3000 组离线匹配场景：1703 个旧命中保持完整响应一致，13 个经过验证的年份补偿结果单独列入白名单，其余请求保持未匹配；同时检查搜索/详情/AI 调用次数。该测试随 `npm test` 执行，使用固定预期，不依赖运行时 Git 或 `HEAD`。基准来源与维护方式见 [匹配回归基准说明](danmu_api/tests/fixtures/match-regression-seed-575.md)。
+   > `apis/match-regression.test.js` 固化了种子 `575` 的 3000 组离线匹配场景：524 个 `S00E*` 场景全部作为负例，断言普通 TV 不得冒充特别篇；其余 2476 个场景中保留 1277 个旧命中、13 个经过验证的年份补偿白名单和 1186 个旧未命中。旧基线中的 426 个 S00 假阳性改为未命中，45 次旧 AI 调用也因特别篇前置过滤不再发生；测试同时检查搜索、详情、AI 和真实网络调用次数。该测试随 `npm test` 执行，使用固定预期，不依赖运行时 Git 或 `HEAD`。基准来源与维护方式见 [匹配回归基准说明](danmu_api/tests/fixtures/match-regression-seed-575.md)。
 
    > `apis/match-title-cleanup.test.js` 补充括号命名和旧配置兼容测试，包含修改前保存的 39 组固定基准、14 组组合回归基准、420 组配置交叉基准及 17 组历史上下文基准，并覆盖不清空状态的连续年份请求；查询词清理、新规则生效等有意变化单独断言，详见 [匹配标题清理基准说明](danmu_api/tests/fixtures/match-title-cleanup.md)。
 

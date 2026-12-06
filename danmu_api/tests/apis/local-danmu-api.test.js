@@ -159,7 +159,7 @@ test('local source configuration and search', async t => {
     const listing = await (await handleLocalDanmuList()).json();
     assert.equal(listing.resources.filter(resource => resource.title === legacy.title).length, 2);
     assert.equal(listing.groups.filter(group => group.title === legacy.title).length, 2);
-    const invalid = await uploadResource({ ...fields, season: 0 }, 'invalid season');
+    const invalid = await uploadResource({ ...fields, season: -1 }, 'invalid season');
     assert.equal(invalid.status, 400);
   });
 
@@ -177,12 +177,11 @@ test('local source configuration and search', async t => {
       [{ year: '2026.5' }, /年份/],
       [{ type: undefined }, /类型/],
       [{ type: '' }, /类型/],
-      [{ type: 'ova' }, /类型/],
-      [{ type: 'special' }, /类型/],
       [{ type: 'unknown' }, /类型/],
       [{ type: 'movie', episode: 0 }, /集数/],
       [{ type: 'movie', episode: '1.5' }, /集数/],
-      [{ type: 'movie', season: 0 }, /季数/],
+      [{ type: 'tv', season: -1 }, /季数/],
+      [{ type: 'tv', season: '2.5' }, /季数/],
     ]) {
       const response = await uploadResource({ ...fields, ...overrides }, 'must not be saved');
       assert.equal(response.status, 400, JSON.stringify(overrides));
@@ -202,6 +201,37 @@ test('local source configuration and search', async t => {
       assert.equal(resource.year, year);
       assert.equal(resource.season, 1);
       assert.equal(resource.episode, 1);
+    }
+  });
+
+  await t.test('OVA and special uploads default to Season 00 and match S00 files', async () => {
+    resetState();
+    for (const type of ['ova', 'special']) {
+      const title = type === 'ova' ? '剧场特别篇' : '电视特别篇';
+      const response = await uploadResource({ title, year: 2026, type }, `${type} comment`);
+      assert.equal(response.status, 200);
+      const { resource } = await response.json();
+      assert.equal(resource.season, 0);
+      assert.equal(resource.episode, 1);
+
+      const url = localDanmuSearchUrl(title);
+      url.searchParams.set('season', '0');
+      url.searchParams.set('episode', '1');
+      const search = await (await searchAnime(url)).json();
+      assert.equal(search.animes.length, 1);
+      assert.equal(search.animes[0].type, type);
+      assert.ok(search.animes[0].animeTitle.includes('特别篇'));
+
+      const request = new NodeFetchRequest('http://localhost/api/v2/match', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ fileName: `${title}(2026) S00E01.mkv` }),
+      });
+      const match = await (await matchAnime(new URL(request.url), request, '127.0.0.1')).json();
+      assert.equal(match.matches.length, 1);
+      assert.equal(match.matches[0].animeTitle.includes(type === 'ova' ? '【OVA】' : '【特别篇】'), true);
+      const comments = await (await getComment(`/api/v2/comment/${match.matches[0].episodeId}`, 'json', false)).json();
+      assert.equal(comments.comments[0].m, `${type} comment`);
     }
   });
 

@@ -40,6 +40,14 @@ test('season extraction recognizes season markers', () => {
   assert.equal(extractSeasonNumberFromAnimeTitle('Show SP').season, 0);
   assert.equal(extractSeasonNumberFromAnimeTitle('Show Special').season, 0);
   assert.equal(extractSeasonNumberFromAnimeTitle('进击的巨人 特别篇').season, 0);
+  assert.deepStrictEqual(extractSeasonNumberFromAnimeTitle('进击的巨人(2013)【OVA】from dandan'), {
+    season: 0, baseTitle: '进击的巨人', fullTitle: '进击的巨人',
+  });
+  assert.equal(extractSeasonNumberFromAnimeTitle('Show(2020)【特别篇】from local').season, 0);
+  assert.deepStrictEqual(extractSeasonNumberFromAnimeTitle('Show OVA 2'), {
+    season: 0, baseTitle: 'Show', fullTitle: 'ShowOVA2',
+  });
+  assert.equal(extractSeasonNumberFromAnimeTitle('Show 特别篇 2').season, 0);
   assert.equal(extractSeasonNumberFromAnimeTitle('NOVA').season, null);
 
   // 拉丁字母形式的罗马数字与英文缩写无法区分，不参与季号识别
@@ -157,6 +165,8 @@ test('common-util getExplicitSeasonNumber 只认显式季标记', () => {
     ['第2季', 2], ['第三期', 3], ['S02', 2], ['Season 3', 3], ['Part 4', 4], ['第十二部', 12],
     ['进击的巨人 OVA', 0], ['进击的巨人 特别篇', 0], ['进击的巨人 番外篇', 0],
     ['Show OVA(2013)【OVA】from dandan', 0], ['Show Special', 0],
+    ['Show(2013)【OVA】from dandan', 0], ['Show(2013)【SP】from local', 0],
+    ['Show OVA 2', 0], ['Show 特别篇 2', 0],
   ]) {
     assert.strictEqual(getExplicitSeasonNumber(input), expected, `${input} → ${expected}`);
   }
@@ -173,6 +183,12 @@ test('common-util strictTitleMatch 完全/头部匹配放行，非季号后缀�
   assert.strictEqual(strictTitleMatch('无职转生 S02', '无职转生'), true, 'S 季号后缀允许通过');
   assert.strictEqual(strictTitleMatch('进击的巨人 OVA', '进击的巨人', 0), true, '特别篇标题匹配 S00');
   assert.strictEqual(strictTitleMatch('Show OVA(2013)【OVA】from dandan', 'Show', 0), true, '英文 OVA 与带来源标签的标题匹配 S00');
+  assert.strictEqual(strictTitleMatch('进击的巨人(2013)【OVA】from dandan', '进击的巨人', 0), true, '年份后的 OVA 类型标签仍匹配 S00');
+  assert.strictEqual(strictTitleMatch('Show(2020)【OVA】from tencent', 'Show OVA', 0), true, '文件标题带 OVA 时可按基础剧名匹配类型标签候选');
+  assert.strictEqual(strictTitleMatch('Show Other OVA(2020)【OVA】from tencent', 'Show OVA', 0), false, '基础剧名不同不能因同为 OVA 而命中');
+  assert.strictEqual(strictTitleMatch('进击的巨人(2013)【OVA】from dandan', '进击的巨人', 1), false, 'OVA 类型标签不能混入普通季');
+  assert.strictEqual(strictTitleMatch('Show OVA 2', 'Show', 0), true, 'OVA 续作序号仍属于 S00');
+  assert.strictEqual(strictTitleMatch('无职转生 第二季', '无职转生 第二季', 1), false, '完整标题也不能绕过季号不一致校验');
   assert.strictEqual(strictTitleMatch('Show Other OVA', 'Show', 0), false, '特别篇前缀之间不能夹带额外标题');
   assert.strictEqual(strictTitleMatch('进击的巨人', '进击的巨人', 0), false, '普通标题不能冒充 S00');
   assert.strictEqual(strictTitleMatch('Show Spanish', 'Show'), false, 'SP 前缀不能当作特别篇后缀');
@@ -192,6 +208,8 @@ test('common-util titleMatches 宽松模式按归一化包含匹配，严格模�
   assert.strictEqual(titleMatches('间谍过家家 第一季', '间谍过家家'), true, '源标题带季号仍命中');
   assert.strictEqual(titleMatches('进击的巨人 OVA', '进击的巨人', 0), true, '特别篇候选匹配 S00');
   assert.strictEqual(titleMatches('Show OVA(2013)【OVA】from dandan', 'Show', 0), true, '英文 OVA 带来源标签匹配 S00');
+  assert.strictEqual(titleMatches('Show(2013)【OVA】from dandan', 'Show', 0, true), true, '年份后的类型标签可识别 S00');
+  assert.strictEqual(titleMatches('Show(2013)【OVA】from dandan', 'Show OVA', 0, true), true, '文件名带 OVA 时可用基础剧名匹配');
   assert.strictEqual(titleMatches('进击的巨人', '进击的巨人', 0), false, '普通第一季不能混入 S00');
   assert.strictEqual(titleMatches('某某无职转生', '无职转生'), true, '宽松模式允许包含匹配');
   assert.strictEqual(titleMatches('无职转生', '进击的巨人'), false);

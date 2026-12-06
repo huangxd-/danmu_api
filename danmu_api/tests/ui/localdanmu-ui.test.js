@@ -529,7 +529,7 @@ test('upload sends the selected season and retains series fields for the next ep
   assert.equal(elements.get('local-danmu-upload-button').disabled, false);
   assert.ok(elements.get('local-danmu-upload-status').textContent.includes('第2季上传成功'));
   uploaded = null;
-  elements.get('local-danmu-season').value = '0';
+  elements.get('local-danmu-season').value = '-1';
   await context.uploadLocalDanmu();
   assert.equal(uploaded, null);
   assert.ok(elements.get('local-danmu-upload-status').textContent.includes('季数'));
@@ -572,6 +572,26 @@ test('opening the page defaults to the current browser year and updates optional
   assert.equal(elements.get('local-danmu-season').value, '1');
   assert.equal(elements.get('local-danmu-episode').value, '1');
   assert.equal(elements.get('local-danmu-episode-label').textContent, '集');
+  type.value = 'ova';
+  type.listeners.get('change')();
+  assert.equal(elements.get('local-danmu-season').value, '0');
+  assert.equal(elements.get('local-danmu-episode').value, '1');
+  assert.ok(elements.get('local-danmu-season-label').textContent.includes('S00'));
+  type.value = 'special';
+  type.listeners.get('change')();
+  assert.equal(elements.get('local-danmu-season').value, '0');
+  type.value = 'tv';
+  type.listeners.get('change')();
+  assert.equal(elements.get('local-danmu-season').value, '1');
+  const editType = elements.get('local-danmu-edit-type');
+  const editSeason = elements.get('local-danmu-edit-season');
+  editSeason.value = '1';
+  editType.value = 'ova';
+  editType.listeners.get('change')();
+  assert.equal(editSeason.value, '0');
+  editType.value = 'tv';
+  editType.listeners.get('change')();
+  assert.equal(editSeason.value, '1');
 });
 test('missing or invalid upload metadata is rejected before sending any request', async () => {
   let requests = 0;
@@ -582,9 +602,8 @@ test('missing or invalid upload metadata is rejected before sending any request'
     [{ year: '1899' }, /年份/],
     [{ year: '2026abc' }, /年份/],
     [{ type: '' }, /类型/],
-    [{ type: 'ova' }, /类型/],
-    [{ type: 'special' }, /类型/],
-    [{ type: 'movie', season: '0' }, /季数/],
+    [{ type: 'unknown' }, /类型/],
+    [{ type: 'tv', season: '-1' }, /季数/],
     [{ type: 'movie', episode: '1.5' }, /集数/],
   ]) {
     fillUploadForm(elements, fields);
@@ -597,7 +616,7 @@ test('missing or invalid upload metadata is rejected before sending any request'
   assert.match(elements.get('local-danmu-upload-status').textContent, /季数/);
   assert.equal(requests, 0);
 });
-test('movies may omit season and episode while TV uploads default both to one', async () => {
+test('movies may omit season and episode while series uploads default by type', async () => {
   const currentYear = String(new Date().getFullYear());
   const uploads = [];
   const { context, elements, box } = makePage(async (_url, options = {}) => {
@@ -635,4 +654,16 @@ test('movies may omit season and episode while TV uploads default both to one', 
   assert.equal(uploads[2].get('episode'), '1');
   assert.equal(elements.get('local-danmu-episode').value, '1');
   assert.match(elements.get('local-danmu-upload-status').textContent, /第1季上传成功/);
+
+  fillUploadForm(elements, { type: 'ova', season: '', episode: '' });
+  await context.uploadLocalDanmu();
+  assert.equal(uploads[3].get('season'), '0');
+  assert.equal(uploads[3].get('episode'), '1');
+  assert.equal(elements.get('local-danmu-season').value, '0');
+  assert.match(elements.get('local-danmu-upload-status').textContent, /OVA上传成功/);
+
+  fillUploadForm(elements, { type: 'special', season: '0', episode: '1' });
+  await context.uploadLocalDanmu();
+  assert.equal(uploads[4].get('season'), '0');
+  assert.match(elements.get('local-danmu-upload-status').textContent, /特别篇上传成功/);
 });
