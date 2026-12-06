@@ -11,7 +11,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { parseLocalDanmu } from '../utils/local-danmu-parser.js';
-import { handleRequest, handleRequestWithTrace, netlifyHandler, vercelHandler } from '../worker.js';
+import worker, { handleRequest, handleRequestWithTrace, netlifyHandler, vercelHandler } from '../worker.js';
+import AIClient from '../utils/ai-util.js';
 import { getTraceRecords } from '../utils/pipeline-trace.js';
 import { MockRequest, parseResponse, readRequestBody, urlPrefix, withMockFetch } from './helpers/context.js';
 import { localDanmuEncodings, localDanmuExpected, localDanmuJson } from './helpers/local-danmu.js';
@@ -1866,4 +1867,24 @@ test('请求记录回填响应状态码', async () => {
     env, 'node', '1.1.1.1',
   );
   assert.equal(Globals.reqRecords.at(-1).statusCode, 400);
+});
+
+test('Cloudflare returns the response while waitUntil owns AI verification', async t => {
+  const task = Promise.withResolvers();
+  const background = [];
+  t.mock.method(AIClient.prototype, 'verify', () => task.promise);
+  t.after(() => task.resolve({ ok: false }));
+
+  const response = await worker.fetch(new Request('http://localhost/'), {
+    AI_BASE_URL: 'https://ai-waituntil.example/v1',
+    AI_API_KEY: 'waituntil-fixture',
+    AI_MODEL: 'waituntil-fixture',
+    LOG_LEVEL: 'error',
+    USE_BANGUMI_DATA: 'false',
+  }, { waitUntil: promise => background.push(promise) });
+
+  assert.equal(response.status, 200);
+  assert.ok(background.length >= 1);
+  task.resolve({ ok: true });
+  await Promise.all(background);
 });

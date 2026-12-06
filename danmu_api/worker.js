@@ -98,7 +98,7 @@ const ADMIN_ONLY_PATH_PATTERNS = [
   /^\/api\/auto-match-mapping\/refresh\/?$/,
 ];
 
-async function handleRequest(req, env, deployPlatform, clientIp, executionContext = null) {
+async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContext = null) {
   // 加载全局变量和环境变量配置
   globals = Globals.init(env);
 
@@ -117,7 +117,7 @@ async function handleRequest(req, env, deployPlatform, clientIp, executionContex
   if (path !== '/favicon.ico' && path !== '/robots.txt') {
     const verification = scheduleAiVerify({ baseURL: globals.aiBaseUrl, model: globals.aiModel, apiKey: globals.aiApiKey });
     if (verification) {
-      if (typeof executionContext?.waitUntil === 'function') executionContext.waitUntil(verification);
+      if (typeof lifecycleContext?.waitUntil === 'function') lifecycleContext.waitUntil(verification);
       else if (!['node', 'huggingface'].includes(deployPlatform)) await verification;
     }
   }
