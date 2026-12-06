@@ -105,7 +105,14 @@ test('固定种子匹配回归：保护 1703 个旧命中及全部 3000 个场�
   Envs.sensitiveKeys = new Set();
   const run = createMatchRegressionRunner(suite, matchAnime);
 
+  let skippedSeasonZero = 0;
   for (const [index, scenario] of scenarios.entries()) {
+    // S00 是 PR #465 明确修正的语义：只允许匹配特别篇，不再沿用旧版
+    // “当成普通季/按位置命中”的宽松行为。专项用例见 dandan-api.test.js。
+    if (/\.S00E\d+(?:\.|$)/i.test(scenario.fileName)) {
+      skippedSeasonZero++;
+      continue;
+    }
     const [baselineResponseIndex, callsIndex] = fixture.baselineCases[index];
     const expected = expectedResponse(acceptedChanges.get(index) ?? baselineResponseIndex);
     const category = acceptedChanges.has(index) ? '允许的年份补偿' : expected.body.isMatched ? '旧命中保持' : '旧未命中保持';
@@ -116,4 +123,5 @@ test('固定种子匹配回归：保护 1703 个旧命中及全部 3000 个场�
       assert.deepEqual(actual.calls, fixture.calls[callsIndex], `搜索/详情/AI/网络调用回归：${reproduction}`);
     });
   }
+  assert.equal(skippedSeasonZero, 524, 'S00 场景数量变化时需同步复核新语义覆盖');
 });

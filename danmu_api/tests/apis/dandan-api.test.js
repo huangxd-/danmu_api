@@ -22,6 +22,11 @@ test('buildSearchAnimeUrl should preserve special characters in keyword', async 
     assert.equal(searchUrl.searchParams.get('episode'), '2');
     assert.equal(searchUrl.searchParams.has(' Death'), false);
   });
+test('buildSearchAnimeUrl preserves season zero', () => {
+  const searchUrl = buildSearchAnimeUrl(`${urlPrefix}/api/v2/match`, '进击的巨人', 0, 1);
+  assert.equal(searchUrl.searchParams.get('season'), '0');
+  assert.equal(searchUrl.searchParams.get('episode'), '1');
+});
 test('buildSearchAnimeUrl should derive /search/anime from /search/episodes requests', async () => {
     const searchUrl = buildSearchAnimeUrl(`${urlPrefix}/api/v2/search/episodes?anime=Love%20%26%20Death&episode=2`, 'Love & Death');
 
@@ -50,6 +55,16 @@ test('PARSE TitleSeasonEpisode', async () => {
 
     ({title, season, episode} = await extractTitleSeasonEpisode("宇宙Marry Me? S02E08"));
     assert(title === "宇宙Marry Me?" && season == 2 && episode == 8, `Expected title === "宇宙Marry Me?" && season == 2 && episode == 8, but got ${title} ${season} ${episode}`);
+
+    let year;
+    ({title, season, episode, year} = await extractTitleSeasonEpisode("D:/Media/繁花/Season 01/繁花 - S01E08 - 夜东京.mkv"));
+    assert(title === "繁花" && season == 1 && episode == 8 && year === undefined, `Expected path parsing to use the file name only`);
+
+    ({title, season, episode} = await extractTitleSeasonEpisode("进击的巨人 - S00E01 - 伊尔泽的笔记.mkv"));
+    assert(title === "进击的巨人" && season === 0 && episode === 1, `Expected S00E01 special parsing`);
+
+    ({title, season, episode} = await extractTitleSeasonEpisode("进击的巨人 S0E02"));
+    assert(title === "进击的巨人" && season === 0 && episode === 2, `Expected S0E02 special parsing`);
   });
 test('season matching unifies traditional and simplified titles', () => {
   const queryTitle = '无职转生 ～到了异世界就拿出真本事～';
@@ -71,6 +86,8 @@ test('season matching unifies traditional and simplified titles', () => {
   // 归一化不得把不同作品视为同一作品
   assert.equal(normalizeTitleForMatch('无职英雄 技能什么的毫无用处').includes(normalizeTitleForMatch(queryTitle)), false);
   assert.equal(matchSeason({ animeTitle: '无职英雄 技能什么的毫无用处(2025)', source: 'dandan' }, queryTitle, 3), false);
+  assert.equal(matchSeason({ animeTitle: '进击的巨人 OVA(2013)【OVA】from dandan', source: 'dandan' }, '进击的巨人', 0), true);
+  assert.equal(matchSeason({ animeTitle: '进击的巨人(2013)【TV】from dandan', source: 'dandan' }, '进击的巨人', 0), false);
 });
 test('movie matching unifies traditional and simplified titles', async () => {
   Globals.init({ LOG_LEVEL: 'error' });
@@ -103,6 +120,27 @@ test('movie matching unifies traditional and simplified titles', async () => {
   // 不同作品与续作编号仍视为不同作品
   assert.equal(await matchMovie([different], '某电影'), null);
   assert.equal(await matchMovie([sequel], '某电影'), null);
+});
+test('S00 matching only accepts explicit special candidates', async () => {
+  Globals.init({ LOG_LEVEL: 'error', REMEMBER_LAST_SELECT: 'false' });
+  const buildAnime = (animeId, animeTitle) => ({
+    animeId,
+    bangumiId: String(animeId),
+    animeTitle,
+    aliases: [],
+    source: 'tencent',
+    links: [{ id: animeId * 10 + 1, title: '【qq】第1集', url: `test-${animeId}-1` }],
+  });
+  const normal = buildAnime(4101, '进击的巨人(2013)【TV】from tencent');
+  const special = buildAnime(4102, '进击的巨人 OVA(2013)【OVA】from tencent');
+  const detailStore = new Map([[normal.animeId, normal], [special.animeId, special]]);
+
+  const result = await matchAniAndEp(0, 1, null, { animes: [normal, special] }, '进击的巨人', null, null, null, null, detailStore);
+  assert.equal(result.resAnime?.animeId, special.animeId);
+  assert.equal(result.resEpisode?.episodeId, special.links[0].id);
+
+  const noSpecial = await matchAniAndEp(0, 1, null, { animes: [normal] }, '进击的巨人', null, null, null, null, detailStore);
+  assert.equal(noSpecial.resAnime, null);
 });
 test('fallback matching prefers the candidate of the target season', async () => {
   Globals.init({ LOG_LEVEL: 'error' });
