@@ -264,7 +264,7 @@ const idFieldLabels = {
     remoteRules: '远程规则数', platform: '平台', rule: '命中规则', url: '地址', triedKeys: '尝试过的键',
     titleMappingTable: '本机映射规则数', titleMappingTableUrl: '远程标题映射地址',
     autoMatchMappingTableUrl: '远程季集映射地址', useBangumiData: '使用 Bangumi Data',
-    titleToChinese: '标题转中文',
+    titleToChinese: '标题转中文', convertedTitle: '转换后标题', queryTitle: 'TMDB 查询词',
     // 分集与详情
     anime: '剧名', animeTitle: '剧名', requestedEpisode: '请求集数', searchedAnime: '搜索到的剧集数', matchedEpisodeTitles: '命中集标题',
     animeCount: '剧名数', episodeCount: '集数', fromRequestStore: '来自本次请求缓存',

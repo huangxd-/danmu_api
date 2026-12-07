@@ -2686,10 +2686,18 @@ export async function extractTitleSeasonEpisode(cleanFileName) {
     }
   }
   const requestTitle = title;
-  // 如果外语标题转换中文开关已开启，则尝试获取中文标题
+  // 外语标题转换中文：记录转换前后的标题与生效的开关，便于接口详情定位转换结果
   if (globals.titleToChinese) {
+    const originalTitle = title;
     // 如果title中包含.，则用空格替换
-    title = await getTMDBChineseTitle(legacyRequestTitle ? title : title.replace('.', ' '), season, episode);
+    const queryTitle = legacyRequestTitle ? title : title.replace('.', ' ');
+    title = await getTMDBChineseTitle(queryTitle, season, episode);
+    recordConfigEffect('TITLE_TO_CHINESE', {
+      label: '外语标题转中文',
+      before: { title: originalTitle, queryTitle },
+      after: { title },
+      hit: title !== originalTitle,
+    });
   }
 
   log("info", "[system] [match] Parsed title, season, episode, year", {title, season, episode, year});
@@ -3278,7 +3286,9 @@ export async function matchAnime(url, req, clientIp) {
 
     traceStep('匹配·文件名解析', matchParseStartedAt, { status: 'ok', inputs: { fileName }, outputs: {
       title: parsed.title, season: parsed.season, episode: parsed.episode, year: parsed.year,
-      ...(parsed.legacyRequestTitle && { legacyRequestTitle: parsed.legacyRequestTitle, requestTitle: parsed.requestTitle })
+      ...(parsed.legacyRequestTitle && { legacyRequestTitle: parsed.legacyRequestTitle, requestTitle: parsed.requestTitle }),
+      titleToChinese: globals.titleToChinese || undefined,
+      convertedTitle: globals.titleToChinese && parsed.title !== parsed.requestTitle ? parsed.title : undefined
     } });
 
     const legacyParsedTitle = parsed.legacyRequestTitle
