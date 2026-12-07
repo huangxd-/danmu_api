@@ -123,6 +123,45 @@ test('POST /api/v2/match 自动匹配接口（离线）', async t => {
       addCandidate(results, details, createFavoriteAnime('测试剧 第三季', 12, 930021));
       return;
     }
+    if (scenario === 'recapVsRegular') {
+      // 同季两个候选：总集篇重排集号且集数更多，正片集数少，顺延应按正片容量计算
+      addCandidate(results, details, createFavoriteAnime('测试剧 新编集版', 30, 930030));
+      addCandidate(results, details, createFavoriteAnime('测试剧', 12, 930031));
+      addCandidate(results, details, createFavoriteAnime('测试剧 第二季', 12, 930032));
+      return;
+    }
+    if (scenario === 'compositeVsRegular') {
+      // 跨季合集把后续季集号并入同一条目且别名混有多季，同季有正片时按正片容量顺延
+      const composite = createFavoriteAnime('测试剧(2020)【TV动画】from qq', 30, 930040);
+      composite.aliases = ['测试剧', '测试剧 第二季', '测试剧 第三季'];
+      // 集号避开常规范围，使请求只能经跨季顺延命中，而非直接命中该条目
+      composite.links.forEach((link, index) => { link.title = `【qq】 第${100 + index}集`; });
+      addCandidate(results, details, composite);
+      addCandidate(results, details, createFavoriteAnime('测试剧', 12, 930041));
+      addCandidate(results, details, createFavoriteAnime('测试剧 第二季', 12, 930042));
+      return;
+    }
+    if (scenario === 'mergedAliasSeasons') {
+      // 第二季同时有多源合并条目与单源条目，合并条目别名汇总自各源会含多个季号，不应因此被判为跨季合集
+      addCandidate(results, details, createFavoriteAnime('测试剧(2026)【TV动画】from dandan', 12, 930056));
+      const merged = createFavoriteAnime('测试剧 第二季(2026)【TV动画】from dandan&renren', 24, 930057);
+      merged.aliases = ['测试剧 第二季', '测试剧 第三季'];
+      merged.mergedChildren = [{ animeId: 930058, animeTitle: '测试剧 第二季(2026)【TV动画】from renren', source: 'renren', episodes: 24 }];
+      addCandidate(results, details, merged);
+      const single = createFavoriteAnime('测试剧 第二季(2026)【动画】from renren', 12, 930059);
+      single.aliases = ['测试剧 第二季'];
+      addCandidate(results, details, single);
+      return;
+    }
+    if (scenario === 'allOvaEpisodes') {
+      // 整条目集标题均无集号（独立后续以 O1~O5 并入剧场版），不能因过滤集号而清空
+      const movie = createFavoriteAnime('测试剧 剧场版(2025)【剧场版】from qq', 6, 930050);
+      movie.links.forEach((link, index) => {
+        link.title = index === 0 ? '【qq】 剧场版' : `【qq】 O${index} 独立后续`;
+      });
+      addCandidate(results, details, movie);
+      return;
+    }
     if (scenario === 'cacheWarningHit') {
       details.__addAnimeError = 'mock 缓存写入失败';
       addCandidate(results, details, createFavoriteAnime(title, episodeCount, 930003));
@@ -575,6 +614,58 @@ test('POST /api/v2/match 自动匹配接口（离线）', async t => {
       assert.equal(lastSearch.episode, 15);
       assert.equal(lastSearch.episodeId, 9300213);
       assert.equal('autoMatchMappingApplied' in lastSearch, false);
+    });
+
+    await t.test('D 跨季顺延不按新编集版容量扣减', async () => {
+      const { status, body } = await runMatch({
+        body: { fileName: '测试剧 S01E15' },
+        clientIp: 'd4-recap-ip',
+        scn: 'recapVsRegular'
+      });
+      assert.equal(status, 200);
+      assert.equal(body.isMatched, true);
+      // 正片 S1 为 12 集，E15 顺延到第二季第 3 集；若按新编集版 30 集扣减则仍停在 S1 第 15 集并落空
+      assert.equal(body.matches[0].animeId, 930032);
+      assert.equal(body.matches[0].episodeId, 9300323);
+    });
+
+    await t.test('D 跨季顺延不按跨季合集容量扣减', async () => {
+      const { status, body } = await runMatch({
+        body: { fileName: '测试剧 S01E15' },
+        clientIp: 'd4-composite-ip',
+        scn: 'compositeVsRegular'
+      });
+      assert.equal(status, 200);
+      assert.equal(body.isMatched, true);
+      assert.equal(body.matches[0].animeId, 930042);
+      assert.equal(body.matches[0].episodeId, 9300423);
+    });
+
+    await t.test('D 全集无集号的附加集条目保留可匹配', async () => {
+      const { status, body } = await runMatch({
+        body: { fileName: '测试剧 S01E04' },
+        clientIp: 'd4-ova-ip',
+        scn: 'allOvaEpisodes'
+      });
+      assert.equal(status, 200);
+      assert.equal(body.isMatched, true);
+      // 整条目均为无集号的 O 系列时不被裁剪，按列表位置命中第 4 行（O3）
+      assert.equal(body.matches[0].animeId, 930050);
+      assert.equal(body.matches[0].episodeTitle, '【qq】 O3 独立后续');
+    });
+
+    await t.test('D 合并条目不因别名含多季被当作跨季合集', async () => {
+      const { status, body } = await runMatch({
+        body: { fileName: '测试剧 S01E26' },
+        clientIp: 'd4-merged-alias-ip',
+        scn: 'mergedAliasSeasons'
+      });
+      assert.equal(status, 200);
+      assert.equal(body.isMatched, true);
+      // 第一季 12 集，顺延到第二季第 14 集；合并条目 24 集带 mergedChildren，不应降级给 12 集的单源条目
+      assert.equal(body.matches[0].animeId, 930057);
+      assert.match(body.matches[0].animeTitle, /from dandan&renren/);
+      assert.match(body.matches[0].episodeTitle, /第14/);
     });
 
     await t.test('D 跨季顺延保留目标平台条目', async () => {

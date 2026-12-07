@@ -603,6 +603,61 @@ test('recovery preserves ordinary matches, priorities and request state', async 
     assert.equal(calls.comments.length, 2);
   });
 
+  await suite.test('cross-season capacity sums only seasons up to the query season', async () => {
+    // 同季存在指向更高季的条目时，第一季按自身 24 集顺延，目标集落在第二季第 2 集
+    await reset({ USE_BANGUMI_DATA: 'false' });
+    catalog = [
+      makeAnime(title, 1, 1, 24, 'tencent', 990051),
+      makeAnime(`${title} 第二季`, 2, 1, 24, 'tencent', 990052),
+      makeAnime(`${title} 第三季`, 3, 1, 12, 'tencent', 990053)
+    ];
+    const result = await run(`${title} S1E26`);
+    assert.equal(result.isMatched, true);
+    assert.equal(result.matches[0].animeId, 990052);
+    assert.match(result.matches[0].episodeTitle, /第2集/);
+  });
+
+  await suite.test('a single-episode movie entry does not occupy the TV season slot', async () => {
+    // 同季同时存在单集剧场版与 TV 系列时，顺延按集数更多的 TV 系列计算
+    await reset({ USE_BANGUMI_DATA: 'false' });
+    catalog = [
+      makeAnime(`${title} 剧场版(2025)`, 1, 1, 1, 'tencent', 990061),
+      makeAnime(title, 1, 1, 24, 'tencent', 990062),
+      makeAnime(`${title} 第二季`, 2, 1, 12, 'tencent', 990063)
+    ];
+    const result = await run(`${title} S1E26`);
+    assert.equal(result.isMatched, true);
+    assert.equal(result.matches[0].animeId, 990063);
+    assert.match(result.matches[0].episodeTitle, /第2集/);
+  });
+
+  await suite.test('cross-season extension derives the target season only from related results', async () => {
+    // 无关条目的高季号不影响顺延结果，且不为无关季额外拉取详情
+    await reset({ USE_BANGUMI_DATA: 'false' });
+    catalog = [
+      makeAnime(title, 1, 1, 24, 'tencent', 990071),
+      makeAnime(`${title} 第二季`, 2, 1, 12, 'tencent', 990072),
+      makeAnime('无关作品 第五季', 1, 1, 12, 'tencent', 990073)
+    ];
+    const result = await run(`${title} S1E26`);
+    assert.equal(result.isMatched, true);
+    assert.equal(result.matches[0].animeId, 990072);
+    assert.match(result.matches[0].episodeTitle, /第2集/);
+    assert.ok(calls.details.length <= 2, `跨季不应因无关条目反复拉取详情，实际 ${JSON.stringify(calls.details)}`);
+  });
+
+  await suite.test('a zero-score platform hit does not block PLATFORM_ORDER progression', async () => {
+    // 首个命中标题但集标签不属于偏好平台的番剧得分 0，应视作该平台无源并顺延到下一平台
+    await reset({ USE_BANGUMI_DATA: 'false', PLATFORM_ORDER: 'qiyi' });
+    catalog = [
+      makeAnime(title, 1, 1, 12, 'tencent', 990081),
+      makeAnime(title, 1, 1, 12, 'iqiyi', 990082)
+    ];
+    const result = await run(`${title} S1E01`);
+    assert.equal(result.isMatched, true);
+    assert.equal(result.matches[0].animeId, 990082, '偏好平台 qiyi 应命中 iqiyi 条目，而非先到先得的 tencent 条目');
+  });
+
   await suite.test('proven positional E17/E19 substitutions are rejected instead of restoring a wrong hit', async () => {
     for (const short of [true, false]) {
       catalog = [makeAnime(title, 1, 1, 25), makeAnime(`${title} 第二季`, 2, 1, short ? 17 : 25, 'tencent', 990032)];
