@@ -256,7 +256,7 @@ const idFieldLabels = {
     cachedCount: '缓存条数', hit: '命中', cacheKey: '缓存键', ttlMinutes: '有效期（分钟）',
     finalCount: '最终条数', searchCacheWritten: '已写入搜索缓存', mergedCount: '合并后条数', crossSeasonApplied: '跨季扩展',
     mappingHit: '映射命中', candidate: '映射结果', mappingApplied: '应用映射',
-    finalSubjectId: '最终剧集 ID', isMatched: '是否匹配', matchCount: '匹配条数',
+    finalSubjectId: '最终剧集 ID', isMatched: '是否匹配', matchCount: '匹配条数', matchOrigin: '匹配来源', spilloverPath: '顺延路径',
     matched: '是否匹配', episodeId: '集 ID', startSeason: '起始季', endSeason: '结束季',
     boundaryCount: '季边界数',
     // 映射规则
