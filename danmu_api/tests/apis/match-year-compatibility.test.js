@@ -550,7 +550,10 @@ test('recovery preserves ordinary matches, priorities and request state', async 
     addFavorite(`${title}_S1`, catalog.map(({ links, ...anime }) => anime), catalog);
     const before = JSON.stringify([...Globals.favoriteCache]);
     await run(`${title} S1E84`);
-    assert.deepEqual(calls.search, []); assert.equal(calls.comments.length, 0);
+    // 收藏命中不触发目标季补搜；未直接匹配时允许对目标集做一次弹幕校验以纠正跨季集号
+    assert.deepEqual(calls.search, []);
+    assert.equal(calls.comments.length, 1);
+    assert.match(calls.comments[0], /s4e18\.html/);
     assert.equal(JSON.stringify([...Globals.favoriteCache]), before);
   });
 

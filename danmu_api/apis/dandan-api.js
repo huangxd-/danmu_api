@@ -3349,9 +3349,8 @@ export async function matchAnime(url, req, clientIp) {
       const recoveryRequest = { title, season: originalSeason, episode: originalEpisode, year: originalYear };
       const recoveryEligible = globals.useBangumiData && !configuredMapping && !manualPreferenceTitle && !hasTitleMapping
         && !preference && !preferAnimeId && !preferSource && offsets?.[String(originalSeason)] === undefined;
-      const favorite = recoveryEligible && (resolveFavoriteForSearchKeyword(`${title}_S${originalSeason}`, originalYear)
-        || resolveFileFavorite(title, originalYear, originalSeason, legacyRequestTitles));
-      const canRecover = Boolean(recoveryEligible && !favorite);
+      // 收藏命中只免除目标季的补搜（recoverNumberedMatch 内部处理），不豁免对已错集号的纠正
+      const canRecover = Boolean(recoveryEligible);
       const recoveryTicket = canRecover && !globals.aiValid ? recoveryCacheTicket(recoveryRequest, preferredPlatform) : null;
       attempt = recoveryTicket ? recoveryMatchCache.read(recoveryTicket, recoveryCacheOptions) : null;
       if (attempt) log('info', '[system] [absolute-episode] Reusing verified recovery match', recoveryRequest);
@@ -3584,6 +3583,8 @@ async function recoverNumberedMatch(attempt, request, req, recoveryTicket) {
     }
   }
   const verifiedTicket = recoveryTicket ? recoveryMatchCache.capture(recoveryTicket) : null;
+  // 唯一候选与当前命中集一致时不存在可选对象，省去弹幕探测；收藏场景的结果因此保持零额外请求
+  if (ordered.length === 1 && attempt.resEpisode && ordered[0].resEpisode.episodeId === attempt.resEpisode.episodeId) return attempt;
   const result = await probeRecoveryCandidates(ordered, candidate => probeCommentResponse(() =>
     getComment(`/api/v2/comment/${candidate.resEpisode.episodeId}`, 'json', false, null, false, true)));
   log('info', '[system] [absolute-episode] Recovery result', {
