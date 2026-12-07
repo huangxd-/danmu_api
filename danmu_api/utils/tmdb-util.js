@@ -880,8 +880,7 @@ export function buildTmdbSeasonBoundaries(matches) {
   const best = [...baseMaps.entries()]
     .sort((a, b) => b[1].length - a[1].length)[0];
 
-  // 同一 tv id 下起点 1 的条目（裸 tv/{id} 与 episode/1）只保留一条：续作重复收录裸基键时
-  // 会产生多条起点 1，排序后使后续所有季位次整体错位
+  // 同一 tv id 下起点 1 的条目（裸 tv/{id} 与 episode/1）只保留一条：续作重复收录裸基键时会产生多条起点 1，排序后使后续所有季位次整体错位
   const seenStart = new Set();
   const unique = [];
   for (const entry of best[1]) {
