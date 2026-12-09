@@ -5,7 +5,7 @@ import { httpGet, httpPost } from "../utils/http-util.js";
 import { convertToAsciiSum } from "../utils/codec-util.js";
 import { generateValidStartDate } from "../utils/time-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
-import { printFirst200Chars, titleMatches, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle, normalizeTitleForMatch } from "../utils/common-util.js";
+import { printFirst200Chars, titleMatches, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle, normalizeTitleForMatch, withDubVersionLabel, stripDubVersionLabel, formatDubVersionTitle } from "../utils/common-util.js";
 import { SegmentListResponse } from '../models/dandan-model.js';
 
 // =====================
@@ -373,7 +373,7 @@ export default class TencentSource extends BaseSource {
    * @param {object} ep allEpisodes 中的分集对象
    * @returns {string} 组装后的标题，全部字段缺失时返回空串
    */
-  buildEpisodeTitle(ep) {
+  buildEpisodeTitle(ep, animeTitle = '') {
     if (!ep) return '';
     const playTitle = typeof ep.playTitle === 'string' ? ep.playTitle.trim() : '';
     const subtitle = typeof ep.videoSubtitle === 'string' ? ep.videoSubtitle.trim() : '';
@@ -393,7 +393,21 @@ export default class TencentSource extends BaseSource {
     if (subtitle && !base.includes(subtitle)) {
       base = `${base} ${subtitle}`;
     }
-    return base;
+
+    // 平台回传的集标题自带剧名与配音版本标注（如「假面骑士加布[日语版] 第01话」），
+    // 剧名与版本由 animeTitle 承载，集标题只保留集号与集名
+    const stripped = this.stripAnimePrefix(base, animeTitle);
+    return stripped || base;
+  }
+
+  // 去掉集标题开头的剧名与紧随其后的版本标注，无匹配时返回空串
+  stripAnimePrefix(title, animeTitle) {
+    if (!title || !animeTitle) return '';
+    // 条目名称可能带配音版本标注，平台集标题的剧名不带，按去标注后的名称比对
+    const baseTitle = stripDubVersionLabel(animeTitle);
+    if (!baseTitle || !title.startsWith(baseTitle)) return '';
+    const rest = title.slice(baseTitle.length).replace(/^\s*(?:\[[^\]]*\]|（[^）]*）|\([^)]*\))\s*/, '');
+    return /[集话話回期]|\d/.test(rest) ? rest.trim() : '';
   }
 
   async getEpisodes(id, chapterContexts = []) {
@@ -670,7 +684,7 @@ export default class TencentSource extends BaseSource {
           for (let i = 0; i < eps.length; i++) {
             const ep = eps[i];
             // 组装「集数 + 集标题」，与 iqiyi/youku 源展示形态一致
-            const epTitle = this.buildEpisodeTitle(ep) || `第${i + 1}集`;
+            const epTitle = this.buildEpisodeTitle(ep, anime.fromDouban ? anime.title : '') || `第${i + 1}集`;
             // 构建完整URL: https://v.qq.com/x/cover/{cid}/{vid}.html
             const fullUrl = `https://v.qq.com/x/cover/${anime.mediaId}/${ep.vid}.html`;
             links.push({
@@ -685,18 +699,15 @@ export default class TencentSource extends BaseSource {
             const firstEpTitle = [eps[0].playTitle, eps[0].unionTitle, eps[0].title].filter(Boolean).join(' ') || `第1集`;
             let displayTitle = anime.title;
 
-            // 检查第一集标题是否包含 anime.title 且匹配 xxxx[xxx版] 格式
-            const versionMatch = firstEpTitle.match(/\[.+版\]/);
-            if (versionMatch && firstEpTitle.includes(anime.title)) {
-              displayTitle = `${anime.title}${versionMatch[0]}`;
-            }
+            // 腾讯把多语言版本写在集标题里（「假面骑士ZZZ[日语版] 第01话」），标题未标注时据此补版本
+            displayTitle = withDubVersionLabel(anime.title, firstEpTitle);
 
             // 将字符串mediaId转换为数字ID (使用哈希函数)
             const numericAnimeId = convertToAsciiSum(anime.mediaId);
             let transformedAnime = {
               animeId: numericAnimeId,
               bangumiId: anime.mediaId,
-              animeTitle: `${displayTitle}(${anime.year})【${anime.type}】from tencent`,
+              animeTitle: `${formatDubVersionTitle(displayTitle)}(${anime.year})【${anime.type}】from tencent`,
               type: anime.type,
               typeDescription: anime.type,
               imageUrl: anime.imageUrl,

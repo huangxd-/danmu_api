@@ -1,7 +1,7 @@
 import BaseSource from './base.js';
 import { log, recordProbeIncomplete } from "../utils/log-util.js";
 import { buildQueryString, httpGet} from "../utils/http-util.js";
-import { printFirst200Chars, titleMatches, normalizeTitleForMatch, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle, extractEpisodeNumberFromTitle, extractAnimeTitle } from "../utils/common-util.js";
+import { printFirst200Chars, titleMatches, normalizeTitleForMatch, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle, extractEpisodeNumberFromTitle, extractAnimeTitle, withDubVersionLabel, formatDubVersionTitle } from "../utils/common-util.js";
 import { md5, convertToAsciiSum, decodeHtmlEntities, base64ToBytes, decompressBrotli, utf8BytesToString } from "../utils/codec-util.js";
 import { generateValidStartDate } from "../utils/time-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
@@ -825,11 +825,13 @@ export default class IqiyiSource extends BaseSource {
           }
 
           if (links.length > 0) {
+            // 豆瓣链路的条目用首集标题补配音版本标注，使条目可辨识版本
+            const displayTitle = anime.fromDouban ? withDubVersionLabel(anime.title, eps[0]?.title) : anime.title;
             const numericAnimeId = convertToAsciiSum(anime.mediaId);
             const transformedAnime = {
               animeId: numericAnimeId,
               bangumiId: anime.mediaId,
-              animeTitle: `${anime.title}(${anime.year || 'N/A'})【${anime.type}】from iqiyi`,
+              animeTitle: `${formatDubVersionTitle(displayTitle)}(${anime.year || 'N/A'})【${anime.type}】from iqiyi`,
               type: anime.type,
               typeDescription: anime.type,
               imageUrl: anime.imageUrl,
