@@ -610,7 +610,7 @@ export class Envs {
    * @returns {RegExp|null} 全局正则，显式设为空时返回 null（禁用）
    */
   static resolveTitleNoiseFilter() {
-    const defaultPattern = String.raw`[（(\[［](?:臻彩|真彩|高清|标清|超清|国配|中配|日配|粤语|原声|台配|无修|未删减|完整版|日语版|国语版|英语版|中字|字幕|助听|原版)[\])）］]`;
+    const defaultPattern = String.raw`[（(\[［](?:臻彩|真彩|高清|标清|超清|无修|未删减|完整版|中字|字幕|助听|国配|中配|日配|粤配|港配|台配(?:版)?|台语|普通话|国语(?:版|配音)?|粤语(?:版|配音)?|日语(?:版|配音)|英语版|原声|原版)[\])）］]`;
     const raw = this.get('TITLE_NOISE_FILTER', '', 'string').trim();
     const hasKey = (this.env && 'TITLE_NOISE_FILTER' in this.env)
                 || (typeof process !== 'undefined' && 'TITLE_NOISE_FILTER' in process.env);
@@ -722,7 +722,7 @@ export class Envs {
       // 匹配配置：标题过滤规则置于启用开关之前，开关的作用对象是规则
       'PLATFORM_ORDER': { category: 'match', type: 'multi-select', options: this.ALLOWED_PLATFORMS, description: '平台排序配置，可以配置自动匹配时的优选平台。\n当配置合并平台的时候，可以指定期望的合并源，\n示例：一个结果返回了"dandan&bilibili1&animeko"和"youku"时，\n当配置"youku"时返回"youku" \n当配置"dandan&animeko"时返回"dandan&bilibili1&animeko"', accessor: 'platformOrderArr' },
       'TITLE_PLATFORM_MAP': { category: 'match', type: 'map', options: platformOptions, description: '按播放器请求的完整剧名优选来源，格式：剧名->平台;剧名->合并平台。只调整该剧的匹配和来源顺序；未配置的剧保持原样。', accessor: 'titlePlatformMap' },
-      'TITLE_NOISE_FILTER': { category: 'match', type: 'text', description: '剧名杂音清理规则，按正则表达式清理搜索与匹配阶段的剧名杂音词（如`百花杀（真彩）`→`百花杀`）。\n默认值：[（(\\[［](?:臻彩|真彩|高清|标清|超清|国配|中配|日配|粤语|原声|台配|无修|未删减|完整版|日语版|国语版|英语版|中字|字幕|助听|原版)[\\])）］]，中英文圆方括号均匹配。\n设为空值可禁用', accessor: 'titleNoiseFilter' },
+      'TITLE_NOISE_FILTER': { category: 'match', type: 'text', description: '剧名杂音清理规则，按正则表达式清理搜索与匹配阶段的剧名杂音词（如`百花杀（真彩）`→`百花杀`）。\n默认值：[（(\\[［](?:臻彩|真彩|高清|标清|超清|无修|未删减|完整版|中字|字幕|助听|国配|中配|日配|粤配|港配|台配(?:版)?|台语|普通话|国语(?:版|配音)?|粤语(?:版|配音)?|日语(?:版|配音)|英语版|原声|原版)[\\])）］]，中英文圆方括号均匹配。\n设为空值可禁用', accessor: 'titleNoiseFilter' },
       'ANIME_TITLE_SIMPLIFIED': { category: 'match', type: 'boolean', description: '搜索的剧名标题自动繁转简', accessor: 'animeTitleSimplified' },
       'TITLE_TO_CHINESE': { category: 'match', type: 'boolean', description: '外语标题转换中文开关', accessor: 'titleToChinese' },
       'TITLE_MAPPING_TABLE': { category: 'match', type: 'map', description: '本机剧名映射表，用于自动匹配、FongMi、收藏时替换标题进行搜索。精确标题优先；未命中时会忽略标题尾部括号年份再匹配（如“变形金刚3：月黑之时(2011)”可命中“变形金刚3：月黑之时”）。本机规则优先于远程规则。格式：原始标题->映射标题;原始标题->映射标题;...，例如："唐朝诡事录->唐朝诡事录之西行;国色芳华->锦绣芳华"', accessor: 'titleMappingTable' },
