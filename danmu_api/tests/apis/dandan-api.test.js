@@ -6,11 +6,12 @@ dotenv.config();
 
 import test from 'node:test';
 import assert from 'node:assert';
-import { extractTitleSeasonEpisode, buildSearchAnimeUrl, matchSeason, matchAniAndEp, fallbackMatchAniAndEp, resolveTitlePreference, filterSameEpisodeTitle, buildBangumiData, resolveEpisodeCount, applyEpisodeTitleFilter, filterEpisodesByTitle, withAvailableEpisodeCount, buildMatchScoring } from '../../apis/dandan-api.js';
-import { getSearchCache, setSearchCache } from '../../utils/cache-util.js';
+import { extractTitleSeasonEpisode, buildSearchAnimeUrl, matchSeason, matchAniAndEp, fallbackMatchAniAndEp, resolveTitlePreference, filterSameEpisodeTitle, buildBangumiData, resolveEpisodeCount, applyEpisodeTitleFilter, filterEpisodesByTitle, withAvailableEpisodeCount, buildMatchScoring, getComment } from '../../apis/dandan-api.js';
+import { getSearchCache, setSearchCache, addEpisode } from '../../utils/cache-util.js';
 import { addFavorite, removeFavorite, saveFavorites } from '../../utils/favorite-util.js';
 import { Globals, globals } from '../../configs/globals.js';
 import { normalizeTitleForMatch } from '../../utils/common-util.js';
+import { getSourceByKey } from '../../sources/registry.js';
 import { urlPrefix } from '../helpers/context.js';
 
 test('buildSearchAnimeUrl should preserve special characters in keyword', async () => {
@@ -597,4 +598,65 @@ test('matchAniAndEp 剧集模式记录无匹配集数的候选', async () => {
   const candidate = result.candidates.find(item => item.stage === '无匹配集数');
   assert.ok(candidate, '无匹配集数的候选应带阶段出现');
   assert.equal(candidate.detail, '');
+});
+
+test('getComment 合并弹幕标签使用平台标识', async (t) => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  Globals.animes = [];
+  Globals.episodeIds = [];
+  Globals.episodeNum = 10001;
+  Globals.commentCache = new Map();
+
+  const pairs = [
+    { key: 'bilibili', platform: 'bilibili1', time: 1 },
+    { key: 'tencent', platform: 'qq', time: 2 },
+    { key: 'iqiyi', platform: 'qiyi', time: 3 },
+    { key: 'migu', platform: 'migu', time: 4 },
+  ];
+  for (const { key, time } of pairs) {
+    const source = getSourceByKey(key);
+    const originalDanmu = source.getEpisodeDanmu;
+    const originalFormat = source.formatComments;
+    t.after(() => {
+      source.getEpisodeDanmu = originalDanmu;
+      source.formatComments = originalFormat;
+    });
+    source.getEpisodeDanmu = async () => [{ content: key }];
+    source.formatComments = () => [{ p: `${time},1,16777215`, m: `${key}弹幕` }];
+  }
+
+  const mergedUrl = pairs.map(({ key }) => `${key}:ID_${key}`).join('$$$');
+  const episode = addEpisode(mergedUrl, '【bilibili1＆qq＆qiyi＆migu】 平台标签测试');
+  const response = await getComment(`/api/v2/comment/${episode.id}`, 'json', false);
+  const body = await response.json();
+
+  assert.deepEqual(body.comments.map(item => item.p.split(',')[3]), pairs.map(({ platform }) => `[${platform}]`));
+});
+
+test('getComment 合并弹幕标签保留韩剧TV显示标签', async (t) => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  Globals.animes = [];
+  Globals.episodeIds = [];
+  Globals.episodeNum = 10001;
+  Globals.commentCache = new Map();
+
+  const hanjutv = getSourceByKey('hanjutv');
+  const migu = getSourceByKey('migu');
+  const originals = [
+    [hanjutv, 'getEpisodeDanmu', hanjutv.getEpisodeDanmu],
+    [hanjutv, 'formatComments', hanjutv.formatComments],
+    [migu, 'getEpisodeDanmu', migu.getEpisodeDanmu],
+    [migu, 'formatComments', migu.formatComments],
+  ];
+  t.after(() => originals.forEach(([source, method, original]) => { source[method] = original; }));
+  hanjutv.getEpisodeDanmu = async () => [{ content: '韩剧弹幕' }];
+  hanjutv.formatComments = () => [{ p: '1,1,16777215', m: '韩剧弹幕' }];
+  migu.getEpisodeDanmu = async () => [{ content: '咪咕弹幕' }];
+  migu.formatComments = () => [{ p: '2,1,16777215', m: '咪咕弹幕' }];
+
+  const episode = addEpisode('hanjutv:tv:123$$$migu:ID_MIGU', '【极速版＆migu】 显示标签测试');
+  const response = await getComment(`/api/v2/comment/${episode.id}`, 'json', false);
+  const body = await response.json();
+
+  assert.deepEqual(body.comments.map(item => item.p.split(',')[3]), ['[极速版]', '[migu]']);
 });

@@ -397,11 +397,35 @@ test('merge mergeLinkEntry 拼接复合 URL 并在标题标签中追加来源', 
   assert.strictEqual(second.title, '【qq&aiyifan&dandan】 倚天屠龙记之九阳神功(普通话版)', '标题标签继续追加');
 
   const noTag = mergeLinkEntry(target, { url: 'u3', title: '720P' }, 'migu', 'tencent');
-  assert.strictEqual(noTag.title, '【qq&migu】 倚天屠龙记之九阳神功(普通话版)', '副源标题无标签时使用来源名');
+  assert.strictEqual(noTag.title, '【qq&migu】 倚天屠龙记之九阳神功(普通话版)', '副源标题无标签时使用平台名');
 
   const mismatched = mergeLinkEntry(target, { url: 'u4', title: '【other】 720P' }, 'migu', 'tencent');
   assert.strictEqual(mismatched.title, '【qq&other】 倚天屠龙记之九阳神功(普通话版)', '标题标签以副源链接自带标签优先');
 });
+
+test('merge mergeLinkEntry 副源标签在所有来源使用平台标识口径', () => {
+  const target = { url: 'https://v.qq.com/x/cover/abc/1.html', title: '【qq】 测试剧 第1集' };
+  const aliasSources = [
+    ['bilibili', 'bilibili1'],
+    ['tencent', 'qq'],
+    ['iqiyi', 'qiyi'],
+  ];
+  for (const [source, platform] of aliasSources) {
+    const tagged = mergeLinkEntry(target, { url: 'u1', title: `【${platform}】 第1集` }, source, 'tencent');
+    assert.strictEqual(tagged.title, `【qq&${platform}】 测试剧 第1集`, `${source} 自带平台标签完整保留`);
+    const untagged = mergeLinkEntry(target, { url: 'u2', title: '第1集' }, source, 'tencent');
+    assert.strictEqual(untagged.title, `【qq&${platform}】 测试剧 第1集`, `${source} 无标签时按平台名换算`);
+  }
+  for (const source of ['migu', 'dandan', 'youku', 'bahamut', 'animeko', 'renren', 'aiyifan']) {
+    const tagged = mergeLinkEntry(target, { url: 'u3', title: `【${source}】 第1集` }, source, 'tencent');
+    assert.strictEqual(tagged.title, `【qq&${source}】 测试剧 第1集`, `${source} 自带标签保留`);
+    const untagged = mergeLinkEntry(target, { url: 'u4', title: '第1集' }, source, 'tencent');
+    assert.strictEqual(untagged.title, `【qq&${source}】 测试剧 第1集`, `${source} 无标签时保持同名平台标识`);
+  }
+  const midTag = mergeLinkEntry(target, { url: 'u5', title: '前缀【qq】 第1集' }, 'bilibili', 'tencent');
+  assert.strictEqual(midTag.title, '【qq&bilibili1】 测试剧 第1集', '中段标签不作为副源标签，仍按源名换算平台名');
+});
+
 test('merge findSecondaryMatches 英文别名中的独立 I 不作季度标记', () => {
   Globals.init({ LOG_LEVEL: 'error' });
   const buildAnime = (animeId, animeTitle, source, aliases) => ({
@@ -1340,6 +1364,85 @@ test('applyMergeLogic 登记源合并明细供接口详情展示', async () => {
   assert.match(change.summary, /3 条候选合并为 2 条/);
   assert.ok(change.table.rows.some(row => String(row.结果).includes('副源')), '合并项应列出副源');
   assert.ok(change.table.rows.some(row => String(row.结果).includes('已并入')), '被消费的原始条目应说明去向');
+});
+
+test('merge applyMergeLogic 集标题冗余剧名后的开头数字解析为集号', async () => {
+  Globals.init({ LOG_LEVEL: 'error', MERGE_SOURCE_PAIRS: 'migu&bilibili' });
+  const buildAnime = (animeId, animeTitle, source, titles) => ({
+    animeId,
+    bangumiId: String(animeId),
+    animeTitle,
+    aliases: [],
+    source,
+    type: 'tvseries',
+    typeDescription: 'TV动画',
+    startDate: '2025-10-05T00:00:00.000Z',
+    links: titles.map((title, i) => ({ title, url: `${source}:${animeId}:${i}` })),
+    episodeCount: titles.length,
+  });
+  const themes = [
+    '开始', '爆破', '侵蚀', '抢夺', '坠落', '囚禁', '惩罚', '宴请', '中毒', '消失',
+    '腐坏', '冲撞', '破灭', '轰雷', '照耀', '奔逃', '追逐', '射击', '抉择', '预兆',
+    '满溢', '复仇', '摧毁', '崩溃', '起始', '集结', '游戏', '狂暴', '欺骗', '令行',
+    '折磨', '超越', '实现', '潜入', '连接', '聚合', '改写', '矫正', '制裁', '创造',
+    '觉醒', '吞噬', '诀别', '抹去', '致幻', '复苏', '挽救', '安息', '忆起', '想象',
+  ];
+
+  // 主源 migu 集标题带冗余剧名前缀且集号为开头数字（如《假面骑士ZZZ（普通话）》01开始），
+  // 副源 bilibili 按第 N 话编号，两侧同集号主题词一致
+  const miguTitles = themes.map((theme, i) => `【migu】 《假面骑士ZZZ（普通话）》${String(i + 1).padStart(2, '0')}${theme}`);
+  const biliTitles = themes.map((theme, i) => `【bilibili1】 第${i + 1}话 ${theme}`);
+  const primary   = buildAnime(1, '假面骑士ZZZ（普通话）(2025)【少儿】from migu', 'migu', miguTitles);
+  const secondary = buildAnime(2, '假面骑士ZZZ（中配）(2025)【动漫】from bilibili', 'bilibili', biliTitles);
+
+  Globals.animes = [primary, secondary];
+  await applyMergeLogic([primary, secondary]);
+
+  const merged = Globals.animes.find((anime) => String(anime.animeTitle).includes('from migu&bilibili'));
+  assert.notStrictEqual(merged, undefined, '产生合并条目');
+  assert.strictEqual(merged.links.length, 50, '50 集全部对齐，无补全条目混入');
+  assert.strictEqual(merged.links.filter((link) => String(link.url).includes('$$$')).length, 50, '副源 50 集全部按同集号并入');
+  assert.strictEqual(
+    merged.links.some((link) => /【bilibili】\s*【bilibili1】/.test(String(link.title))),
+    false, '并入集标题不出现双来源标识',
+  );
+  const first = merged.links[0];
+  assert.match(String(first.title), /《假面骑士ZZZ（普通话）》01开始/, '首集保持主源标题');
+  assert.strictEqual(String(first.url), 'migu:1:0$$$bilibili:2:0', '首集并入副源第 1 话');
+  const last = merged.links.at(-1);
+  assert.strictEqual(String(last.url), 'migu:1:49$$$bilibili:2:49', '尾集并入副源第 50 话');
+});
+
+test('merge applyMergeLogic 副源平台标签落单集保留原标题不叠加同源前缀', async () => {
+  Globals.init({ LOG_LEVEL: 'error', MERGE_SOURCE_PAIRS: 'dandan&bilibili' });
+  const buildAnime = (animeId, source, titles) => ({
+    animeId,
+    bangumiId: String(animeId),
+    animeTitle: `标签叠加测试(2026)【TV动画】from ${source}`,
+    aliases: [],
+    source,
+    type: 'tvseries',
+    typeDescription: 'TV动画',
+    startDate: '2026-01-01T00:00:00.000Z',
+    links: titles.map((title, i) => ({ title, url: `${source}:${animeId}:${i}` })),
+    episodeCount: titles.length,
+  });
+
+  // 副源集标题自带平台标识【bilibili1】（见 ALLOWED_PLATFORMS），落单补全不叠加【bilibili】前缀
+  const primary = buildAnime(1, 'dandan', Array.from({ length: 8 }, (_, i) => `【dandan】 第${i + 1}集 内容${i + 1}`));
+  const secondary = buildAnime(2, 'bilibili', Array.from({ length: 11 }, (_, i) => `【bilibili1】 第${i + 1}话 内容${i + 1}`));
+
+  Globals.animes = [primary, secondary];
+  await applyMergeLogic([primary, secondary]);
+
+  const merged = Globals.animes.find((anime) => String(anime.animeTitle).includes('from dandan&bilibili'));
+  assert.notStrictEqual(merged, undefined, '产生合并条目');
+  const tailLinks = merged.links.filter((link) => /第(9|10|11)话/.test(String(link.title)));
+  assert.strictEqual(tailLinks.length, 3, '副源多出的三话落单补全');
+  assert.ok(
+    tailLinks.every((link) => /^【bilibili1】/.test(String(link.title))),
+    '落单集保持副源平台标识，不叠加第二处来源前缀',
+  );
 });
 
 
