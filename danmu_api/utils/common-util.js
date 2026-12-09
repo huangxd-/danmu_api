@@ -75,6 +75,127 @@ export function extractYear(animeTitle) {
   return match ? parseInt(match[1]) : null;
 }
 
+// 语言版本词表：中文配音分组、字幕标识与日文音轨标识，bangumi-data 站点分发与标题标注共用同一份定义
+export const LANG_CN_MANDARIN = '普通[话話]|[国國][语語]|中文配音|中配|中文';
+export const LANG_CN_CANTONESE = '[粤粵][语語]配音|[粤粵]配|[粤粵][语語]';
+export const LANG_CN_TAIWANESE = '[台臺]配|[台臺][语語]';
+export const LANG_CN_HONGKONG = '港配|港[语語]';
+export const LANG_CN_SUBTITLE = '字幕|助[听聽]';
+export const LANG_JP_SOURCE = '日[语語]|日配|原版|原[声聲]';
+
+// 日文配音版本标识：不含原始音轨
+const LANG_JP_DUB = '日[语語]配音|日配';
+
+// 完整版本标识正则：含字幕、助听与裸「日语/中文」等词，用于识别站点配音版本名
+export const LANGUAGE_VERSION_REGEX = new RegExp(
+  `(?:${LANG_CN_MANDARIN}|${LANG_CN_CANTONESE}|${LANG_CN_TAIWANESE}|${LANG_CN_HONGKONG}|${LANG_CN_SUBTITLE}|${LANG_JP_SOURCE})(?:版)?`
+);
+
+// 标题标注专用词表：只收明确版本词，避免剧情标题里的「日语」「国语」等普通词被误判为版本
+const DUB_VERSION_LABEL_PATTERN = /(普通[话話]|[国國][语語](?:版|配音)|中文配音|中配(?:版)?|[粤粵][语語](?:版|配音)|[粤粵]配|[台臺][语語](?:版|配音)|[台臺]配|港配|港[语語](?:版|配音)|日[语語](?:配音|版)|日配|原版|原[声聲])/;
+
+// 提取标题中的配音版本标识（如「中配」「普通话」「日语版」），未标注时返回 null
+export function extractDubVersionLabel(title) {
+  const match = String(title || '').match(DUB_VERSION_LABEL_PATTERN);
+  return match ? match[0] : null;
+}
+
+// 平台报文标注了配音版本而标题未标注时，把标注补进标题；两处均已标注或平台未标注时保持原样
+export function withDubVersionLabel(title, platformText) {
+  const current = extractDubVersionLabel(title);
+  const platform = extractDubVersionLabel(platformText);
+  if (current || !platform) return title;
+  return `${String(title || '').trim()}（${platform}）`;
+}
+
+// 去掉标题中的配音版本标注，保留其余文字；未标注时原样返回
+export function stripDubVersionLabel(title) {
+  const text = String(title || '');
+  const label = extractDubVersionLabel(text);
+  if (!label) return text.trim();
+  return text.replace(label, '').replace(/[（(]\s*[)）]/g, '').replace(/\s{2,}/g, ' ').trim();
+}
+
+// 配音版本标识及其正则：合并判定按语言归一，普通话与国语同为国语，港配与粤语同为粤语
+const LANG_DUB_LABELS = [
+  { label: '国语', source: LANG_CN_MANDARIN },
+  { label: '粤语', source: `${LANG_CN_CANTONESE}|${LANG_CN_HONGKONG}` },
+  { label: '台配', source: LANG_CN_TAIWANESE },
+  { label: '日语', source: LANG_JP_DUB },
+].map(({ label, source }) => ({ label, regex: new RegExp(source) }));
+
+/**
+ * 配音版本标识的归一名称，供源合并的版本隔离使用（合并未配置时不参与流程）
+ * @param {string} title - 条目标题
+ * @returns {string|null} 国语 / 粤语 / 台配 / 日语，无配音标识时为 null
+ */
+export function getDubVersionLabel(title) {
+  const text = String(title || '');
+  for (const { label, regex } of LANG_DUB_LABELS) {
+    if (regex.test(text)) return label;
+  }
+  return null;
+}
+
+// 展示名称：版本标识统一加「版」后缀
+const DUB_DISPLAY_LABELS = { 国语: '国语版', 粤语: '粤语版', 台配: '台配版', 日语: '日语版' };
+
+// 原始音轨标识：只去掉标识，不追加版本名
+const DUB_SOURCE_PATTERN = /原版|原[声聲]/;
+
+// 版本标识的书写形态词表：由语言词表组合，覆盖中配、国配、粤配、台配、日配与原始音轨
+const DUB_LABEL_TERMS = `(?:${LANG_CN_MANDARIN}|[国國]配|${LANG_CN_CANTONESE}|${LANG_CN_HONGKONG}|${LANG_CN_TAIWANESE}|${LANG_JP_DUB}|日[语語]|原版|原[声聲])`;
+
+// 括号内整体为版本标识（（中配）、（粤语版）、[日语版]），括号内有其它文字时不处理
+const DUB_LABEL_ENCLOSED = new RegExp(`[（(\\[]\\s*(${DUB_LABEL_TERMS})(?:版|配音)?\\s*[）)\\]]`, 'g');
+
+// 标题末尾空格后的版本标识，版本后允许跟地区括号（「 粤配版（港澳台）」）
+const DUB_LABEL_TRAILING = new RegExp(`\\s+(${DUB_LABEL_TERMS})(?:版|配音)?((?:（[^）]*）|\\([^)]*\\))?)$`);
+
+/**
+ * 把标题中的配音版本标识统一为全角括号加「版」后缀（如「（国语版）」）
+ * 只处理括号内整体为版本标识或标题末尾空格后的标识，原始音轨只去掉标识不追加；
+ * 正文中的同名文字不改写，重复调用结果不变
+ * @param {string} title - 条目标题
+ * @returns {string} 统一格式的标题
+ */
+export function formatDubVersionTitle(title) {
+  const text = String(title || '');
+  let label = null;
+
+  const identify = candidate => {
+    const dub = getDubVersionLabel(candidate);
+    if (dub) return dub;
+    // 「国配」是国语配音的简称，与中配同为国语
+    if (/[国國]配/.test(candidate)) return '国语';
+    // 「日语版」「日语」是语言标识：日番是原始音轨，美国电影的「日语」是日语配音，展示上都归为日语
+    if (/日[语語]/.test(candidate)) return '日语';
+    return DUB_SOURCE_PATTERN.test(candidate) ? '原声' : null;
+  };
+
+  let cleaned = text.replace(DUB_LABEL_ENCLOSED, match => {
+    const inner = match.replace(/^[（(\\[]/, '').replace(/[）)\\]]$/, '');
+    const found = identify(inner);
+    if (!found) return match;
+    label = label || found;
+    return '';
+  });
+  cleaned = cleaned.replace(/[（(]\s*[)）]/g, '').replace(/\s{2,}/g, ' ').trim();
+
+  const trailing = cleaned.match(DUB_LABEL_TRAILING);
+  if (trailing) {
+    const found = identify(trailing[1]);
+    if (found) {
+      label = label || found;
+      cleaned = cleaned.replace(DUB_LABEL_TRAILING, trailing[2] || '').trim();
+    }
+  }
+
+  if (!label) return text;
+  if (label === '原声') return cleaned;
+  return `${cleaned}（${DUB_DISPLAY_LABELS[label] || label}）`;
+}
+
 export function convertChineseNumber(chineseNumber) {
   // 如果是阿拉伯数字，直接转换
   if (/^\d+$/.test(chineseNumber)) {
