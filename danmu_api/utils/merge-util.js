@@ -4,6 +4,7 @@ import { log as baseLog } from './log-util.js';
 import { addAnime } from './cache-util.js';
 import { simplized } from '../utils/zh-util.js';
 import { stripNonTitleChars, convertChineseNumber } from '../utils/common-util.js';
+import { platformKey, sourceKey } from './platform-util.js';
 
 // ==============================================================================
 //  源合并处理工具 (merge-util.js)
@@ -218,7 +219,7 @@ const RegexStore = {
         SEASON_MATCH:        /(?:^|\s)(?:第|S)\s*(\d+)\s*[季S]/i,
         NUM_STRATEGY_A:      /(?:第|s)\s*(\d+)\s*[季s]\s*(?:第|ep|e)\s*(\d+)/i,
         NUM_STRATEGY_B:      /(?:ep|e|vol|episode|chapter|no|part|第)\s*(\d+(\.\d+)?)(?:\s*[话話集])?(?!\s*[季期部])/i,
-        NUM_STRATEGY_C:      /(?:^|\s)(?:第)?(\d+(\.\d+)?)(?:话|集|\s|$)/,
+        NUM_STRATEGY_C:      /(?:^|\s|[》」』）)】])(?:第)?(\d+(\.\d+)?)(?:话|集|\s|$|(?![季期部])[\u4e00-\u9fa5])/,
         DANDAN_IGNORE:       /^[SC]\d+/i,
         MAP_EXCLUDE_KEYWORDS:/(?:^|\s)(?:PV|OP|ED|SP|Special|Drama|OAD|OVA|Opening|Ending|特番|特典|Behind\s+the\s+Scenes|Making|Interview)(?:\s|$|[:：])/i,
         SINK_TITLE_STRICT:   /^(?:S\d+|C\d+|SP\d*|OP\d*|ED\d*|PV\d*|Trailers?|Interview|Making|特番|特典)(?:\s|$|[:：.\-]|\u3000)/i
@@ -314,6 +315,17 @@ const SpecialSeriesRegistry = [
 // ==============================================================================
 // [L4] 基础文本处理层 (Foundation Text Utilities)
 // ==============================================================================
+
+/**
+ * 提取集标题开头的【】标签内容
+ * 集标题标签携带平台标识（如【bilibili1】【qq】，见 ALLOWED_PLATFORMS），供标签判重与合并标签拼接使用
+ * @param {string} title - 集标题
+ * @returns {string} 开头标签内容，无开头【】标签时返回空字符串
+ */
+function extractLeadTitleTag(title) {
+    const match = String(title || '').match(/^【([^】]+)】/);
+    return match ? match[1].trim() : '';
+}
 
 /**
  * 转义正则表达式特殊字符
@@ -1713,7 +1725,9 @@ function createNewLink(item, sourceName) {
         if (!/^https?:\/\//i.test(newUrl)) newUrl = `${sourceName}:${newUrl}`;
     }
     let displayTitle = rawTitle;
-    if (!displayTitle.includes(`【${sourceName}】`)) displayTitle = `【${sourceName}】 ${displayTitle}`;
+    // 开头【】标签携带平台标识（如【bilibili1】对应 bilibili 源），还原出的源名与目标来源一致时保留原标题
+    const leadTag = extractLeadTitleTag(displayTitle);
+    if (!leadTag || sourceKey(leadTag) !== sourceName) displayTitle = `【${sourceName}】 ${displayTitle}`;
     return { title: displayTitle, url: newUrl, name: rawTitle };
 }
 
@@ -2548,9 +2562,9 @@ export function mergeLinkEntry(targetLink, sourceLink, secSource, currentPrimary
 
     let title = targetLink.title;
     if (title) {
-        let sLabel = secSource;
-        const sMatch = String(sourceLink.title || '').match(/^【([^】\d]+)(?:\d*)】/);
-        if (sMatch) sLabel = sMatch[1].trim();
+        // 集标题标签使用平台标识口径：副源自带标签优先，无标签时由源名换算平台名
+        let sLabel = extractLeadTitleTag(sourceLink.title);
+        if (!sLabel) sLabel = platformKey(secSource);
         title = title.replace(/^【([^】]+)】/, (m, content) => `【${content}${DISPLAY_CONNECTOR}${sLabel}】`);
     }
     return { url, title };
