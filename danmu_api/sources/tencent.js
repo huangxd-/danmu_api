@@ -697,10 +697,8 @@ export default class TencentSource extends BaseSource {
           if (links.length > 0) {
             // 从第一集的各个标题字段中提取版本信息（如 [特别版]），任一字段带标记即可命中
             const firstEpTitle = [eps[0].playTitle, eps[0].unionTitle, eps[0].title].filter(Boolean).join(' ') || `第1集`;
-            let displayTitle = anime.title;
-
             // 腾讯把多语言版本写在集标题里（「假面骑士ZZZ[日语版] 第01话」），标题未标注时据此补版本
-            displayTitle = withDubVersionLabel(anime.title, firstEpTitle);
+            const displayTitle = withDubVersionLabel(anime.title, firstEpTitle);
 
             // 将字符串mediaId转换为数字ID (使用哈希函数)
             const numericAnimeId = convertToAsciiSum(anime.mediaId);
