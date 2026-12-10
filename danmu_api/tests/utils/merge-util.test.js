@@ -403,6 +403,7 @@ test('merge applyMergeLogic 剧场版内的 OVA 独立后续并入同名续作',
       `O${index} 对应续作第 0${index} 集`);
   }
 });
+
 const buildMappingAnime = (animeId, animeTitle, source, count, typeDescription = 'TV动画') => ({
   animeId,
   bangumiId: String(animeId),
