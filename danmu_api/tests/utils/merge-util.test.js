@@ -364,6 +364,7 @@ test('merge applyMergeLogic 集对齐不绕过年份校验', async () => {
   );
   assert.strictEqual(Globals.animes.length, 2, '未产生合并条目');
 });
+
 test('merge applyMergeLogic 剧场版内的 OVA 独立后续并入同名续作', async () => {
   Globals.init({ LOG_LEVEL: 'error', MERGE_SOURCE_PAIRS: 'dandan&renren' });
   // 剧场版条目只有一个正片行，其余 O1~O5 是刮削时并入的独立后续，需与同名续作的分集逐条对齐
@@ -413,6 +414,7 @@ const buildMappingAnime = (animeId, animeTitle, source, count, typeDescription =
   startDate: '2020-01-01T00:00:00.000Z',
   links: Array.from({ length: count }, (_, index) => ({ title: `第${index + 1}集`, url: `https://example.com/${source}/${animeId}/${index + 1}` })),
 });
+
 test('merge findSecondaryMatches 合并映射表把副源续作并入指定主源季', async () => {
   const main = buildMappingAnime(930101, '测试剧(2020)【TV动画】from dandan', 'dandan', 12);
   const second = buildMappingAnime(930102, '测试剧 第二季(2022)【TV动画】from renren', 'renren', 12);
@@ -430,6 +432,7 @@ test('merge findSecondaryMatches 合并映射表把副源续作并入指定主�
   await applyMergeLogic([main, second]);
   assert.ok(Globals.animes.some(anime => String(anime.animeTitle).includes('from dandan&renren')), '产生合并条目');
 });
+
 test('merge findSecondaryMatches 阻断映射表阻止副源 OVA 并入正片', () => {
   const tv = buildMappingAnime(930201, '测试剧(2020)【TV动画】from dandan', 'dandan', 12);
   const ova = buildMappingAnime(930202, '测试剧 OVA(2020)【OVA】from bilibili', 'bilibili', 2, 'OVA');

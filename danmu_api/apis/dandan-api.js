@@ -2106,7 +2106,7 @@ function findCrossSeasonEpisodeMap(searchData, title, year, season, episode, pla
           || (existingOversized && !oversized)
           || (existingOversized === oversized && existing.recap && !recap)
           || (existingOversized === oversized && existing.recap === recap && filteredEpisodes.length > existing.episodes.length)
-          // 同档同集数时按偏好平台匹配度择优，使合并了更多配置源的条目优先
+          // 同档同集数时按偏好平台匹配度择优，得分更高的条目优先
           || (existingOversized === oversized && existing.recap === recap && filteredEpisodes.length === existing.episodes.length
             && scoreAnimePlatform(anime, platform, null, false) > scoreAnimePlatform(existing.anime, platform, null, false));
         if (better) {
