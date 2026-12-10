@@ -371,6 +371,7 @@ export default class TencentSource extends BaseSource {
    *   再追加 video_subtitle 作为集标题（已包含时跳过）
    *
    * @param {object} ep allEpisodes 中的分集对象
+   * @param {string} [animeTitle] 条目标题，提供时剥离集标题开头的剧名与版本标注
    * @returns {string} 组装后的标题，全部字段缺失时返回空串
    */
   buildEpisodeTitle(ep, animeTitle = '') {
