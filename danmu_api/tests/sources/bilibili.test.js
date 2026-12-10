@@ -301,7 +301,7 @@ test('BilibiliSource should map comment like counts', () => {
   assert.strictEqual(formatted[1].like, 0);
 });
 
-test('BilibiliSource 依据季标题标注配音版本', async () => {
+test('BilibiliSource should label the dub version from the season title', async () => {
   resetSearchState();
   const source = new BilibiliSource();
   const episodes = [{ id: 1719148, title: '1', show_title: '1', aid: 1, cid: 11 }];
@@ -323,7 +323,7 @@ test('BilibiliSource 依据季标题标注配音版本', async () => {
   assert.match(anime.animeTitle, /假面骑士ZZZ（国语版）/, '季标题的配音标注按归一名称进入 animeTitle');
 });
 
-test('BilibiliSource 官方源条目不补配音版本标注', async () => {
+test('BilibiliSource should not label the dub version for non-douban entries', async () => {
   resetSearchState();
   const source = new BilibiliSource();
   const episodes = [{ id: 1719148, title: '1', show_title: '1', aid: 1, cid: 11 }];
@@ -344,7 +344,7 @@ test('BilibiliSource 官方源条目不补配音版本标注', async () => {
   assert.equal(globals.animes[0].animeTitle, '假面骑士ZZZ(2025)【日韩剧】from bilibili');
 });
 
-test('BilibiliSource 预告集排除时正片不被误杀', async () => {
+test('BilibiliSource should keep regular episodes when previews are filtered out', async () => {
   resetSearchState();
   const source = new BilibiliSource();
   const episodes = [
@@ -372,7 +372,7 @@ test('BilibiliSource 预告集排除时正片不被误杀', async () => {
   ]);
 });
 
-test('BilibiliSource 豆瓣链路补充另一配音季的条目', async () => {
+test('BilibiliSource should add the sibling dub season for douban entries', async () => {
   resetSearchState();
   const source = new BilibiliSource();
   const seasons = [{ season_id: 109700, season_title: 'ZZZ' }, { season_id: 109701, season_title: 'ZZZ(中配)' }];
@@ -402,7 +402,7 @@ test('BilibiliSource 豆瓣链路补充另一配音季的条目', async () => {
   assert.match(titles.join('|'), /假面骑士ZZZ\(2025\)/, '另一季标题以去标注标题为基，不带中配字样');
 });
 
-test('BilibiliSource 正片标题含预告二字不被排除', async () => {
+test('BilibiliSource should keep a regular episode whose title contains the preview word', async () => {
   resetSearchState();
   const source = new BilibiliSource();
   const episodes = [
