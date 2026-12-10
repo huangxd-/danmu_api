@@ -4,7 +4,7 @@ import { pipeline } from 'stream/promises';
 import fetch from 'node-fetch';
 import { globals } from '../configs/globals.js';
 import { log } from './log-util.js';
-import { titleMatches, stripNonTitleChars, normalizeTitleForMatch, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle } from './common-util.js';
+import { titleMatches, stripNonTitleChars, normalizeTitleForMatch, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle, LANGUAGE_VERSION_REGEX } from './common-util.js';
 import { simplized } from './zh-util.js';
 
 // =====================
@@ -55,7 +55,6 @@ const CUSTOM_PACKAGE = '@wan0ge/bangumi-data';
 const OFFICIAL_PACKAGE = 'bangumi-data';
 
 // 预编译全局正则表达式
-const VALID_DUB_REGEX = /(?:普通[话話]|[国國][语語]|中文配音|中配|中文|[粤粵][语語]配音|[粤粵]配|[粤粵][语語]|[台臺]配|[台臺][语語]|港配|港[语語]|字幕|助[听聽]|日[语語]|日配|原版|原[声聲])(?:版)?/;
 const SUFFIX_CLEAN_REGEX = /(?:\s+|^)(?:第?\s*(?:\d+|[一二三四五六七八九十]+)\s*[季期部]|season\s*\d+|s\d+|part\s*\d+|act\s*\d+|phase\s*\d+|the\s+final\s+season|(?:movie|film|ova|oad|sp|剧场版|劇場版|续[篇集]|外传)(?![a-z]))|[:：~～]|\s+.*?篇|(?<=\s|^)\d+$/gi;
 const WHITESPACE_REGEX = /\s+/g;
 const COMMA_SPLIT_REGEX = /[,，]/;
@@ -725,7 +724,7 @@ export async function searchBangumiData(keyword, siteKeys) {
         }
     }
 
-    const validDubRegex = VALID_DUB_REGEX;
+    const validDubRegex = LANGUAGE_VERSION_REGEX;
     const results = [];
 
     // 特定站点分发与区域版本/配音版本构建

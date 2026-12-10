@@ -458,3 +458,27 @@ test('tencent 搜索在 boxTitles 含非相关标题时仍按匹配标题识别'
   assert.deepEqual(titles, ['一念永恒 完结季', '一念永恒 第1季']);
   assert.ok(globals.logBuffer.some(entry => entry.message.includes('追加「相关影视」分区中匹配 "一念永恒" 的 1 个项目')));
 });
+
+test('tencent buildEpisodeTitle 条目名称带版本标注时仍剥离剧名', () => {
+  const source = new TencentSource();
+  // 入口归一后的条目名称带（国语版），平台集标题的剧名不带，剧名与版本都不应留在集标题里
+  assert.equal(
+    source.buildEpisodeTitle({ playTitle: '假面骑士加布[日语版] 第01话' }, '假面骑士加布（国语版）'),
+    '第1话',
+  );
+});
+
+test('tencent buildEpisodeTitle 剥离剧名与版本标注', () => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  const source = new TencentSource();
+  // 平台回传的集标题自带剧名与版本标注，剧名与版本由 animeTitle 承载，集标题只保留集号与集名
+  assert.equal(source.buildEpisodeTitle({ playTitle: '假面骑士加布[日语版] 第01话' }, '假面骑士加布'), '第1话');
+  assert.equal(
+    source.buildEpisodeTitle({ playTitle: '假面骑士加布[日语版] 第01话', videoSubtitle: '吃小零食变假面骑士！？' }, '假面骑士加布'),
+    '第1话 吃小零食变假面骑士！？'
+  );
+  // 集标题与传入剧名无关时保持原样
+  assert.equal(source.buildEpisodeTitle({ playTitle: '孤独的美食家 第01话' }, '假面骑士加布'), '孤独的美食家 第1话');
+  // 未传剧名时只按集标题组装
+  assert.equal(source.buildEpisodeTitle({ playTitle: '假面骑士加布[日语版] 第01话' }), '假面骑士加布[日语版] 第1话');
+});

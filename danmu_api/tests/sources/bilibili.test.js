@@ -300,3 +300,134 @@ test('BilibiliSource should map comment like counts', () => {
   assert.strictEqual(formatted[0].like, 12);
   assert.strictEqual(formatted[1].like, 0);
 });
+
+test('BilibiliSource should label the dub version from the season title', async () => {
+  resetSearchState();
+  const source = new BilibiliSource();
+  const episodes = [{ id: 1719148, title: '1', show_title: '1', aid: 1, cid: 11 }];
+  const body = { code: 0, result: { title: '假面骑士ZZZ（中配）', main_section: { episodes } } };
+
+  await withMockFetch(async (url) => {
+    assert.ok(String(url).startsWith(SEASON_URL_PREFIX), `不应请求其它接口: ${url}`);
+    return mockJsonResponse(body, String(url));
+  }, async () => {
+    await source.handleAnimes(
+      [{ mediaId: 'ss109701', title: '假面骑士ZZZ', year: 2025, type: '日韩剧', imageUrl: '', fromDouban: true }],
+      '假面骑士ZZZ',
+      []
+    );
+  });
+
+  const anime = globals.animes[0];
+  assert.ok(anime, '应写入缓存');
+  assert.match(anime.animeTitle, /假面骑士ZZZ（国语版）/, '季标题的配音标注按归一名称进入 animeTitle');
+});
+
+test('BilibiliSource should not label the dub version for non-douban entries', async () => {
+  resetSearchState();
+  const source = new BilibiliSource();
+  const episodes = [{ id: 1719148, title: '1', show_title: '1', aid: 1, cid: 11 }];
+  const body = { code: 0, result: { title: '假面骑士ZZZ（中配）', main_section: { episodes } } };
+
+  await withMockFetch(async (url) => {
+    assert.ok(String(url).startsWith(SEASON_URL_PREFIX), `不应请求其它接口: ${url}`);
+    return mockJsonResponse(body, String(url));
+  }, async () => {
+    await source.handleAnimes(
+      [{ mediaId: 'ss109701', title: '假面骑士ZZZ', year: 2025, type: '日韩剧', imageUrl: '' }],
+      '假面骑士ZZZ',
+      []
+    );
+  });
+
+  // 官方源的条目标题来自平台搜索，标题体系由平台决定，季标题标注不参与
+  assert.equal(globals.animes[0].animeTitle, '假面骑士ZZZ(2025)【日韩剧】from bilibili');
+});
+
+test('BilibiliSource should keep regular episodes when previews are filtered out', async () => {
+  resetSearchState();
+  const source = new BilibiliSource();
+  const episodes = [
+    { id: 3154205, title: '23', show_title: '第23集预告', badge: '预告', section_type: 1, aid: 3, cid: 13 },
+    { id: 2445158, title: '23', show_title: '第23话 摧毁', section_type: 1, aid: 2, cid: 12 },
+    { id: 2445159, title: '24', show_title: '第24话 重逢', section_type: 0, aid: 1, cid: 11 },
+  ];
+  const body = { code: 0, result: { title: '假面骑士ZZZ', main_section: { episodes } } };
+
+  await withMockFetch(async (url) => {
+    assert.ok(String(url).startsWith(SEASON_URL_PREFIX), `不应请求其它接口: ${url}`);
+    return mockJsonResponse(body, String(url));
+  }, async () => {
+    await source.handleAnimes(
+      [{ mediaId: 'ss109700', title: '假面骑士ZZZ', year: 2025, type: '日韩剧', imageUrl: '' }],
+      '假面骑士ZZZ',
+      []
+    );
+  });
+
+  // section_type=1 但标题不是预告的条目保留，避免把正片当预告过滤
+  assert.deepStrictEqual(globals.animes[0].links.map(link => link.title), [
+    '【bilibili1】 第23话 摧毁',
+    '【bilibili1】 第24话 重逢',
+  ]);
+});
+
+test('BilibiliSource should add the sibling dub season for douban entries', async () => {
+  resetSearchState();
+  const source = new BilibiliSource();
+  const seasons = [{ season_id: 109700, season_title: 'ZZZ' }, { season_id: 109701, season_title: 'ZZZ(中配)' }];
+  const mainEpisodes = [{ id: 1, title: '1', show_title: '第1话 开始', aid: 1, cid: 1 }];
+  const siblingEpisodes = [{ id: 2, title: '1', show_title: '第1话 开始', aid: 2, cid: 2 }];
+
+  await withMockFetch(async (url) => {
+    const target = String(url);
+    if (target.includes('season_id=109701')) {
+      return mockJsonResponse({ code: 0, result: { title: '假面骑士ZZZ（中配）', seasons, episodes: mainEpisodes } }, target);
+    }
+    if (target.includes('season_id=109700')) {
+      return mockJsonResponse({ code: 0, result: { title: '假面骑士ZZZ', seasons, episodes: siblingEpisodes } }, target);
+    }
+    return mockJsonResponse({}, target);
+  }, async () => {
+    await source.handleAnimes(
+      [{ mediaId: 'ss109701', title: '假面骑士ZZZ', year: 2025, type: '日韩剧', imageUrl: '', fromDouban: true }],
+      '假面骑士ZZZ',
+      []
+    );
+  });
+
+  const titles = globals.animes.map(anime => anime.animeTitle);
+  assert.equal(titles.length, 2, '两个配音季都作为候选');
+  assert.match(titles.join('|'), /假面骑士ZZZ（国语版）/);
+  assert.match(titles.join('|'), /假面骑士ZZZ\(2025\)/, '另一季标题以去标注标题为基，不带中配字样');
+});
+
+test('BilibiliSource should keep a regular episode whose title contains the preview word', async () => {
+  resetSearchState();
+  const source = new BilibiliSource();
+  const episodes = [
+    { id: 1, title: '23', show_title: '第23话 预告成真', section_type: 0, badge: '会员', aid: 1, cid: 11 },
+    { id: 2, title: '24', show_title: '第24话 预告片风波', section_type: 1, badge: '', aid: 2, cid: 12 },
+    { id: 3, title: '25', show_title: '来自杀手的预告', section_type: 1, badge: '', aid: 3, cid: 13 },
+    { id: 4, title: '26', show_title: '第25集预告', section_type: 1, badge: '', aid: 4, cid: 14 },
+  ];
+  const body = { code: 0, result: { title: '测试剧', main_section: { episodes } } };
+
+  await withMockFetch(async (url) => {
+    assert.ok(String(url).startsWith(SEASON_URL_PREFIX), `不应请求其它接口: ${url}`);
+    return mockJsonResponse(body, String(url));
+  }, async () => {
+    await source.handleAnimes(
+      [{ mediaId: 'ss1', title: '测试剧', year: 2025, type: '日韩剧', imageUrl: '' }],
+      '测试剧',
+      []
+    );
+  });
+
+  // 正片标题含「预告」二字或以「预告」结尾但非「第N集预告」形态时保留；「第N集预告」才排除
+  assert.deepStrictEqual(globals.animes[0].links.map(link => link.title), [
+    '【bilibili1】 第23话 预告成真',
+    '【bilibili1】 第24话 预告片风波',
+    '【bilibili1】 来自杀手的预告',
+  ]);
+});

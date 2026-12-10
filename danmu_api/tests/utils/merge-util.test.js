@@ -1342,4 +1342,41 @@ test('applyMergeLogic 登记源合并明细供接口详情展示', async () => {
   assert.ok(change.table.rows.some(row => String(row.结果).includes('已并入')), '被消费的原始条目应说明去向');
 });
 
+test('merge cleanText 括号形态的各种版本写法清洗一致', () => {
+  const normalized = cleanText('假面骑士ZZZ（国语版）');
+  assert.equal(normalized, cleanText('假面骑士ZZZ（国语）'), '（国语版）与（国语）清洗一致');
+  assert.equal(normalized, cleanText('假面骑士ZZZ（中配）'), '与（中配）清洗一致');
+  assert.equal(normalized, cleanText('假面骑士ZZZ（普通话）'), '与（普通话）清洗一致');
+  assert.equal(cleanText('假面骑士ZZZ（日语版）'), cleanText('假面骑士ZZZ（日配）'), '日语版与日配清洗一致');
+  // 空格写法清洗后少一个分隔空格，归一后写法收敛为括号形态，比较文本与来源格式无关
+  assert.notEqual(cleanText('假面骑士ZZZ 国语'), normalized, '空格写法与括号形态的清洗文本不同');
+});
 
+test('merge applyMergeLogic 主副源标题带配音版本标注仍按合并组并入', async () => {
+  Globals.init({ LOG_LEVEL: 'error', MERGE_SOURCE_PAIRS: 'bilibili&tencent' });
+  const buildAnime = (animeId, animeTitle, source, titles) => ({
+    animeId,
+    bangumiId: String(animeId),
+    animeTitle,
+    aliases: [],
+    source,
+    type: 'tvseries',
+    typeDescription: '日韩剧',
+    startDate: '2025-01-01T00:00:00.000Z',
+    links: titles.map((title, i) => ({ title, url: `${source}:${animeId}:${i}` })),
+    episodeCount: titles.length,
+  });
+  // 两个源都带同一配音版本标注，合并分组不受标题后缀影响
+  const primary = buildAnime(10, '假面骑士ZZZ（国语版）(2025)【日韩剧】from bilibili', 'bilibili',
+    ['【bilibili1】 第1话 开始', '【bilibili1】 第2话 爆破']);
+  const secondary = buildAnime(11, '假面骑士ZZZ（国语版）(2025)【日韩剧】from tencent', 'tencent',
+    ['【tencent】 第1话 开始', '【tencent】 第2话 爆破']);
+  Globals.animes = [primary, secondary];
+
+  await applyMergeLogic([primary, secondary]);
+
+  const merged = Globals.animes.find(anime => String(anime.animeTitle).includes('from bilibili&tencent'));
+  assert.ok(merged, '配音版本标注不阻断按源分组合并');
+  assert.equal(merged.links.length, 2, '集数按主源集数对齐');
+  assert.match(merged.animeTitle, /假面骑士ZZZ（国语版）/, '合并条目标题保留主源版本标注');
+});

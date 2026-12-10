@@ -2,7 +2,7 @@ import BaseSource from './base.js';
 import { globals } from '../configs/globals.js';
 import { log } from "../utils/log-util.js";
 import { buildQueryString, httpGet, httpPost } from "../utils/http-util.js";
-import { printFirst200Chars, titleMatches, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle } from "../utils/common-util.js";
+import { printFirst200Chars, titleMatches, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle, withDubVersionLabel, formatDubVersionTitle } from "../utils/common-util.js";
 import { md5, convertToAsciiSum } from "../utils/codec-util.js";
 import { generateValidStartDate } from "../utils/time-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
@@ -184,6 +184,25 @@ export default class YoukuSource extends BaseSource {
     }
   }
 
+  // 分集接口不返回剧名，剧集 show 详情标题带配音版本标注（如「假面骑士加布 中配版」）；
+  // 豆瓣链路的条目缺少版本标识，只有该链路会额外请求一次
+  async getShowName(showId) {
+    if (!showId) return null;
+    const url = `https://openapi.youku.com/v2/shows/show.json?client_id=53e6cc67237fc59a&package=com.huawei.hwvplayer.youku&show_id=${showId}`;
+    try {
+      const response = await httpGet(url, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
+        }
+      });
+      const data = typeof response?.data === 'string' ? JSON.parse(response.data) : response?.data;
+      return data?.name || null;
+    } catch (error) {
+      log('error', '[youku] 获取剧集标题失败:', error.message);
+      return null;
+    }
+  }
+
   async getEpisodes(id) {
     try {
       log("info", `[youku] 获取分集列表: show_id=${id}`);
@@ -307,11 +326,15 @@ export default class YoukuSource extends BaseSource {
           }
 
           if (links.length > 0) {
+            // 豆瓣链路的条目用剧集标题补配音版本标注，官方源条目标题来自平台搜索，不额外请求
+            const displayTitle = anime.fromDouban
+              ? withDubVersionLabel(anime.title, await this.getShowName(anime.mediaId))
+              : anime.title;
             const numericAnimeId = convertToAsciiSum(anime.mediaId);
             let transformedAnime = {
               animeId: numericAnimeId,
               bangumiId: anime.mediaId,
-              animeTitle: `${anime.title}(${anime.year || 'N/A'})【${anime.type}】from youku`,
+              animeTitle: `${formatDubVersionTitle(displayTitle)}(${anime.year || 'N/A'})【${anime.type}】from youku`,
               type: anime.type,
               typeDescription: anime.type,
               imageUrl: anime.imageUrl,

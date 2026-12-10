@@ -18,7 +18,7 @@ import { filterMappingQualifierCandidates, filterMappingTargetCandidates, resolv
 import { ensureRemoteAutoMatchMapping, getEffectiveAutoMatchMappingRules } from "../utils/auto-match-mapping-url-util.js";
 import { 
   extractEpisodeTitle, stripEpisodePlatform, convertChineseNumber, parseFileName, createDynamicPlatformOrder, normalizeTitleForMatch,
-  extractYear, titleMatches, extractAnimeInfo, extractEpisodeNumberFromTitle, extractSeasonNumberFromAnimeTitle, extractSeasonZeroBaseTitle, extractAnimeTitle
+  extractYear, titleMatches, extractAnimeInfo, extractEpisodeNumberFromTitle, extractSeasonNumberFromAnimeTitle, extractSeasonZeroBaseTitle, extractAnimeTitle, formatDubVersionTitle
 } from "../utils/common-util.js";
 import { getTMDBChineseTitle, getTmdbSeasonBoundaries, resolveRecoveryContext, inspectRecoveryCandidate, isProvenWrongEpisode } from "../utils/tmdb-util.js";
 import { applyMergeLogic, mergeDanmakuList, MERGE_DELIMITER, alignSourceTimelines, sanitizeUrl } from "../utils/merge-util.js";
@@ -491,6 +491,15 @@ function checkEpisodeSatisfied(animesList, querySeason, queryEpisode, requestAni
   return allSatisfied;
 }
 
+// 源返回的条目标题统一配音版本标识：后续匹配、合并、配置项与展示都以归一标题运作
+function normalizeDubVersionOnSourceResult(searchResult) {
+  for (const anime of searchResult?.animes || []) {
+    if (anime.title) anime.title = formatDubVersionTitle(anime.title);
+    if (anime._displayTitle) anime._displayTitle = formatDubVersionTitle(anime._displayTitle);
+    if (Array.isArray(anime.aliases)) anime.aliases = anime.aliases.map(alias => formatDubVersionTitle(alias));
+  }
+}
+
 /**
  * 执行配置数据源的并发请求与解析逻辑
  * 负责将获取的源站数据映射、过滤，并存入目标季度的动漫结果集合中
@@ -517,6 +526,7 @@ async function executeSourceHandlers(resultData, queryTitle, targetAnimesList, r
       continue;
     }
     const searchResult = resultData[key];
+    normalizeDubVersionOnSourceResult(searchResult);
     // 统一通过注册表适配器调用 handleAnimes，消除各源签名差异（vod 遍历、custom 少参等）
     const promise = sourceLogContext.run(meta.logName, () => meta.handleAdapter(meta.instance, searchResult, queryTitle, isolatedAnimes, isolatedDetailStore, targetSeason));
     sourceTasks.push({ key, animes: isolatedAnimes, detailStore: isolatedDetailStore, promise });

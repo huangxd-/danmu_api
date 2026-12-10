@@ -548,7 +548,7 @@ test('resolveTitleNoiseFilter 默认/覆盖/非法回退/显式空值禁用', ()
   try {
     initEnvs({});
     const byDefault = Envs.resolveTitleNoiseFilter();
-    const defaultPattern = String.raw`[（(\[［](?:臻彩|真彩|高清|标清|超清|国配|中配|日配|粤语|原声|台配|无修|未删减|完整版|日语版|国语版|英语版|中字|字幕|助听|原版)[\])）］]`;
+    const defaultPattern = String.raw`[（(\[［](?:臻彩|真彩|高清|标清|超清|无修|未删减|完整版|中字|字幕|助听|国配|中配|日配|粤配|港配|台配(?:版)?|台语|普通话|国语(?:版|配音)?|粤语(?:版|配音)?|日语(?:版|配音)|英语版|原声|原版)[\])）］]`;
     assert.strictEqual(byDefault.source, defaultPattern);
     assert.strictEqual(byDefault.flags, 'gi');
     // 未设置时 accessedEnvVars 记录内置默认规则（与返回的正则同源）
