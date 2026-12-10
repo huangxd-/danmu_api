@@ -365,5 +365,28 @@ test('媒体库标题清理与旧键兼容（离线）', async suite => {
     assert.equal(parsed.outputs.requestTitle, 'Joy of Life');
     assert.equal(parsed.outputs.title, '庆余年');
     assert.equal(parsed.outputs.year, 2019);
+    // 转换开关与结果在步骤输出中直接可见，不必从标题取值反推是否经过 TMDB
+    assert.equal(parsed.outputs.titleToChinese, true);
+    assert.equal(parsed.outputs.convertedTitle, '庆余年');
+    const effect = (parsed.changes || []).find(change => change.config === 'TITLE_TO_CHINESE');
+    // 查询词随处理前标题登记：与标题同走脱敏通道，非管理员视角不会从说明文字反推出标题
+    assert.deepEqual(effect.before, { title: 'Joy of Life', queryTitle: 'Joy of Life' });
+    assert.deepEqual(effect.after, { title: '庆余年' });
+    assert.equal(effect.hit, true);
+    assert.equal('summary' in effect, false);
+    const config = trace.configs.titleToChinese;
+    assert.equal(config.hit, true);
+    assert.equal(config.effectStep, '匹配·文件名解析');
+  });
+
+  await suite.test('关闭外语标题转中文时不登记转换生效', async () => {
+    useAsyncLocalStorage(AsyncLocalStorage);
+    const trace = createTrace('POST', '/api/v2/match');
+    await runWithTrace(trace, () => run({ ...scenarios[0], translated: 'off' }));
+    finishTrace(trace, false);
+    const parsed = trace.steps.find(step => step.name === '匹配·文件名解析');
+    assert.equal(parsed.outputs.titleToChinese, undefined);
+    assert.equal(parsed.outputs.convertedTitle, undefined);
+    assert.equal((parsed.changes || []).some(change => change.config === 'TITLE_TO_CHINESE'), false);
   });
 });

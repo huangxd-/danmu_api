@@ -496,7 +496,7 @@ export function handleInterfaceDetail(id) {
       query: publicTrace.query || '',
       configs,
       // 用已脱敏的步骤计算结论：管理员即原始数据，普通用户不会从结论中反推文本取值
-      diagnosis: buildResultDiagnosis(detail.steps),
+      diagnosis: buildResultDiagnosis(detail.steps, detail.statusCode),
     },
   }, 200);
 }

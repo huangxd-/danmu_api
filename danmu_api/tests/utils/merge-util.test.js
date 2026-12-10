@@ -364,6 +364,89 @@ test('merge applyMergeLogic 集对齐不绕过年份校验', async () => {
   );
   assert.strictEqual(Globals.animes.length, 2, '未产生合并条目');
 });
+
+test('merge applyMergeLogic 剧场版内的 OVA 独立后续并入同名续作', async () => {
+  Globals.init({ LOG_LEVEL: 'error', MERGE_SOURCE_PAIRS: 'dandan&renren' });
+  // 剧场版条目只有一个正片行，其余 O1~O5 是刮削时并入的独立后续，需与同名续作的分集逐条对齐
+  const movie = {
+    animeId: 19601, bangumiId: '19601',
+    animeTitle: '我们不可能成为恋人！绝对不行。 (※似乎可行？) 〜再次闪耀！〜(2025)【剧场版】from dandan',
+    aliases: [], source: 'dandan', type: 'movie', typeDescription: '剧场版',
+    startDate: '2025-01-01T00:00:00.000Z',
+    links: [
+      { title: '【dandan】 剧场版', url: 'https://example.com/dandan/movie' },
+      ...Array.from({ length: 5 }, (_, index) => ({
+        title: `【dandan】 O${index + 1} 第${index + 1}话`, url: `https://example.com/dandan/o${index + 1}`
+      })),
+    ],
+  };
+  const sequel = {
+    animeId: 57024, bangumiId: '57024',
+    animeTitle: '我们不可能成为恋人！绝对不行。 (※似乎可行？) ～NEXT SHINE！(2026)【动画】from renren',
+    aliases: [], source: 'renren', type: 'tvseries', typeDescription: '动画',
+    startDate: '2026-01-01T00:00:00.000Z',
+    links: Array.from({ length: 5 }, (_, index) => ({ title: `【renren】 第0${index + 1}集`, url: `https://example.com/renren/${index + 1}` })),
+  };
+
+  Globals.animes = [movie, sequel];
+  await applyMergeLogic([movie, sequel]);
+
+  const merged = Globals.animes.find((anime) => String(anime.animeTitle).includes('from dandan&renren'));
+  assert.ok(merged, '剧场版条目与同名续作合并');
+  assert.strictEqual(merged.links[0].url, 'https://example.com/dandan/movie', '剧场版正片行落单保留');
+  for (let index = 1; index <= 5; index++) {
+    // 集映射保持主源 O 系列标题与顺序，副源对应集以复合链接附加在同一行
+    assert.strictEqual(merged.links[index].title, `【dandan&renren】 O${index} 第${index}话`,
+      `O${index} 集标题保留主源命名并标记合并来源`);
+    assert.strictEqual(merged.links[index].url,
+      `dandan:https://example.com/dandan/o${index}$$$renren:https://example.com/renren/${index}`,
+      `O${index} 对应续作第 0${index} 集`);
+  }
+});
+
+const buildMappingAnime = (animeId, animeTitle, source, count, typeDescription = 'TV动画') => ({
+  animeId,
+  bangumiId: String(animeId),
+  animeTitle,
+  aliases: [],
+  source,
+  type: typeDescription === 'OVA' ? 'ova' : 'tvseries',
+  typeDescription,
+  startDate: '2020-01-01T00:00:00.000Z',
+  links: Array.from({ length: count }, (_, index) => ({ title: `第${index + 1}集`, url: `https://example.com/${source}/${animeId}/${index + 1}` })),
+});
+
+test('merge findSecondaryMatches 合并映射表把副源续作并入指定主源季', async () => {
+  const main = buildMappingAnime(930101, '测试剧(2020)【TV动画】from dandan', 'dandan', 12);
+  const second = buildMappingAnime(930102, '测试剧 第二季(2022)【TV动画】from renren', 'renren', 12);
+
+  // 同一名称的不同季默认按季号区分，不会互相并入
+  Globals.init({ LOG_LEVEL: 'error', MERGE_SOURCE_PAIRS: 'dandan&renren' });
+  assert.deepStrictEqual(findSecondaryMatches(main, [second], new Set(), ['renren']).map(anime => anime.animeId), [],
+    '无映射表时不同季不合并');
+
+  Globals.init({ LOG_LEVEL: 'error', MERGE_SOURCE_PAIRS: 'dandan&renren', CUSTOM_MERGE_RULES: '测试剧/S02@renren -> 测试剧/S01@dandan' });
+  assert.deepStrictEqual(findSecondaryMatches(main, [second], new Set(), ['renren']).map(anime => anime.animeId), [930102],
+    '映射表按主源季号命中副源续作');
+
+  Globals.animes = [main, second];
+  await applyMergeLogic([main, second]);
+  assert.ok(Globals.animes.some(anime => String(anime.animeTitle).includes('from dandan&renren')), '产生合并条目');
+});
+
+test('merge findSecondaryMatches 阻断映射表阻止副源 OVA 并入正片', () => {
+  const tv = buildMappingAnime(930201, '测试剧(2020)【TV动画】from dandan', 'dandan', 12);
+  const ova = buildMappingAnime(930202, '测试剧 OVA(2020)【OVA】from bilibili', 'bilibili', 2, 'OVA');
+
+  // 阻断规则左为副源、右为主源；未配置时同名 OVA 会并入正片
+  Globals.init({ LOG_LEVEL: 'error', MERGE_SOURCE_PAIRS: 'dandan&bilibili' });
+  assert.deepStrictEqual(findSecondaryMatches(tv, [ova], new Set(), ['bilibili']).map(anime => anime.animeId), [930202],
+    '无阻断规则时 OVA 可并入');
+
+  Globals.init({ LOG_LEVEL: 'error', MERGE_SOURCE_PAIRS: 'dandan&bilibili', CUSTOM_MERGE_RULES: '测试剧 OVA@bilibili × 测试剧@dandan' });
+  assert.deepStrictEqual(findSecondaryMatches(tv, [ova], new Set(), ['bilibili']).map(anime => anime.animeId), [],
+    '阻断规则排除该副源');
+});
 test('merge resolveDubVersionLinkIndex 按配音版本选择主源链接', () => {
   const filteredLinks = [
     { link: { title: '【qq】 倚天屠龙记之九阳神功(普通话版)', url: 'mandarin' }, originalIndex: 0 },
