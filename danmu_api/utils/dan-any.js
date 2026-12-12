@@ -34,6 +34,13 @@ export const danAnyFormats = [
 const danAnyDb = new UniDB();
 const danAnyUdb = danAnyDb.init();
 
+const ASS_RESOLUTIONS = {
+  '720p': { width: 1280, height: 720 },
+  '1080p': { width: 1920, height: 1080 },
+  '4k': { width: 3840, height: 2160 },
+};
+const ASS_BASE_HEIGHT = 1080;
+
 async function convertAss(danmuData, envs) {
   if (!Array.isArray(danmuData?.comments)) return null;
   const number = (key, fallback, min, max) => {
@@ -44,15 +51,38 @@ async function convertAss(danmuData, envs) {
     log('warn', `[system] [ass] Invalid ${key}; using ${fallback}`);
     return fallback;
   };
+  const boolean = (key, fallback) => {
+    const raw = envs[key];
+    if (raw == null || String(raw).trim() === '') return fallback;
+    const text = String(raw).trim().toLowerCase();
+    if (['true', '1', 'yes', 'on'].includes(text)) return true;
+    if (['false', '0', 'no', 'off'].includes(text)) return false;
+    log('warn', `[system] [ass] Invalid ${key}; using ${fallback}`);
+    return fallback;
+  };
+  const resolutionKey = String(envs.assResolution ?? '').trim().toLowerCase();
+  const resolution = ASS_RESOLUTIONS[resolutionKey];
+  if (!resolution && resolutionKey) {
+    log('warn', `[system] [ass] Invalid ASS_RESOLUTION "${envs.assResolution}"; using 1080p`);
+  }
+  const { width: playResX, height: playResY } = resolution || ASS_RESOLUTIONS['1080p'];
+  const scale = playResY / ASS_BASE_HEIGHT;
+  const scaleValue = value => Math.round(value * scale * 1000) / 1000;
   const fontSize = number('assFontSize', 40, 12, 96);
+  const scaledFontSize = Math.max(1, Math.round(fontSize * scale));
+  const outline = Math.max(0, scaleValue(number('assOutline', 2, 0, 10)));
+  const lineGap = Math.max(0, scaleValue(number('assLineGap', 2, 0, 20)));
+  const sideMargin = Math.max(0, scaleValue(number('assSideMargin', 2, 0, 20)));
   const fontName = String(envs.assFontName ?? '').replace(/[,\r\n]/g, ' ').trim() || 'Microsoft YaHei';
   const substyle = {
-    fontName, fontSize: [fontSize, fontSize, fontSize],
+    fontName, fontSize: [scaledFontSize, scaledFontSize, scaledFontSize],
     opacity: number('assOpacity', 100, 0, 100) / 100,
-    bottomSpace: 1080 * (100 - number('assDisplayArea', 40, 10, 100)) / 100,
+    bottomSpace: playResY * (100 - number('assDisplayArea', 40, 10, 100)) / 100,
     scrollTime: number('assScrollDuration', 10, 1, 30),
     fixTime: number('assStaticDuration', 5, 1, 30),
-    playResX: 1920, playResY: 1080, includeRaw: false, mergeIn: 0,
+    playResX, playResY, includeRaw: false, mergeIn: 0,
+    bold: boolean('assBold', false),
+    outline, padding: [lineGap, sideMargin, lineGap, sideMargin],
   };
   const comments = danmuData.comments.flatMap(comment => {
     const parts = String(comment?.p ?? '').split(',');

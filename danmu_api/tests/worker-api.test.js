@@ -69,6 +69,14 @@ test('ASS endpoints render cached data with current env settings and preserve se
     assert.equal(response.headers.get('content-disposition'), null);
     assert.ok((await response.text()).includes(`Style: F1,${name},${size},`));
   }
+  const styled = await request(endpoint + '?format=ass', {
+    ASS_FONT_NAME: 'Styled Font', ASS_FONT_SIZE: '40', ASS_BOLD: 'true',
+    ASS_RESOLUTION: '720p', ASS_OUTLINE: '4', ASS_LINE_GAP: '6', ASS_SIDE_MARGIN: '8',
+  });
+  const styledText = await styled.text();
+  assert.match(styledText, /PlayResX: 1280\nPlayResY: 720/);
+  assert.match(styledText, /Style: F1,Styled Font,27,/);
+  assert.match(styledText, /,1,0,0,0,100,100,0,0,1,2.667,0,7,0,0,0,0$/m);
   assert.equal(fetches, 1);
   const fromUrl = await request('/api/v2/comment?url=https://www.iqiyi.com/v_ass_test.html', { DANMU_OUTPUT_FORMAT: 'ass' });
   assert.match(fromUrl.headers.get('content-type'), /text\/x-ssa/);
