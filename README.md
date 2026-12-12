@@ -78,7 +78,7 @@ LogVar 弹幕 API 服务器
   - 优先级：查询参数 > 环境变量 > 默认值
   - 示例：`GET /api/v2/comment/10001?format=xml` 返回 XML 格式弹幕
   - **XML 格式说明**：完全遵循 Bilibili 标准格式，8字段标准弹幕属性
-  - **ASS 格式说明**：`?format=ass` 返回 `text/x-ssa; charset=utf-8` 字幕文本，支持滚动、顶部和底部弹幕；使用 1920×1080 画布、估算字宽和扩展内置轨道避让，轨道满时跳过弹幕，不保证不同模式之间无重叠。样式仅通过六项 `ASS_*` 环境变量配置，非法值回退默认值；不支持样式查询参数。缓存只保存弹幕，配置变化后会重新渲染。分片地址列表及转换失败时保持 JSON；管理页可导出 `.ass`，Forward widget 不支持 ASS，保持 JSON。
+  - **ASS 格式说明**：`?format=ass` 返回 `text/x-ssa; charset=utf-8` 字幕文本，支持滚动、顶部和底部弹幕；画布可选 720p、1080p 或 4K，默认 1080p，字号、描边、行距和边距按 1080p 基准自动等比缩放，并使用估算字宽和扩展内置轨道避让，轨道满时跳过弹幕，不保证不同模式之间无重叠。样式仅通过 `ASS_*` 环境变量配置，非法值回退默认值；不支持样式查询参数。缓存只保存弹幕，配置变化后会重新渲染。分片地址列表及转换失败时保持 JSON；管理页可导出 `.ass`，Forward widget 不支持 ASS，保持 JSON。
   - **ASS 依赖补丁**：固定使用 `@dan-uni/dan-any-ext-ass@2.2.3`，`npm install` 自动运行 `scripts/patch-ass.js`，修复导入、颜色、模式/字号、布局传递及时间格式。跳过安装脚本时需手动运行 `npm run postinstall`；补丁支持重复执行，版本或内容不匹配会报错。不开启 RAW 嵌入，不安装原生 canvas。
 - **日志记录**：捕获 `console.log`（info 级别）和 `console.error`（error 级别），JSON 内容格式化输出。
 - **永久收藏缓存**：适合《火影忍者》《名侦探柯南》等集数较多、重复搜索耗时较长的剧集。只缓存剧集搜索结果，不缓存弹幕。
@@ -587,6 +587,11 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 | DANMU_OUTPUT_FORMAT    | 【可选】弹幕输出格式，默认为`json`，可选值：`json`、`xml`、`ass`及所有`@dan-uni/dan-any`支持的输出格式，查询参数`?format=...`优先于环境变量       |
 | ASS_FONT_NAME | 【可选】ASS 字体，默认`Microsoft YaHei`，可选择常用字体预设或输入任意字体名，需播放器系统已安装；空值回退默认字体 |
 | ASS_FONT_SIZE | 【可选】ASS 字号，默认`40`，范围`12-96` |
+| ASS_BOLD | 【可选】ASS 粗体开关，默认`false` |
+| ASS_RESOLUTION | 【可选】ASS 画布分辨率，默认`1080p`，可选`720p`、`1080p`、`4k`；字号、描边、行距和边距按 1080p 基准自动等比缩放 |
+| ASS_OUTLINE | 【可选】ASS 字幕描边宽度，默认`2`，范围`0-10`，随分辨率等比缩放 |
+| ASS_LINE_GAP | 【可选】ASS 上下轨道间距，默认`2`，范围`0-20`，随分辨率等比缩放 |
+| ASS_SIDE_MARGIN | 【可选】ASS 左右留白，默认`2`，范围`0-20`，随分辨率等比缩放 |
 | ASS_OPACITY | 【可选】ASS 不透明度百分比，默认`100`，范围`0-100` |
 | ASS_DISPLAY_AREA | 【可选】ASS 可用高度百分比，默认`40`，范围`10-100`，底部留给字幕 |
 | ASS_SCROLL_DURATION | 【可选】ASS 滚动弹幕时长，默认`10`秒，范围`1-30` |

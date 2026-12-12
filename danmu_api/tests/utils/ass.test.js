@@ -95,6 +95,51 @@ test('ASS maps all six settings, including zero opacity, and falls back for inva
   }), defaults);
 });
 
+test('ASS defaults keep the previous 1080p style and scale with resolution', async () => {
+  const style = ass => ass.split('\n').find(line => line.startsWith('Style: F1'));
+  const playRes = ass => ass.match(/PlayResX: (\d+)\nPlayResY: (\d+)/).slice(1).map(Number);
+  const defaults = await render();
+  assert.deepEqual(playRes(defaults), [1920, 1080]);
+  assert.match(style(defaults), /^Style: F1,Microsoft YaHei,40,&H/);
+  assert.match(style(defaults), /,0,0,0,100,100,0,0,1,2,0,7,0,0,0,0$/);
+
+  const hd = await render(comments, { assResolution: '720p', assFontName: 'HD Font', assFontSize: '40', assOutline: '2', assLineGap: '2', assSideMargin: '2' });
+  assert.deepEqual(playRes(hd), [1280, 720]);
+  assert.match(style(hd), /^Style: F1,HD Font,27,&H/);
+  assert.match(style(hd), /,0,0,0,100,100,0,0,1,1.333,0,7,0,0,0,0$/);
+
+  const uhd = await render(comments, { assResolution: '4k', assFontName: 'UHD Font', assFontSize: '40', assOutline: '2' });
+  assert.deepEqual(playRes(uhd), [3840, 2160]);
+  assert.match(style(uhd), /^Style: F1,UHD Font,80,&H/);
+  assert.match(style(uhd), /,0,0,0,100,100,0,0,1,4,0,7,0,0,0,0$/);
+});
+
+test('ASS bold, outline and padding settings change styles and lane positions', async () => {
+  const style = ass => ass.split('\n').find(line => line.startsWith('Style: F1'));
+  const lanes = ass => [...ass.matchAll(/\\move\([^,]+,([^,]+),/g)].map(match => Number(match[1]));
+  const plain = await render();
+  const decorated = await render(comments, {
+    assBold: 'true', assOutline: '5', assLineGap: '8', assSideMargin: '12',
+  });
+  assert.match(style(plain), /,0,0,0,100,100,0,0,1,2,0,7,0,0,0,0$/);
+  assert.match(style(decorated), /,1,0,0,0,100,100,0,0,1,5,0,7,0,0,0,0$/);
+  assert.match(style(await render(comments, { assOutline: '0' })), /,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,0$/);
+  assert.equal(lanes(plain)[0], 2);
+  assert.equal(lanes(decorated)[0], 8);
+  assert.match(decorated, /\\move\(1932,8,/);
+});
+
+test('ASS invalid new settings fall back to defaults and mix case-insensitive resolutions', async () => {
+  const defaults = await render();
+  assert.equal(await render(comments, {
+    assBold: 'maybe', assOutline: '-1', assLineGap: '21', assSideMargin: 'NaN', assResolution: '8k',
+  }), defaults);
+  const playRes = ass => ass.match(/PlayResX: (\d+)\nPlayResY: (\d+)/).slice(1).map(Number);
+  assert.deepEqual(playRes(await render(comments, { assResolution: '720P' })), [1280, 720]);
+  assert.deepEqual(playRes(await render(comments, { assResolution: '4K' })), [3840, 2160]);
+  assert.deepEqual(playRes(await render(comments, { assResolution: '1080P' })), [1920, 1080]);
+});
+
 test('ASS skips invalid records, handles empty data and leaves segment lists as JSON', async () => {
   const ass = await render([
     { p: '1,1,16777215,test', m: '有效' },
