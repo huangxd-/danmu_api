@@ -81,7 +81,7 @@ test('hongguo rejects empty, partial, expired and insufficient episode caches', 
   assert.equal(requests, 2);
 });
 
-test('hongguo Widget signed URLs omit optional rom_version before signing', async (t) => {
+test('hongguo signed URLs use the selected device identity and Widget transport', async (t) => {
   const originalWidget = globalThis.Widget;
   const originalFetch = globalThis.fetch;
   t.after(() => {
@@ -89,11 +89,18 @@ test('hongguo Widget signed URLs omit optional rom_version before signing', asyn
     if (originalWidget === undefined) delete globalThis.Widget;
     else globalThis.Widget = originalWidget;
   });
-  const serverUrl = hongguoSource.buildUrl('/novel/player/multi_video_detail/v1/');
-  assert.match(serverUrl, /rom_version=V417IR%2Brelease-keys/);
+  const source = new HongguoSource();
+  const serverUrl = new URL(source.buildUrl('/novel/player/multi_video_detail/v1/'));
+  assert.equal(serverUrl.searchParams.get('device_id'), '7928471365018246');
+  assert.equal(serverUrl.searchParams.has('iid'), false);
+  assert.equal(serverUrl.searchParams.has('cdid'), false);
+  assert.equal(serverUrl.searchParams.get('version_code'), '72232');
+  assert.equal(serverUrl.searchParams.get('channel'), 'audit');
+  assert.equal(serverUrl.searchParams.get('device_type'), 'audit-windows');
   globalThis.fetch = async () => assert.fail('Widget request must not use fetch');
   globalThis.Widget = {http: {post: async (url, body, options) => {
-    assert.doesNotMatch(url, /rom_version=|%2b/i);
+    assert.doesNotMatch(url, /%2b/i);
+    assert.match(url, /device_id=7928471365018246/);
     const wireUrl = url.replace(/%2b/gi, '+');
     assert.equal(wireUrl, url);
     const fixed = {timestamp: 1700000000, headerByte2: 32, headerByte3: 224,
@@ -105,10 +112,92 @@ test('hongguo Widget signed URLs omit optional rom_version before signing', asyn
     assert.equal(body, JSON.stringify({series_id: '7671966197985856536'}));
     return {statusCode: 200, data: {code: 0, data: {ok: true}}};
   }}};
-  const result = await hongguoSource.request('POST', '/novel/player/multi_video_detail/v1/', {
+  const result = await source.request('POST', '/novel/player/multi_video_detail/v1/', {
     body: {series_id: '7671966197985856536'},
   });
   assert.equal(result.data.ok, true);
+});
+
+test('hongguo rotates device identity after an empty response and pins the working one', async (t) => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  const source = new HongguoSource();
+  source.throttle = async () => {};
+  const originalFetch = globalThis.fetch;
+  const deviceIds = [];
+  globalThis.fetch = async (url) => {
+    const deviceId = new URL(String(url)).searchParams.get('device_id');
+    deviceIds.push(deviceId);
+    if (deviceIds.length === 1) {
+      return new Response('', { status: 200, headers: { 'content-type': 'text/plain' } });
+    }
+    return new Response(JSON.stringify({ code: 0, data: { ok: true } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+
+  try {
+    assert.deepEqual(await source.request('GET', '/fixture'), { code: 0, data: { ok: true } });
+    assert.equal(deviceIds.length, 2);
+    assert.notEqual(deviceIds[0], deviceIds[1]);
+    assert.equal(source.preferredDeviceId, deviceIds[1]);
+
+    assert.deepEqual(await source.request('GET', '/fixture'), { code: 0, data: { ok: true } });
+    assert.equal(deviceIds.length, 3);
+    assert.equal(deviceIds[2], deviceIds[1]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('hongguo rotates device identity on an explicit device rejection', async (t) => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  const source = new HongguoSource();
+  source.throttle = async () => {};
+  const originalFetch = globalThis.fetch;
+  const deviceIds = [];
+  globalThis.fetch = async (url) => {
+    deviceIds.push(new URL(String(url)).searchParams.get('device_id'));
+    if (deviceIds.length === 1) {
+      return new Response(JSON.stringify({ code: 53, message: 'device_id is invalid' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ code: 0, data: { ok: true } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+
+  try {
+    assert.deepEqual(await source.request('GET', '/fixture'), { code: 0, data: { ok: true } });
+    assert.equal(deviceIds.length, 2);
+    assert.equal(new Set(deviceIds).size, 2);
+    assert.equal(source.preferredDeviceId, deviceIds[1]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('hongguo stops after every built-in device identity is rejected', async (t) => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  const source = new HongguoSource();
+  source.throttle = async () => {};
+  const originalFetch = globalThis.fetch;
+  const deviceIds = [];
+  globalThis.fetch = async (url) => {
+    deviceIds.push(new URL(String(url)).searchParams.get('device_id'));
+    return new Response('', { status: 200, headers: { 'content-type': 'text/plain' } });
+  };
+
+  try {
+    await assert.rejects(source.request('GET', '/fixture'), /3 个设备身份、1 条线路均不可用/);
+    assert.equal(deviceIds.length, 3);
+    assert.equal(new Set(deviceIds).size, 3);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test('hongguo validates Rex statusCode instead of silently accepting HTTP failures', () => {
@@ -215,7 +304,35 @@ test('GET hongguo danmu segments', async () => {
   assert.notEqual(res.segmentList[0].url, res.segmentList[1].url);
 });
 
-test('hongguo web search sends browser headers and parses results', async () => {
+test('hongguo app search is primary and skips web fallback', async (t) => {
+  const source = new HongguoSource();
+  const request = t.mock.method(source, 'request', async () => ({
+    search_tabs: [{
+      data: [{
+        book_id: '7699120345449499672',
+        video_detail: { series_title: '全员请长假，我反手注销了公司', episode_cnt: 95 },
+        video_data: { create_time: '1792591145' },
+      }],
+      has_more: false,
+    }],
+  }));
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => assert.fail('web fallback must not run when app search succeeds');
+  try {
+    const results = await source.search('逆转');
+    assert.strictEqual(results.length, 1);
+    assert.strictEqual(results[0].seriesId, '7699120345449499672');
+    assert.strictEqual(results[0].name, '全员请长假，我反手注销了公司');
+    assert.strictEqual(results[0].episodeCount, 95);
+    assert.equal(request.mock.callCount(), 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('hongguo web search is a fallback and sends browser headers', async (t) => {
+  const source = new HongguoSource();
+  const appRequest = t.mock.method(source, 'request', async () => ({ search_tabs: [] }));
   const originalFetch = globalThis.fetch;
   const calls = [];
   globalThis.fetch = async (url, options = {}) => {
@@ -239,11 +356,12 @@ test('hongguo web search sends browser headers and parses results', async () => 
   };
 
   try {
-    const results = await hongguoSource.search('逆转');
+    const results = await source.search('逆转');
     assert.strictEqual(results.length, 1);
     assert.strictEqual(results[0].seriesId, '7699120345449499672');
     assert.strictEqual(results[0].name, '全员请长假，我反手注销了公司');
     assert.strictEqual(results[0].episodeCount, 95);
+    assert.equal(appRequest.mock.callCount(), 1);
 
     assert.ok(calls.length > 0);
     for (const call of calls) {
@@ -258,7 +376,9 @@ test('hongguo web search sends browser headers and parses results', async () => 
   }
 });
 
-test('hongguo SSR search fallback sends browser headers for HTML', async () => {
+test('hongguo SSR search fallback sends browser headers for HTML', async (t) => {
+  const source = new HongguoSource();
+  const appRequest = t.mock.method(source, 'request', async () => ({ search_tabs: [] }));
   const originalFetch = globalThis.fetch;
   const calls = [];
   globalThis.fetch = async (url, options = {}) => {
@@ -283,10 +403,11 @@ test('hongguo SSR search fallback sends browser headers for HTML', async () => {
   };
 
   try {
-    const results = await hongguoSource.search('逆转');
+    const results = await source.search('逆转');
     assert.strictEqual(results.length, 1);
     assert.strictEqual(results[0].seriesId, '7450384880434678809');
     assert.strictEqual(calls.length, 2);
+    assert.equal(appRequest.mock.callCount(), 1);
 
     const fallbackCall = calls[1];
     assert.match(fallbackCall.url, /^https:\/\/hongguoduanju\.com\/search\//);
