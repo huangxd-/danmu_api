@@ -4035,7 +4035,7 @@ async function fetchMergedComments(url, animeTitle, commentId, cacheKey = null) 
       return {
         realId,
         logicalSource: sourceName,
-        sourceLabel: sourceName,
+        sourceLabel: platformKey(sourceName),
         manualOffset,
         manualOffsetPercent,
       };
