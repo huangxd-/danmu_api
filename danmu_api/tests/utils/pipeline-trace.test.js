@@ -773,6 +773,16 @@ test('MAX_PIPELINE_RECORDS 与请求记录上限一致', async () => {
   assert.equal(MAX_PIPELINE_RECORDS, Globals.MAX_RECORDS, '详情留存上限需与请求记录一致');
 });
 
+test('buildResultDiagnosis 无处理步骤时按状态码说明拒绝原因', () => {
+  const rejected = buildResultDiagnosis([], 401);
+  assert.equal(rejected.conclusion, '请求被鉴权拒绝（401）：token 缺失或无效，请核对请求地址首段或授权头中的 token。');
+  // 状态码不在结论表内或未传入时，统一给出引导结合状态码排查的通用提示
+  const unknown = buildResultDiagnosis([], 599);
+  assert.equal(unknown.conclusion, '本次请求未进入处理流水线，请结合状态码与接口参数排查。');
+  const noStatus = buildResultDiagnosis([]);
+  assert.equal(noStatus.conclusion, '本次请求未进入处理流水线，请结合状态码与接口参数排查。');
+});
+
 test('buildResultDiagnosis 用候选数与命中源描述匹配结果', () => {
   const matched = buildResultDiagnosis([
     { name: '匹配·搜索与候选评分', outputs: { candidateCount: 2, matched: true, source: 'bilibili', count: 1 } },

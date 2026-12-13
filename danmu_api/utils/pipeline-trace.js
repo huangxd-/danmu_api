@@ -389,7 +389,13 @@ export function finishTrace(trace, retain = true) {
   if (tracePersistHook) tracePersistHook();
 }
 
-export function buildResultDiagnosis(steps) {
+// 无处理步骤时按状态码给出结论：401 为鉴权拒绝，500 为服务内部错误
+const STATUS_CONCLUSIONS = {
+  401: '请求被鉴权拒绝（401）：token 缺失或无效，请核对请求地址首段或授权头中的 token。',
+  500: '服务内部错误（500）：请结合服务日志定位异常堆栈。',
+};
+
+export function buildResultDiagnosis(steps, statusCode = null) {
   const list = steps || [];
   const subject = resolveResultSubject(list);
   // 缓存未命中是「本次未从缓存取数」的正常流转，其 0 不代表产出归零；命中时 count 才是真实产出
@@ -426,7 +432,10 @@ export function buildResultDiagnosis(steps) {
       return { chain: [], zeroStep: null, conclusion: `${finished.reason}。` };
     }
     if (list.length === 0) {
-      return { chain: [], zeroStep: null, conclusion: '本次请求未进入处理流水线，请结合状态码与接口参数排查。' };
+      const statusNote = Number.isFinite(statusCode) && STATUS_CONCLUSIONS[statusCode]
+        ? STATUS_CONCLUSIONS[statusCode]
+        : '本次请求未进入处理流水线，请结合状态码与接口参数排查。';
+      return { chain: [], zeroStep: null, conclusion: statusNote };
     }
     return { chain: [], zeroStep: null, conclusion: '本次请求未记录结果数量，请按步骤查看输入、输出与配置生效记录。' };
   }

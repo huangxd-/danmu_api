@@ -447,6 +447,15 @@ test('tmdb buildTmdbSeasonBoundaries 按各季起始集推导跨季边界', () =
     { matchedSiteKey: 'tmdb', siteId: 'tv/2/season/3/episode/11', title: 'B3' },
   ]);
   assert.deepStrictEqual(most.map(b => b.tmdbId), ['tv/2', 'tv/2', 'tv/2'], '取条目最多的 tv id');
+
+  // 同一 tv id 下重复收录裸基键时只保留一条起点 1，后续季位次不整体错位
+  const duplicatedBase = buildTmdbSeasonBoundaries([
+    { matchedSiteKey: 'tmdb', siteId: 'tv/77', title: 'Base' },
+    { matchedSiteKey: 'tmdb', siteId: 'tv/77', title: 'sequel' },
+    { matchedSiteKey: 'tmdb', siteId: 'tv/77/season/1/episode/26', title: 'S2' },
+    { matchedSiteKey: 'tmdb', siteId: 'tv/77/season/1/episode/51', title: 'S3' },
+  ]);
+  assert.deepStrictEqual(duplicatedBase.map(b => [b.order, b.startEpisode]), [[1, 1], [2, 26], [3, 51]], '重复基键不产生畸形分段');
 });
 
 test('tmdb getTmdbSeasonBoundaries 受 Bangumi Data 开关与检索结果控制', async () => {
@@ -675,4 +684,29 @@ test('TMDB boundaries reject ambiguous or incomplete evidence', () => {
   assert.deepEqual(buildRecoverySeasonBoundaries([base, second, ...other], { tvId: 65942 }).map(b => b.startEpisode), [1, 26]);
   assert.equal(buildRecoverySeasonBoundaries([base, second], { tvId: 999 }), null);
   assert.equal(buildRecoverySeasonBoundaries([base, { ...second, siteId: 'tv/65942/season/2/episode/1' }]), null);
+});
+
+test('recovery keeps bracketed titles and strips source type suffix when matching seasons', () => {
+  const row = (title, start, titles = [title], begin = '2023-01-01') => ({
+    title, titles, type: 'tv', begin, matchedSiteKey: 'tmdb', siteId: start === 1 ? 'tv/203737' : `tv/203737/season/1/episode/${start}`
+  });
+  const matches = [
+    row('【推しの子】', 1, ['【我推的孩子】', '【Oshi No Ko】']),
+    row('【推しの子】(第2期)', 12, ['【我推的孩子】 第二季'], '2024-01-01'),
+    row('【推しの子】(第3期)', 25, ['【我推的孩子】 第三季'], '2026-01-01'),
+  ];
+  const context = resolveRecoveryContext(matches, { title: '我推的孩子', season: 1, episode: 25, year: 2023 });
+  assert.deepEqual([context.season, context.absoluteEpisode, context.relativeEpisode], [3, 25, 1]);
+
+  const anime = {
+    animeId: 1, animeTitle: '【我推的孩子】 第三季(2026)【动画】from dandan&bahamut&animeko',
+    aliases: [], source: 'dandan', type: 'tvseries', typeDescription: '动画'
+  };
+  const episodes = Array.from({ length: 3 }, (_, index) => ({
+    episodeId: 100 + index, episodeTitle: `【dandan&bahamut&animeko】 第${25 + index}话 投入${index}`
+  }));
+  const inspection = inspectRecoveryCandidate(anime, episodes, context, { title: '我推的孩子', season: 1, episode: 25, year: 2023 });
+  assert.equal(inspection.reason, 'absolute:25', JSON.stringify(inspection));
+  assert.equal(inspection.target, 25);
+  assert.equal(inspection.targets.length, 1);
 });

@@ -256,7 +256,7 @@ const idFieldLabels = {
     cachedCount: '缓存条数', hit: '命中', cacheKey: '缓存键', ttlMinutes: '有效期（分钟）',
     finalCount: '最终条数', searchCacheWritten: '已写入搜索缓存', mergedCount: '合并后条数', crossSeasonApplied: '跨季扩展',
     mappingHit: '映射命中', candidate: '映射结果', mappingApplied: '应用映射',
-    finalSubjectId: '最终剧集 ID', isMatched: '是否匹配', matchCount: '匹配条数',
+    finalSubjectId: '最终剧集 ID', isMatched: '是否匹配', matchCount: '匹配条数', matchOrigin: '匹配来源', spilloverPath: '顺延路径',
     matched: '是否匹配', episodeId: '集 ID', startSeason: '起始季', endSeason: '结束季',
     boundaryCount: '季边界数',
     // 映射规则
@@ -264,7 +264,7 @@ const idFieldLabels = {
     remoteRules: '远程规则数', platform: '平台', rule: '命中规则', url: '地址', triedKeys: '尝试过的键',
     titleMappingTable: '本机映射规则数', titleMappingTableUrl: '远程标题映射地址',
     autoMatchMappingTableUrl: '远程季集映射地址', useBangumiData: '使用 Bangumi Data',
-    titleToChinese: '标题转中文',
+    titleToChinese: '标题转中文', convertedTitle: '转换后标题', queryTitle: 'TMDB 查询词',
     // 分集与详情
     anime: '剧名', animeTitle: '剧名', requestedEpisode: '请求集数', searchedAnime: '搜索到的剧集数', matchedEpisodeTitles: '命中集标题',
     animeCount: '剧名数', episodeCount: '集数', fromRequestStore: '来自本次请求缓存',

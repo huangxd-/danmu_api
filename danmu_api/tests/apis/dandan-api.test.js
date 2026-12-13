@@ -481,9 +481,28 @@ test('buildMatchScoring 选中项与同分候选并列时标注顺序优先', ()
   const { rows } = buildMatchScoring(attempts, { animeTitle: '钢铁侠2(2010)【外语电影】from tencent', animeId: 1001, source: 'tencent' });
   const selected = rows.find(row => row.结果 === '选中');
   assert.match(selected.结果说明, /同分候选并列，按候选顺序优先/, '同分并列时说明选中依据');
-  assert.equal(selected.尝试.includes('qq'), true);
+  assert.equal(selected.平台尝试.includes('qq'), true);
   // 未选中项不带并列说明
   assert.doesNotMatch(rows.find(row => row.结果 === '未选中').结果说明, /同分候选并列/);
+});
+
+test('buildMatchScoring 跨季顺延候选按最终结果标记选中且不作为淘汰说明', () => {
+  const attempts = [{
+    platform: 'qq',
+    selected: true,
+    candidates: [
+      { title: '某测试动画 第二季(2024)【TV】from tencent', animeId: 3002, source: 'tencent', episodeTitle: '第2集', score: 1, stage: '跨季顺延命中', detail: '第 1 季第 14 集顺延到候选剧集' },
+      { title: '某测试动画 第三季(2026)【TV】from tencent', animeId: 3003, source: 'tencent', episodeTitle: '第5集', score: 1, stage: '跨季顺延命中', detail: '第 1 季第 43 集顺延到候选剧集' },
+    ],
+  }];
+  const { rows, counts } = buildMatchScoring(attempts, { animeTitle: '某测试动画 第二季(2024)【TV】from tencent', animeId: 3002, source: 'tencent' });
+  const spilloverRows = rows.filter(row => row.结果 === '选中' || row.结果 === '未选中');
+  assert.equal(spilloverRows.length, 2, '两条顺延命中候选各占一行并标记采用结果');
+  assert.equal(spilloverRows.find(row => row.结果 === '选中').候选, '某测试动画 第二季(2024)【TV】from tencent');
+  // 顺延命中是候选来源而非淘汰原因，说明里不应再带偏好组淘汰前缀
+  assert.doesNotMatch(spilloverRows[0].结果说明, /淘汰/);
+  assert.match(spilloverRows[0].结果说明, /顺延到候选剧集/);
+  assert.equal(counts.跨季顺延命中, 2);
 });
 
 test('buildMatchScoring 跨源同标题候选只标记实际选中的一条', () => {
@@ -524,17 +543,17 @@ test('buildMatchScoring 按轮次列出未评分候选与评分候选', () => {
   // 每一轮尝试独立成行，同一候选在不同偏好组的重复参与可辨识
   const rejected = rows.filter(row => row.结果 === '标题未命中');
   assert.equal(rejected.length, 2);
-  assert.deepEqual(rejected.map(row => row.尝试), ['第 1 轮 · qq', '第 2 轮 · bilibili、animeko']);
+  assert.deepEqual(rejected.map(row => row.平台尝试), ['第 1 轮 · qq', '第 2 轮 · bilibili、animeko']);
   assert.match(rejected[0].结果说明, /qq 偏好组下淘汰/);
   assert.equal(counts.标题未命中, 2);
   assert.equal(counts.无分集, 1);
   // 评分候选按轮次展开并按分数降序
   const scored = rows.filter(row => row.结果 === '选中' || row.结果 === '未选中');
   assert.equal(scored.length, 2);
-  assert.equal(scored[0].尝试, '第 1 轮 · qq');
-  assert.equal(scored[1].尝试, '第 2 轮 · bilibili、animeko');
+  assert.equal(scored[0].平台尝试, '第 1 轮 · qq');
+  assert.equal(scored[1].平台尝试, '第 2 轮 · bilibili、animeko');
   assert.equal(scored.filter(row => row.结果 === '选中').length, 1, '只有实际命中的偏好组标记选中');
-  assert.equal(scored.find(row => row.结果 === '选中').尝试, '第 2 轮 · bilibili、animeko');
+  assert.equal(scored.find(row => row.结果 === '选中').平台尝试, '第 2 轮 · bilibili、animeko');
 });
 
 test('matchAniAndEp 电影模式记录平台不匹配的候选', async () => {
