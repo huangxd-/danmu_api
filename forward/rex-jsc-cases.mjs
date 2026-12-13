@@ -58,6 +58,8 @@ export function prepareLiveCase(entry, env = {}) {
     params.proxyUrl = env.PROXY_URL.trim();
   }
   const missing = (entry.requires || []).filter(key => !env[key]?.trim());
+  const liveLink = env[`REX_JSC_LINK_${entry.source.toUpperCase()}`]?.trim();
+  if (liveLink) params.link = liveLink;
   return {
     probeSegments: 3,
     maxSegments: 6,

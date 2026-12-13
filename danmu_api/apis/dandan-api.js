@@ -685,6 +685,9 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
   querySeason = querySeason ? parseInt(querySeason, 10) : null;
   let queryEpisode = url.searchParams.get("episode");
   queryEpisode = queryEpisode ? parseInt(queryEpisode, 10) : null;
+  const hongguoSeriesId = /^\d{6,}$/.test(String(url.searchParams.get("hongguoSeriesId") || ""))
+    ? String(url.searchParams.get("hongguoSeriesId"))
+    : "";
   let tmdbSeasonBoundaries = null;
   log("info", `[system] [searchAnime] Search anime with keyword: ${queryTitle}, target season: ${querySeason}, target episode: ${queryEpisode}`);
 
@@ -1113,7 +1116,11 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
         log("warn", `[system] [LogVar-API] 未注册的源键 "${source}"，已跳过`);
         continue;
       }
-      const args = meta.extraSearchArgs ? [queryTitle, preferAnimeId, preferSource] : [queryTitle];
+      const args = meta.extraSearchArgs
+        ? [queryTitle, preferAnimeId, preferSource]
+        : source === "hongguo" && hongguoSeriesId
+          ? [queryTitle, { seriesId: hongguoSeriesId }]
+          : [queryTitle];
       sourceSearchMap[source] = sourceLogContext.run(meta.logName, () => meta.instance.search(...args));
     }
 

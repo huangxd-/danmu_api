@@ -3,7 +3,7 @@ import { Globals } from '../danmu_api/configs/globals.js';
 import { log } from '../danmu_api/utils/log-util.js';
 import { simplized } from '../danmu_api/utils/zh-util.js';
 import { resolveEpisodeContextById } from '../danmu_api/utils/cache-util.js';
-import { parseHongguoEpisodeId } from '../danmu_api/sources/hongguo.js';
+import { parseHongguoEpisodeId, parseHongguoPlaybackHint } from '../danmu_api/sources/hongguo.js';
 import { getSourceByKey } from '../danmu_api/sources/registry.js';
 
 const wv = typeof widgetVersion !== 'undefined' ? widgetVersion : Globals.VERSION;
@@ -1002,7 +1002,12 @@ async function searchDanmuCore(params) {
     log("info", `[Forward] searchAnime converted traditional to simplified: ${title} -> ${simplifiedTitle}`);
   }
 
-  const response = await searchAnime(new URL(`${PREFIX_URL}/api/v2/search/anime?keyword=${simplifiedTitle}`));
+  const hongguoSeriesId = [link, videoUrl]
+    .map(value => parseHongguoPlaybackHint(value))
+    .find(hint => hint && hint.seriesId)?.seriesId || "";
+  const searchUrl = new URL(`${PREFIX_URL}/api/v2/search/anime?keyword=${simplifiedTitle}`);
+  if (hongguoSeriesId) searchUrl.searchParams.set("hongguoSeriesId", hongguoSeriesId);
+  const response = await searchAnime(searchUrl);
   const resJson = await response.json();
   const curAnimes = resJson.animes;
 
