@@ -11,6 +11,9 @@ import { SegmentListResponse } from '../models/dandan-model.js';
 
 const WEB_SEARCH_KEY = "8a4af424bd714be5b2baacbe3cf5bbbe0131effeb92e99356ef1662884558f28";
 
+const SEARCH_RETRY_STATUS_CODES = [500, 502, 503, 504];
+const SEARCH_EMPTY_RETRY_DELAY_MS = 250;
+
 // App 协议常量（逆向自埋堆堆 Android 5.8.35，见 gl/d.java、vj/k.java）
 const APP_VERSION = "5.8.35";
 const APP_PRIVATE_KEY = "e1be6b4cf4021b3d181170d1879a530a9e4130b69032144d5568abfd6cd6c1c2";
@@ -112,30 +115,42 @@ class MaiduiduiSource extends BaseSource {
     try {
       const searchUrl = "https://www.mddcloud.com.cn/oweApi/search/searchAllResultNew";
 
-      const response = await httpPost(searchUrl, JSON.stringify(this.getWebSearchPayload(keyword)), {
-        headers: {
-          "Content-Type": "application/json"
+      let data;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (attempt > 0) await new Promise(resolve => setTimeout(resolve, SEARCH_EMPTY_RETRY_DELAY_MS));
+
+        const response = await httpPost(searchUrl, JSON.stringify(this.getWebSearchPayload(keyword)), {
+          headers: {
+            "Content-Type": "application/json"
+          }
+        });
+
+        const status = Number(response?.statusCode ?? response?.status ?? 200);
+        if (attempt === 0 && SEARCH_RETRY_STATUS_CODES.includes(status)) {
+          log("warn", `[maiduidui] 搜索 HTTP ${status}，重试一次`);
+          continue;
         }
-      });
+        if (status >= 400) throw new Error(`搜索 HTTP ${status}`);
 
-      const status = Number(response?.statusCode ?? response?.status ?? 200);
-      if (status >= 400) throw new Error(`搜索 HTTP ${status}`);
+        if (!response || !response.data) {
+          log("info", "[maiduidui] 搜索响应为空");
+          return [];
+        }
 
-      if (!response || !response.data) {
-        log("info", "[maiduidui] 搜索响应为空");
-        return [];
-      }
+        data = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
+        if (data?.msgType !== 0) {
+          throw new Error(`搜索失败 (msgType=${data?.msgType}): ${data?.msg || "未知错误"}`);
+        }
+        if (!Array.isArray(data?.data?.searchResultList)) {
+          throw new Error("搜索响应缺少有效的 searchResultList 数组");
+        }
+        if (data.data.searchResultList.length > 0) break;
 
-      const data = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
-      if (data?.msgType !== 0) {
-        throw new Error(`搜索失败 (msgType=${data?.msgType}): ${data?.msg || "未知错误"}`);
-      }
-      if (!Array.isArray(data?.data?.searchResultList)) {
-        throw new Error("搜索响应缺少有效的 searchResultList 数组");
-      }
-      if (data.data.searchResultList.length === 0) {
-        log("info", `[maiduidui] 上游搜索返回空 searchResultList (HTTP ${status}, msgType=0)`);
-        return [];
+        if (attempt > 0) {
+          log("info", `[maiduidui] 上游搜索返回空 searchResultList (HTTP ${status}, msgType=0)`);
+          return [];
+        }
+        log("info", "[maiduidui] 上游搜索返回空 searchResultList，重试一次");
       }
 
       const animes = [];

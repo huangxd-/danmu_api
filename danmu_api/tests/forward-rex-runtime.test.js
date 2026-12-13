@@ -75,7 +75,8 @@ test('Rex release/debug 两源搜索保留 HTTP 状态、有限重试和埋堆�
       return { statusCode, data: { msgType: 0, status: true, data: { searchResultList: [] } } };
     };
     assert.equal((await maiduidui.search('寻秦记')).length, 0);
-    assert.equal(requests, 1);
+    assert.equal(requests, 2);
+    requests = 0;
     statusCode = 503;
     assert.equal((await maiduidui.search('寻秦记')).length, 0);
     assert.equal(requests, 2);

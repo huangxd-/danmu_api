@@ -82,28 +82,62 @@ test('maiduidui distinguishes empty searches from business errors and malformed 
   context.mock.method(console, 'error', () => {});
   const source = new MaiduiduiSource();
   const cases = [
-    { body: { msgType: 0, data: { searchResultList: [] } }, error: false },
-    { body: { msgType: 0, data: { searchResultList: [{ resultData: [] }] } }, error: false },
-    { body: { msgType: 1011, status: true, msg: '签名错误！', data: { searchResultList: [] } }, error: /1011.*签名错误/ },
-    { body: { status: true, data: { searchResultList: [] } }, error: /msgType/ },
-    { body: { msgType: 0, data: null }, error: /searchResultList/ },
-    { body: { msgType: 0, data: { searchResultList: {} } }, error: /searchResultList/ },
-    { body: '<html>gateway error</html>', error: /getMaiduiduiAnimes error/ },
+    { body: { msgType: 0, data: { searchResultList: [] } }, error: false, requests: 2 },
+    { body: { msgType: 0, data: { searchResultList: [{ resultData: [] }] } }, error: false, requests: 1 },
+    { body: { msgType: 1011, status: true, msg: '签名错误！', data: { searchResultList: [] } }, error: /1011.*签名错误/, requests: 1 },
+    { body: { status: true, data: { searchResultList: [] } }, error: /msgType/, requests: 1 },
+    { body: { msgType: 0, data: null }, error: /searchResultList/, requests: 1 },
+    { body: { msgType: 0, data: { searchResultList: {} } }, error: /searchResultList/, requests: 1 },
+    { body: '<html>gateway error</html>', error: /getMaiduiduiAnimes error/, requests: 1 },
   ];
-  for (const { body, error } of cases) {
+  for (const { body, error, requests: requestsExpected } of cases) {
     const start = Globals.logBuffer.length;
     let requests = 0;
     assert.deepEqual(await withMockFetch(async url => {
       requests++;
       return mockJsonResponse(body, url);
     }, () => source.search('寻秦记')), []);
-    assert.equal(requests, 1);
+    assert.equal(requests, requestsExpected);
     const errors = Globals.logBuffer.slice(start).filter(entry => entry.level === 'error');
     if (error) assert.match(errors.map(entry => entry.message).join('\n'), error);
     else assert.deepEqual(errors, []);
   }
   assert.deepEqual(await withMockFetch(async () => { throw new Error('search unavailable'); }, () => source.search('寻秦记')), []);
   assert.match(Globals.logBuffer.at(-1).message, /search unavailable/);
+});
+
+test('maiduidui retries transient empty searches before returning no matches', async context => {
+  Globals.init({ LOG_LEVEL: 'info' });
+  context.mock.method(console, 'error', () => {});
+  const source = new MaiduiduiSource();
+  let requests = 0;
+  let logStart = 0;
+  const results = await withMockFetch(async () => {
+    requests++;
+    if (requests === 1) {
+      return mockJsonResponse({ msgType: 0, data: { searchResultList: [] } }, searchUrl);
+    }
+    return mockJsonResponse({ msgType: 0, data: { searchResultList: [
+      { type: 3, resultData: [{ name: '寻秦记(普通话)', uuid: 'series', vodType: 0 }] },
+    ] } }, searchUrl);
+  }, () => source.search('寻秦记'));
+
+  assert.equal(requests, 2);
+  assert.deepEqual(results, [
+    { name: '寻秦记(普通话)', type: '剧集', year: null, img: undefined, url: 'series' },
+  ]);
+
+  requests = 0;
+  logStart = Globals.logBuffer.length;
+  const finalResults = await withMockFetch(async () => {
+    requests++;
+    return mockJsonResponse({ msgType: 0, data: { searchResultList: [] } }, searchUrl);
+  }, () => source.search('寻秦记'));
+  assert.deepEqual(finalResults, []);
+  assert.equal(requests, 2);
+  const emptyLogs = Globals.logBuffer.slice(logStart).map(entry => entry.message);
+  assert.match(emptyLogs.join('\n'), /上游搜索返回空 searchResultList，重试一次/);
+  assert.match(emptyLogs.join('\n'), /上游搜索返回空 searchResultList \(HTTP 200, msgType=0\)/);
 });
 
 test('maiduidui web search feeds existing APP detail and barrage requests without changing their signatures', async context => {
