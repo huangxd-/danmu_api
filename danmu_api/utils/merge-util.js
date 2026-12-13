@@ -3,7 +3,7 @@ import { recordConfigEffect } from './pipeline-trace.js';
 import { log as baseLog } from './log-util.js';
 import { addAnime } from './cache-util.js';
 import { simplized } from '../utils/zh-util.js';
-import { stripNonTitleChars, convertChineseNumber } from '../utils/common-util.js';
+import { stripNonTitleChars, convertChineseNumber, getDubVersionLabel, LANG_CN_MANDARIN, LANG_CN_CANTONESE, LANG_CN_TAIWANESE, LANG_CN_HONGKONG, LANG_CN_SUBTITLE, LANG_JP_SOURCE } from '../utils/common-util.js';
 
 // ==============================================================================
 //  源合并处理工具 (merge-util.js)
@@ -125,27 +125,10 @@ function log(level, ...args) {
 // ==============================================================================
 
 /**
- * 中文配音与字幕标识词表：按语言分组，语言识别正则与配音版本标识共用
+ * 中文配音来源正则：语言词表由 common-util 提供，此处仅按分组组合
  * @constant {string}
  */
-const LANG_CN_MANDARIN  = '普通[话話]|[国國][语語]|中文配音|中配|中文';
-const LANG_CN_CANTONESE = '[粤粵][语語]配音|[粤粵]配|[粤粵][语語]';
-const LANG_CN_TAIWANESE = '[台臺]配|[台臺][语語]';
-const LANG_CN_HONGKONG  = '港配|港[语語]';
-const LANG_CN_SUBTITLE  = '字幕|助[听聽]';
 const LANG_CN_SOURCE    = `${LANG_CN_MANDARIN}|${LANG_CN_CANTONESE}|${LANG_CN_TAIWANESE}|${LANG_CN_HONGKONG}|${LANG_CN_SUBTITLE}`;
-
-/**
- * 日文配音与原始音轨标识词表：JP 系列正则共用
- * @constant {string}
- */
-const LANG_JP_SOURCE = '日[语語]|日配|原版|原[声聲]';
-
-/**
- * 日文配音版本标识：配音版本标识不含原始音轨
- * @constant {string}
- */
-const LANG_JP_DUB = '日[语語]配音|日配';
 
 /**
  * 正则表达式中央仓库
@@ -814,31 +797,6 @@ function getContentCategory(title, typeDesc, source) {
     return 'UNKNOWN';
 }
 
-
-/**
- * 配音版本标识及其正则：由中文与日文的配音标识词表构成
- * @constant {Array<{label:string, regex:RegExp}>}
- */
-const LANG_DUB_LABELS = [
-    { label: '国语', source: LANG_CN_MANDARIN },
-    { label: '粤语', source: `${LANG_CN_CANTONESE}|${LANG_CN_HONGKONG}` },
-    { label: '台配', source: LANG_CN_TAIWANESE },
-    { label: '日语', source: LANG_JP_DUB },
-].map(({ label, source }) => ({ label, regex: new RegExp(source) }));
-
-/**
- * 配音版本标识：同一主源对同一配音版本只并入一条结果
- * 标识按配音语言归一（普通话与国语同为国语，港配与粤语同为粤语），字幕与助听标识不计入
- * @param {string} title - 条目标题
- * @returns {string|null} 配音版本标识，无配音标识时为 null
- */
-function getDubVersionLabel(title) {
-    const text = String(title || '');
-    for (const { label, regex } of LANG_DUB_LABELS) {
-        if (regex.test(text)) return label;
-    }
-    return null;
-}
 
 /**
  * 标题是否含配音标识：按中文配音标识词表判定，含国语与粤语的通配写法

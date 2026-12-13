@@ -206,6 +206,8 @@ export default class DoubanSource extends BaseSource {
             year: response.data?.year,
             type: animeType,
             imageUrl: anime?.target?.cover_url,
+            // 标题取自豆瓣条目，平台详情里的配音版本标注只对该链路补入
+            fromDouban: true,
           }];
           switch (vendor.id) {
             case "qq": {

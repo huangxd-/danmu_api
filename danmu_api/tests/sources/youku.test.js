@@ -6,11 +6,11 @@ dotenv.config();
 
 import test from 'node:test';
 import assert from 'node:assert';
-import { Globals } from '../../configs/globals.js';
+import { Globals, globals } from '../../configs/globals.js';
 import { SegmentListResponse } from '../../models/dandan-model.js';
 import YoukuSource from '../../sources/youku.js';
 import { handleRequest } from '../../worker.js';
-import { MockRequest, parseResponse, token, urlPrefix, withMockFetch } from '../helpers/context.js';
+import { MockRequest, parseResponse, token, urlPrefix, withMockFetch, mockJsonResponse, resetSearchState } from '../helpers/context.js';
 
 test('youku 分集标题使用平台集号，跳过集数时与数组索引不同', () => {
   Globals.init({ LOG_LEVEL: 'error' });
@@ -151,4 +151,50 @@ test('youku source falls back to a locally generated cna', async (t) => {
     assert.equal(body.success, true);
     assert.ok(body.count > 0);
   });
+});
+
+test('youku 豆瓣链路按剧集标题补配音版本标注', async () => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  resetSearchState();
+  const source = new YoukuSource();
+  const videos = [{ id: 'XNjUwMTE2', title: '吃小零食变假面骑士！？', seq: '1', link: 'https://v.youku.com/v_show/id_XNjUwMTE2.html' }];
+
+  await withMockFetch(async (url) => {
+    const target = String(url);
+    if (target.includes('shows/videos.json')) return mockJsonResponse({ total: 1, videos }, target);
+    if (target.includes('shows/show.json')) return mockJsonResponse({ id: 'beffbd20d0e741f2823a', name: '假面骑士加布 中配版' }, target);
+    return mockJsonResponse({}, target);
+  }, async () => {
+    await source.handleAnimes(
+      [{ mediaId: 'beffbd20d0e741f2823a', title: '假面骑士加布', year: 2024, type: '日韩剧', imageUrl: '', fromDouban: true }],
+      '假面骑士加布',
+      []
+    );
+  });
+
+  assert.match(globals.animes[0].animeTitle, /假面骑士加布（国语版）/, '剧集标题的配音标注按归一名称进入 animeTitle');
+});
+
+test('youku 官方源不请求剧集标题', async () => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  resetSearchState();
+  const source = new YoukuSource();
+  const videos = [{ id: 'XNjUwMTE3', title: '第1集', seq: '1', link: 'https://v.youku.com/v_show/id_XNjUwMTE3.html' }];
+  let showRequested = false;
+
+  await withMockFetch(async (url) => {
+    const target = String(url);
+    if (target.includes('shows/videos.json')) return mockJsonResponse({ total: 1, videos }, target);
+    if (target.includes('shows/show.json')) { showRequested = true; return mockJsonResponse({ name: '假面骑士加布 中配版' }, target); }
+    return mockJsonResponse({}, target);
+  }, async () => {
+    await source.handleAnimes(
+      [{ mediaId: 'beffbd20d0e741f2823a', title: '假面骑士加布', year: 2024, type: '日韩剧', imageUrl: '' }],
+      '假面骑士加布',
+      []
+    );
+  });
+
+  assert.equal(showRequested, false, '官方源不额外请求剧集标题');
+  assert.equal(globals.animes[0].animeTitle, '假面骑士加布(2024)【日韩剧】from youku');
 });
