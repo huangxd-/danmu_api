@@ -11,6 +11,31 @@ import { SegmentListResponse } from '../models/dandan-model.js';
 
 const WEB_SEARCH_KEY = "8a4af424bd714be5b2baacbe3cf5bbbe0131effeb92e99356ef1662884558f28";
 
+// App 协议常量（逆向自埋堆堆 Android 5.8.35，见 gl/d.java、vj/k.java）
+const APP_VERSION = "5.8.35";
+const APP_PRIVATE_KEY = "e1be6b4cf4021b3d181170d1879a530a9e4130b69032144d5568abfd6cd6c1c2";
+
+// deviceNum 是上游风控的唯一开关：
+//   - 旧固定号 853BDD7A1DC011F1C341455071C03AEB 已被拉黑，所有 mob 接口一律返回
+//     msgType=1001「不支持的资源」（HTTP 200，容易误判成接口下线）
+//   - 换成任意随机 32 位十六进制设备号，listVodSactions / vodBarrage396 立刻恢复 msgType=0
+// 进程内复用同一个随机设备号，进程重启后自动换新。
+let cachedDeviceNum = "";
+
+function getDeviceNum() {
+  if (cachedDeviceNum) return cachedDeviceNum;
+
+  const bytes = new Uint8Array(16);
+  const webCrypto = globalThis.crypto;
+  if (webCrypto && typeof webCrypto.getRandomValues === "function") {
+    webCrypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  cachedDeviceNum = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("").toUpperCase();
+  return cachedDeviceNum;
+}
+
 // =====================
 // 获取埋堆堆弹幕
 // =====================
@@ -20,9 +45,9 @@ class MaiduiduiSource extends BaseSource {
     
     this.domain = "https://mob.mddcloud.com.cn";
     this.headers = {
-      "user-agent": "Mdd/5.8.00 (Android+32+)",
+      "user-agent": `Mdd/${APP_VERSION} (Android+32+)`,
       "Content-Type": "application/json",
-      "version": "5.8.00",
+      "version": APP_VERSION,
       "Referer": "mdd"
     }
   }
@@ -32,15 +57,15 @@ class MaiduiduiSource extends BaseSource {
     const queryStr = buildQueryString(dataBody, false);
 
     const rawInput = (
-      `os:Android|version:5.8.00|action:${urlSuffix}` +
-      `|time:${time}|appToken:|privateKey:e1be6b4cf4021b3d181170d1879a530a9e4130b69032144d5568abfd6cd6c1c2` +
+      `os:Android|version:${APP_VERSION}|action:${urlSuffix}` +
+      `|time:${time}|appToken:|privateKey:${APP_PRIVATE_KEY}` +
       `|data:${queryStr}&`
     );
 
     return {
       "channel": "1000",
       "data": dataBody,
-      "deviceNum": "853BDD7A1DC011F1C341455071C03AEB",
+      "deviceNum": getDeviceNum(),
       "deviceType": 0,
       "jsonSign": 0,
       "os": "Android",
@@ -49,7 +74,7 @@ class MaiduiduiSource extends BaseSource {
       "terminalType": "APP",
       "thirdStatus": 0,
       "time": time,
-      "version": "5.8.00",
+      "version": APP_VERSION,
       "visitorStatus": 0
     }
   }
@@ -153,6 +178,18 @@ class MaiduiduiSource extends BaseSource {
     }
   }
 
+  // 统一校验 App 接口返回：把上游风控/协议错误暴露成可读日志，避免静默当成「没数据」
+  assertAppResponse(data, action) {
+    const msgType = Number(data?.msgType);
+    if (msgType === 0) return true;
+    if (msgType === 1001) {
+      log("error", `[maiduidui] ${action} 返回 1001「不支持的资源」：deviceNum=…${getDeviceNum().slice(-4)} 大概率已被上游风控拉黑，重启服务会自动换一个随机设备号重试`);
+    } else {
+      log("warn", `[maiduidui] ${action} 调用失败 (msgType=${msgType}): ${data?.msg || "未知错误"}`);
+    }
+    return false;
+  }
+
   async getDetail(id) {
     try {
       const idInfo = this.extractByRegex(id);
@@ -177,7 +214,9 @@ class MaiduiduiSource extends BaseSource {
 
       const data = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
 
-      for (const epInfo of data?.data) {
+      if (!this.assertAppResponse(data, urlSuffix)) return 0;
+
+      for (const epInfo of data?.data || []) {
         if (epInfo.uuid === uuid) {
           return epInfo.duration;
         }
@@ -216,7 +255,9 @@ class MaiduiduiSource extends BaseSource {
 
       const data = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
 
-      data?.data.forEach(epInfo => {
+      if (!this.assertAppResponse(data, urlSuffix)) return [];
+
+      (data?.data || []).forEach(epInfo => {
         eps.push({
           title: epInfo.name,
           episodeId: epInfo.uuid
@@ -431,7 +472,8 @@ class MaiduiduiSource extends BaseSource {
       let contents = [];
       if (response && response.data) {
         const parsedData = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
-        const danmakuList = parsedData.data ?? [];
+        if (!this.assertAppResponse(parsedData, urlSuffix)) return [];
+        const danmakuList = Array.isArray(parsedData.data) ? parsedData.data : [];
         danmakuList.forEach(danmakuItem => {
           contents.push(...danmakuItem.barrageList);
         });

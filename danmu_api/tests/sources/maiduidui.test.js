@@ -28,6 +28,14 @@ test('maiduidui web search payload matches the official signature fixture and pr
   }
 });
 
+test('maiduidui app requests generate a random deviceNum', () => {
+  Globals.init({});
+  const generated = new MaiduiduiSource();
+  const deviceNum = generated.getPlayload('/api/vod/listVodSactions.action', { vodUuid: 'x' }).deviceNum;
+  assert.match(deviceNum, /^[0-9A-F]{32}$/);
+  assert.notEqual(deviceNum, '853BDD7A1DC011F1C341455071C03AEB');
+});
+
 test('maiduidui searches the web endpoint and maps item vodType rather than outer group type', async context => {
   Globals.init({});
   context.mock.method(Date, 'now', () => fixedTime);
@@ -114,20 +122,21 @@ test('maiduidui web search feeds existing APP detail and barrage requests withou
       ] }] } }, url);
     }
     assert.equal(new URL(url).origin, 'https://mob.mddcloud.com.cn');
-    assert.equal(options.headers.version, '5.8.00');
+    assert.equal(options.headers.version, '5.8.35');
     const action = new URL(url).pathname;
     const query = Object.entries(payload.data).map(([key, value]) => `${key}=${value}`).join('&');
-    const raw = `os:Android|version:5.8.00|action:${action}|time:${fixedTime}|appToken:|privateKey:e1be6b4cf4021b3d181170d1879a530a9e4130b69032144d5568abfd6cd6c1c2|data:${query}&`;
+    const raw = `os:Android|version:5.8.35|action:${action}|time:${fixedTime}|appToken:|privateKey:e1be6b4cf4021b3d181170d1879a530a9e4130b69032144d5568abfd6cd6c1c2|data:${query}&`;
     assert.equal(payload.sign, createHash('md5').update(raw).digest('hex'));
+    assert.match(payload.deviceNum, /^[0-9A-F]{32}$/);
     assert.equal(payload.terminalType, 'APP');
     assert.equal(payload.reqEncrypt, undefined);
     if (action === '/api/vod/listVodSactions.action') {
       assert.deepEqual(payload.data, { hasIntroduction: 0, vodUuid });
-      return mockJsonResponse({ data: [{ name: '寻秦记(普通话)01', uuid, duration: 61 }] }, url);
+      return mockJsonResponse({ msgType: 0, data: [{ name: '寻秦记(普通话)01', uuid, duration: 61 }] }, url);
     }
     assert.equal(action, '/api/barrage/vodBarrage396.action');
     assert.deepEqual(payload.data, { sactionUuid: uuid, times: 0, vodUuid });
-    return mockJsonResponse({ data: [{ barrageList: [{ uuid: '1', times: 2, color: '#FFFFFF', content: '测试弹幕' }] }] }, url);
+    return mockJsonResponse({ msgType: 0, data: [{ barrageList: [{ uuid: '1', times: 2, color: '#FFFFFF', content: '测试弹幕' }] }] }, url);
   }, async () => {
     const matches = await source.search('寻秦记');
     const animes = [];

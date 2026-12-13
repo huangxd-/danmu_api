@@ -880,13 +880,21 @@ export function buildTmdbSeasonBoundaries(matches) {
   const best = [...baseMaps.entries()]
     .sort((a, b) => b[1].length - a[1].length)[0];
 
-  if (best[1].length < 2) return null;
-
-  best[1].sort((a, b) => a.startEpisode - b.startEpisode);
-  for (let i = 0; i < best[1].length; i++) {
-    best[1][i].order = i + 1;
+  // 同一 tv id 下起点 1 的条目（裸 tv/{id} 与 episode/1）只保留一条：续作重复收录裸基键时会产生多条起点 1，排序后使后续所有季位次整体错位
+  const seenStart = new Set();
+  const unique = [];
+  for (const entry of best[1]) {
+    if (seenStart.has(entry.startEpisode)) continue;
+    seenStart.add(entry.startEpisode);
+    unique.push(entry);
   }
-  return best[1];
+  if (unique.length < 2) return null;
+
+  unique.sort((a, b) => a.startEpisode - b.startEpisode);
+  for (let i = 0; i < unique.length; i++) {
+    unique[i].order = i + 1;
+  }
+  return unique;
 }
 
 /**
@@ -911,7 +919,10 @@ const recoveryExcludedTitle = /剧场|劇場|电影|電影|特别|特別|外传|
 const recoveryTitleKey = value => normalizeTitleForMatch(value).replace(/\s+/g, '').toLowerCase();
 
 function parseRecoverySeasonTitle(value) {
-  const title = String(value || '').replace(/\s*from\s+.+$/i, '').replace(/[（(](?:19|20)\d{2}[)）]|【[^】]*】/g, '').trim();
+  // 剥离来源后缀、"(年份/未知)…【类型】"后缀块与孤立年份括号；【】内不含季标记的标题本体（如「【我推的孩子】」）保留
+  const title = String(value || '').replace(/\s*from\s+.+$/i, '')
+    .replace(/\(((?:19|20)\d{2}|未知)\)[^（）()]*【[^】]*】/g, '')
+    .replace(/[（(](?:19|20)\d{2}[)）]/g, '').trim();
   const match = title.match(/第\s*([一二三四五六七八九十百\d]+)\s*[季期]|\b(?:season\s*|s)(\d+)\b|\b(\d+)(?:st|nd|rd|th)\s*season\b/i);
   return {
     season: match ? (match[1] ? convertChineseNumber(match[1]) : Number(match[2] || match[3])) : null,

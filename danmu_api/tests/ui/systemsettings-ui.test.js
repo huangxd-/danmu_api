@@ -79,7 +79,7 @@ test('封面加载失败时切换为内置占位图且有效地址不被改写',
 });
 
 test('ASS configuration is registered in docs, example env and existing preview group', async () => {
-  const keys = ['ASS_FONT_NAME', 'ASS_FONT_SIZE', 'ASS_OPACITY', 'ASS_DISPLAY_AREA', 'ASS_SCROLL_DURATION', 'ASS_STATIC_DURATION'];
+  const keys = ['ASS_FONT_NAME', 'ASS_FONT_SIZE', 'ASS_BOLD', 'ASS_RESOLUTION', 'ASS_OUTLINE', 'ASS_LINE_GAP', 'ASS_SIDE_MARGIN', 'ASS_OPACITY', 'ASS_DISPLAY_AREA', 'ASS_SCROLL_DURATION', 'ASS_STATIC_DURATION'];
   const readme = readFileSync(new URL('../../../README.md', import.meta.url), 'utf8');
   const example = readFileSync(new URL('../../../config/.env.example', import.meta.url), 'utf8');
   for (const source of [readme, example, previewJsContent]) {
@@ -94,6 +94,18 @@ test('ASS configuration is registered in docs, example env and existing preview 
   const config = await handleConfig().json();
   assert.equal(config.envVarConfig.ASS_FONT_NAME.type, 'combo');
   assert.deepEqual(config.envVarConfig.ASS_FONT_NAME.options, Envs.ASS_FONT_PRESETS);
+  assert.equal(config.envVarConfig.ASS_BOLD.type, 'boolean');
+  assert.equal(config.envVarConfig.ASS_RESOLUTION.type, 'select');
+  assert.deepEqual(config.envVarConfig.ASS_RESOLUTION.options, ['720p', '1080p', '4k']);
+  assert.equal(config.envVarConfig.ASS_OUTLINE.type, 'number');
+  assert.equal(config.envVarConfig.ASS_OUTLINE.min, 0);
+  assert.equal(config.envVarConfig.ASS_OUTLINE.max, 10);
+  assert.equal(config.envVarConfig.ASS_LINE_GAP.type, 'number');
+  assert.equal(config.envVarConfig.ASS_LINE_GAP.min, 0);
+  assert.equal(config.envVarConfig.ASS_LINE_GAP.max, 20);
+  assert.equal(config.envVarConfig.ASS_SIDE_MARGIN.type, 'number');
+  assert.equal(config.envVarConfig.ASS_SIDE_MARGIN.min, 0);
+  assert.equal(config.envVarConfig.ASS_SIDE_MARGIN.max, 20);
   const item = config.categorizedEnvVars.danmu.find(entry => entry.key === 'ASS_FONT_NAME');
   assert.equal(item.type, 'combo');
   assert.deepEqual(item.options, Envs.ASS_FONT_PRESETS);
