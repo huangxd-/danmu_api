@@ -177,6 +177,23 @@ test('parseRawEnvText 行内 # 与非字符串输入', () => {
   }
 });
 
+test('parseRawEnvText 还原多行值的 JSON 转义并保持单行引号值原样', () => {
+  const multiline = 'line1\nline2';
+  const escaped = Envs.parseRawEnvText(`AI_MATCH_PROMPT=${JSON.stringify(multiline)}`);
+  assert.strictEqual(escaped.AI_MATCH_PROMPT, multiline, 'JSON 转义的换行在读回时还原');
+
+  // 写入端对含换行值统一 LF 后再 JSON 转义；CRLF 转义形态读回同样还原
+  assert.strictEqual(
+    Envs.parseRawEnvText('AI_MATCH_PROMPT="line1\\r\\nline2"').AI_MATCH_PROMPT,
+    'line1\r\nline2'
+  );
+
+  // 单行双引号值保持去引号原文（含转义引号形态），与上游 slice 语义一致
+  assert.strictEqual(Envs.parseRawEnvText('K="say \\"hi\\""').K, 'say \\"hi\\"');
+  assert.strictEqual(Envs.parseRawEnvText('K="123"').K, '123', 'JSON 数字串不还原为非字符串');
+  assert.strictEqual(Envs.parseRawEnvText('K="line1\\nline2 plus"').K, 'line1\nline2 plus');
+});
+
 test('Envs.get 类型转换、非法数字报错、默认值回退与记账', () => {
   const saved = snapshotProcessEnv();
   try {
