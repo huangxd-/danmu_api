@@ -52,7 +52,7 @@ test('Forward slim release and readable debug preserve dependencies, names and t
       assert.ok(inputs.includes('danmu_api/utils/http-shared.js'));
       assert.ok(!inputs.includes('danmu_api/utils/http-util.js'));
       assert.ok(!inputs.some(input => /node_modules\/(?:pako|node-fetch|redis)\//.test(input)));
-      assert.ok(!inputs.some(input => /node_modules\/(?:@dan-uni\/dan-any-ext-ass|@bokuweb\/zstd-wasm|base16384)\//.test(input)));
+      assert.ok(!inputs.some(input => /node_modules\/(?:@ani-uni\/dan-any|@dan-uni\/dan-any|@bufbuild\/protobuf)\//.test(input)));
       assert.ok(inputs.some(input => input.includes('brotli/dec/dictionary.bin.js')));
       assert.ok(inputs.some(input => input.includes('opencc-js/') && input.includes('STCharacters')));
       assert.ok(inputs.some(input => input.includes('opencc-js/') && input.includes('TSCharacters')));

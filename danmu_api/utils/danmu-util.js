@@ -781,7 +781,7 @@ export async function formatDanmuResponse(danmuData, queryFormat) {
   try {
     converted = await convertDanAny(danmuData, format, globals.envs);
   } catch (error) {
-    if (format !== 'ass') throw error;
+    if (format !== 'ass' && format !== 'generic.ass') throw error;
     log('error', `[system] [danmu] Failed to convert to ASS: ${error.message}`);
     return jsonResponse(danmuData);
   }
