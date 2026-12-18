@@ -583,8 +583,17 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
  if (path.startsWith("/api/v2/segmentcomment") && method === "POST") {
     try {
       const queryFormat = url.searchParams.get('format');
-      // 从请求体获取segment数据
-      const requestBody = await req.json();
+      // 从请求体获取segment数据，请求体为空或不是合法 JSON 都按入参错误返回 400
+      let requestBody;
+      try {
+        requestBody = await req.json();
+      } catch (e) {
+        log("error", "[system] [server] Invalid JSON in request body for segment");
+        return jsonResponse(
+          { errorCode: 400, success: false, errorMessage: "Invalid JSON in request body" },
+          400
+        );
+      }
       let segment;
 
       // 尝试解析JSON

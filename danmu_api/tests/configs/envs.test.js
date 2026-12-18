@@ -702,10 +702,8 @@ test('resolveIpBlacklist 精确/CIDR/斜杠正则/字面量转义', () => {
     assert.strictEqual(rules[3].value.flags, 'i');
     assert.strictEqual(rules[3].value.test('10.0.1.5'), true);
     assert.strictEqual(rules[3].value.test('110.0.1.5'), false);
-    assert.deepStrictEqual(
-      Envs.accessedEnvVars.get('IP_BLACKLIST'),
-      ['10.0.0.1', '2001:db8::/64', '1.2.3.4/99', '/^10\\.0\\./i']
-    );
+    // 配置预览只保留掩码，不暴露被屏蔽的地址段明细
+    assert.match(String(Envs.accessedEnvVars.get('IP_BLACKLIST')), /^\*+$/);
 
     initEnvs({ IP_BLACKLIST: '10.0.0.0/8;192.168.1.1\n\n1.2.3.4/24' });
     assert.deepStrictEqual(Envs.resolveIpBlacklist(), [

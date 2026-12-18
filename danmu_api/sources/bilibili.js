@@ -40,6 +40,20 @@ export default class BilibiliSource extends BaseSource {
   // 解析 b23.tv 短链接
   async resolveB23Link(shortUrl) {
     let timeoutId;
+    // b23.tv 解析的入参与跳转目标都限定 B 站域名族，防止短链接被用作内网跳板
+    const isBilibiliHost = (u) => {
+      try {
+        const host = new URL(u).hostname.toLowerCase();
+        return host === 'b23.tv' || host === 'bilibili.com'
+          || host.endsWith('.b23.tv') || host.endsWith('.bilibili.com');
+      } catch {
+        return false;
+      }
+    };
+    if (!isBilibiliHost(shortUrl)) {
+      log("error", `[bilibili] b23.tv 解析入参不是 B 站域名，已拒绝: ${shortUrl}`);
+      return shortUrl;
+    }
     try {
       log("info", `[bilibili] 正在解析 b23.tv 短链接: ${shortUrl}`);
 
@@ -75,6 +89,10 @@ export default class BilibiliSource extends BaseSource {
       }
       const finalUrl = location ? new URL(location, shortUrl).toString() : responseUrl;
       if (finalUrl && finalUrl !== shortUrl) {
+        if (!isBilibiliHost(finalUrl)) {
+          log("error", `[bilibili] b23.tv 跳转目标不是 B 站域名，已拒绝: ${finalUrl}`);
+          return shortUrl;
+        }
         log("info", `[bilibili] b23.tv 短链接已解析为: ${finalUrl}`);
         return finalUrl;
       }

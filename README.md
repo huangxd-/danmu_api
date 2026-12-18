@@ -845,6 +845,7 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 │       ├── favorite-schedule-util.js # 定时刷新的校验、时间计算与调度工具
 │       ├── favorite-util.js    # 永久收藏缓存的匹配、增删、刷新及序列化工具
 │       ├── hanjutv-util.js     # 韩剧tv加解密工具
+│       ├── http-shared-ssrf.js # 弹幕地址公网校验（Node 与 Forward 共用，拒绝环回/内网/保留网段）
 │       ├── http-util.js        # 请求工具
 │       ├── imdb-util.js        # IMDB API请求工具
 │       ├── local-redis-util.js # 本地redis工具

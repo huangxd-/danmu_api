@@ -90,12 +90,13 @@ function displayAnimeListForPush(animes, pushUrl) {
     const container = document.getElementById('push-anime-list');
     let html = '<h3>搜索结果</h3><div class="anime-grid">';
 
+    const safePushUrl = escapeHtml(pushUrl);
     animes.forEach(anime => {
         const imageUrl = anime.imageUrl || 'https://placehold.co/150x200?text=No+Image';
         html += \`
-            <div class="anime-item" onclick="getBangumiForPush(\${anime.animeId}, '\${pushUrl}')">
-                <img src="\${imageUrl}" alt="\${anime.animeTitle}" referrerpolicy="no-referrer" class="anime-item-img" onerror="applyAnimeCoverFallback(this)">
-                <h4 class="anime-title">\${anime.animeTitle} - 共\${anime.episodeCount}集</h4>
+            <div class="anime-item" data-push-url="\${safePushUrl}" onclick="getBangumiForPush(\${escapeHtml(String(anime.animeId))}, this.dataset.pushUrl)">
+                <img src="\${escapeHtml(imageUrl)}" alt="\${escapeHtml(anime.animeTitle)}" referrerpolicy="no-referrer" class="anime-item-img" onerror="applyAnimeCoverFallback(this)">
+                <h4 class="anime-title">\${escapeHtml(anime.animeTitle)} - 共\${escapeHtml(String(anime.episodeCount))}集</h4>
             </div>
         \`; 
     });
@@ -138,7 +139,7 @@ function getBangumiForPush(animeId, pushUrl) {
 // 展示剧集列表用于推送
 function displayEpisodeListForPush(animeTitle, episodes, pushUrl) {
     const container = document.getElementById('push-episode-list');
-    let html = \`<h3>剧集列表</h3><h4 class="text-yellow-gold">\${animeTitle}</h4>\`;
+    let html = \`<h3>剧集列表</h3><h4 class="text-yellow-gold">\${escapeHtml(animeTitle)}</h4>\`;
     
     // 添加跳转到指定集数的功能
     html += \`
@@ -155,12 +156,13 @@ function displayEpisodeListForPush(animeTitle, episodes, pushUrl) {
     episodes.forEach(episode => {
         // 生成弹幕URL
         const commentUrl = window.location.origin + buildApiUrl('/api/v2/comment/' + episode.episodeId + '?format=xml');
+        const episodeLabel = episode.episodeTitle || '第' + episode.episodeNumber + '集';
         html += \`
-            <div class="episode-item" id="episode-item-push-\${episode.episodeNumber}">
+            <div class="episode-item" id="episode-item-push-\${escapeHtml(String(episode.episodeNumber))}">
                 <div class="episode-item-content">
-                    <strong>第\${episode.episodeNumber}集</strong> - \${episode.episodeTitle || '无标题'}
+                    <strong>第\${escapeHtml(String(episode.episodeNumber))}集</strong> - \${escapeHtml(episode.episodeTitle || '无标题')}
                 </div>
-                <button class="btn btn-success btn-sm episode-push-btn" onclick="pushDanmu('\${pushUrl}', '\${commentUrl}', '\${episode.episodeTitle || '第' + episode.episodeNumber + '集'}')">推送</button>
+                <button class="btn btn-success btn-sm episode-push-btn" data-push-url="\${escapeHtml(pushUrl)}" data-comment-url="\${escapeHtml(commentUrl)}" data-episode-title="\${escapeHtml(episodeLabel)}" onclick="pushDanmu(this.dataset.pushUrl, this.dataset.commentUrl, this.dataset.episodeTitle)">推送</button>
             </div>
         \`; 
     });

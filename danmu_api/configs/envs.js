@@ -156,7 +156,10 @@ export class Envs {
       if (!key) continue;
       let value = trimmed.slice(eq + 1).trim();
       if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
-        value = value.slice(1, -1);
+        let parsed = null;
+        try { parsed = JSON.parse(value); } catch { parsed = null; }
+        // 多行值写入时转义为 JSON 字符串，读回还原换行；其余双引号值保持去引号的原文
+        value = typeof parsed === 'string' && parsed.includes('\n') ? parsed : value.slice(1, -1);
       }
       result[key] = value;
     }
@@ -202,7 +205,7 @@ export class Envs {
    * @returns {Array} 服务器列表
    */
   static resolveVodServers() {
-    const vodServersConfig = this.get('VOD_SERVERS', '', 'string');
+    const vodServersConfig = this.get('VOD_SERVERS', '', 'string', true);
 
     if (!vodServersConfig || vodServersConfig.trim() === '') {
       return [];
@@ -462,10 +465,9 @@ export class Envs {
    * @returns {Array} IP 黑名单规则列表
    */
   static resolveIpBlacklist() {
-    const rawList = this.get('IP_BLACKLIST', '', 'string', false).trim();
+    const rawList = this.get('IP_BLACKLIST', '', 'string', true).trim();
 
     if (!rawList) {
-      this.accessedEnvVars.set('IP_BLACKLIST', []);
       return [];
     }
 
@@ -514,8 +516,6 @@ export class Envs {
         console.warn(`Invalid IP_BLACKLIST entry: ${entry}, skipped.`);
       }
     }
-
-    this.accessedEnvVars.set('IP_BLACKLIST', entries);
 
     return rules;
   }
@@ -804,7 +804,7 @@ export class Envs {
       sourceOrderArr: this.resolveSourceOrder(), // 源排序
       mergeSourcePairs: mergeSourcePairs, // 源合并配置，用于将源合并获取
       customMergeRules: this.resolveCustomMergeRules(), // 合并映射表，用于自定义源合并行为。
-      otherServer: this.get('OTHER_SERVER', 'https://api.danmu.icu', 'string'), // 第三方弹幕服务器
+      otherServer: this.get('OTHER_SERVER', 'https://api.danmu.icu', 'string', true), // 第三方弹幕服务器
       customSourceApiUrl: this.get('CUSTOM_SOURCE_API_URL', '', 'string', true), // 自定义弹幕源API地址，默认为空，配置后还需在SOURCE_ORDER添加custom源
       vodServers: this.resolveVodServers(), // vod站点配置，格式：名称@URL,名称@URL
       vodReturnMode: this.get('VOD_RETURN_MODE', 'fastest', 'string').toLowerCase(), // vod返回模式：all（所有站点）或 fastest（最快的站点）
@@ -827,7 +827,7 @@ export class Envs {
       uiTheme: this.get('UI_THEME', 'lavender', 'string').toLowerCase(), // 管理界面主题
       proxyUrl: this.get('PROXY_URL', '', 'string', true), // 代理/反代地址
       danmuSimplifiedTraditional: this.get('DANMU_SIMPLIFIED_TRADITIONAL', 'default', 'string'), // 弹幕简繁体转换设置：default（默认不转换）、simplified（繁转简）、traditional（简转繁）
-      danmuPushUrl: this.get('DANMU_PUSH_URL', '', 'string'), // 代理/反代地址
+      danmuPushUrl: this.get('DANMU_PUSH_URL', '', 'string', true), // 代理/反代地址
       likeSwitch: this.get('LIKE_SWITCH', true, 'boolean'), // 弹幕点赞数显示开关，默认开启
       danmuOffset: this.get('DANMU_OFFSET', '', 'string'), // 弹幕时间偏移配置
       danmuOffsetRules: parseOffsetRules(this.get('DANMU_OFFSET', '', 'string')), // 解析后的偏移规则（缓存）
@@ -864,9 +864,9 @@ export class Envs {
       titleToChinese: this.get('TITLE_TO_CHINESE', false, 'boolean'), // 外语标题转换中文开关
       animeTitleSimplified: this.get('ANIME_TITLE_SIMPLIFIED', false, 'boolean'), // 搜索的剧名标题自动繁转简
       titleMappingTable: this.resolveTitleMappingTable(), // 剧名映射表，用于自动匹配时替换标题进行搜索
-      titleMappingTableUrl: this.get('TITLE_MAPPING_TABLE_URL', '', 'string'), // 远程剧名映射表地址（由用户托管维护，自动拉取生效）
+      titleMappingTableUrl: this.get('TITLE_MAPPING_TABLE_URL', '', 'string', true), // 远程剧名映射表地址（由用户托管维护，自动拉取生效）
       autoMatchMappingTable: this.resolveAutoMatchMappingTable(), // 自动匹配标题/季度/集数映射规则
-      autoMatchMappingTableUrl: this.get('AUTO_MATCH_MAPPING_TABLE_URL', '', 'string'), // 远程季集映射表地址
+      autoMatchMappingTableUrl: this.get('AUTO_MATCH_MAPPING_TABLE_URL', '', 'string', true), // 远程季集映射表地址
       ipBlacklist: this.resolveIpBlacklist(), // IP 黑名单（支持正则）
       aiBaseUrl: this.get('AI_BASE_URL', 'https://api.openai.com/v1', 'string'), // AI服务基础URL
       aiModel: this.get('AI_MODEL', 'gpt-4o', 'string'), // AI模型名称

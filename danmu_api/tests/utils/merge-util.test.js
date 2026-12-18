@@ -9,7 +9,7 @@ import assert from 'node:assert';
 import { Envs } from '../../configs/envs.js';
 import { Globals } from '../../configs/globals.js';
 import { Season } from '../../models/dandan-model.js';
-import { findSecondaryMatches, applyMergeLogic, resolveDubVersionLinkIndex, mergeLinkEntry, cleanText } from '../../utils/merge-util.js';
+import { findSecondaryMatches, applyMergeLogic, resolveDubVersionLinkIndex, mergeLinkEntry, cleanText, alignSourceTimelines } from '../../utils/merge-util.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createTrace, runWithTrace, traceStep, useAsyncLocalStorage } from '../../utils/pipeline-trace.js';
 import { PRIMARY_TITLES, SECONDARY_TITLES } from '../helpers/crayon-shinchan-titles.js';
@@ -1565,4 +1565,51 @@ test('merge applyMergeLogic 主副源标题带配音版本标注仍按合并组�
   assert.ok(merged, '配音版本标注不阻断按源分组合并');
   assert.equal(merged.links.length, 2, '集数按主源集数对齐');
   assert.match(merged.animeTitle, /假面骑士ZZZ（国语版）/, '合并条目标题保留主源版本标注');
+});
+
+test('alignSourceTimelines 对齐时生成新弹幕对象，不原地改动可被并发请求复用的数组', () => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  // dandan 基准 10s/20s；source 比 dandan 晚 5s，对齐后应回到 10/20
+  const source = [
+    { m: 'hello', p: '15.00,1,25,16777215,1752796800,0,0,300', t: 15 },
+    { m: 'world', p: '25.00,1,25,16777215,1752796800,0,0,300', t: 25 },
+  ];
+  const dandan = [
+    { m: 'hello', p: '10.00,1,25,16777215,1752796800,0,0,300', t: 10 },
+    { m: 'world', p: '20.00,1,25,16777215,1752796800,0,0,300', t: 20 },
+  ];
+  const sourceSnapshot = JSON.stringify(source);
+  const results = [dandan, source];
+  const reused = [dandan, source]; // PENDING_DANMAKU_REQUESTS 复用同一数组对象的场景
+
+  alignSourceTimelines(results, ['dandan', 'tencent'], ['r1', 'r2'], 0.5, 1);
+
+  assert.equal(results[1][0].t, 10, '对齐后第一条回到基准时间');
+  assert.equal(results[1][1].t, 20, '对齐后第二条回到基准时间');
+  assert.ok(results[1][0].p.startsWith('10.00'), 'p 字段时间同步更新');
+  assert.equal(JSON.stringify(source), sourceSnapshot, '原数组内容保持不变');
+  assert.notEqual(results[1][0], source[0], '对齐结果为新对象');
+  assert.notEqual(results[1], source, '对齐后替换为新数组');
+
+  // 复用方独立执行对齐，结果一致且原数组依旧不变
+  alignSourceTimelines(reused, ['dandan', 'tencent'], ['u1', 'u2'], 0.5, 1);
+  assert.equal(reused[1][0].t, 10, '复用方对齐结果一致');
+  assert.equal(JSON.stringify(source), sourceSnapshot, '两次对齐后原数组仍保持不变');
+});
+
+test('alignSourceTimelines 无 dandan 源或偏移低于阈值时保持输入不变', () => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  const source = [{ m: 'a', t: 10 }];
+  const dandan = [{ m: 'a', t: 10 }];
+  const snapshot = JSON.stringify(source);
+
+  const noDandan = [source];
+  alignSourceTimelines(noDandan, ['tencent'], ['x'], 0.5, 1);
+  assert.equal(JSON.stringify(source), snapshot, '无 dandan 源直接返回，不改动');
+
+  // 文本相同则偏移为 0，低于阈值 1s 不触发对齐
+  const same = [dandan, source];
+  alignSourceTimelines(same, ['dandan', 'mango'], ['y1', 'y2'], 0.5, 1);
+  assert.equal(JSON.stringify(source), snapshot, '偏移低于阈值不触发对齐');
+  assert.equal(same[1], source, '未对齐时保持原数组引用');
 });

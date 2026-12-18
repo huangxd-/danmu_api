@@ -9,7 +9,7 @@ import assert from 'node:assert';
 import {
   httpPatch, httpPut, httpDelete, jsonResponse, xmlResponse, binResponse, buildQueryString,
   sortedQueryString, updateQueryString, getPathname, toLogSourceName, runWithHttpCache,
-  getPageTitle, httpGetWithStreamCheck, sourceLogContext, httpCacheContext,
+  getPageTitle, httpGetWithStreamCheck, sourceLogContext, httpCacheContext, isPublicHttpUrl,
 } from '../../utils/http-util.js';
 import { mockJsonResponse, withMockFetch } from '../helpers/context.js';
 
@@ -176,4 +176,47 @@ test('http-util httpGetWithStreamCheck 流式读取、嗅探回调与错误处�
     () => httpGetWithStreamCheck('http://example.com/e'),
   );
   assert.strictEqual(serverError, null, '非 2xx 由内部捕获并返回 null（调用方以 null 表示本次无数据）');
+});
+
+test('isPublicHttpUrl 放行公网 http(s) 链接', () => {
+  assert.strictEqual(isPublicHttpUrl('https://www.bilibili.com/video/BV1xx?v=1'), true);
+  assert.strictEqual(isPublicHttpUrl('http://v.qq.com/x/cover/a.html'), true);
+  assert.strictEqual(isPublicHttpUrl('http://5dm.dev/x'), true);
+  assert.strictEqual(isPublicHttpUrl('http://172.32.5.4/x'), true, '172.16-31 之外按公网处理');
+  assert.strictEqual(isPublicHttpUrl('http://8.8.8.8/x'), true);
+  assert.strictEqual(isPublicHttpUrl('http://[2001:db8::1]/x'), true, '2000::/3 公网 IPv6 放行');
+  assert.strictEqual(isPublicHttpUrl('http://internal.host/x'), true);
+});
+
+test('isPublicHttpUrl 拒绝环回、内网、保留网段与非标准 IP 写法', () => {
+  assert.strictEqual(isPublicHttpUrl('http://localhost:9321/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://foo.localhost/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://localhost./x'), false, '域名尾部根点仍指向环回');
+  assert.strictEqual(isPublicHttpUrl('http://foo.localhost./x'), false, '根点写法仍属 localhost 域名族');
+  assert.strictEqual(isPublicHttpUrl('http://nas.local./x'), false, '尾部根点的 .local 域名');
+  assert.strictEqual(isPublicHttpUrl('http://svc.internal./x'), false, '尾部根点的 .internal 域名');
+  assert.strictEqual(isPublicHttpUrl('http://nas.local/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://svc.internal/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://127.0.0.1/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://0.0.0.0/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://10.0.0.1/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://172.16.5.4/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://192.168.1.1/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://169.254.169.254/latest/meta-data'), false, '云元数据端点');
+  assert.strictEqual(isPublicHttpUrl('http://100.100.100.100/x'), false, 'CGNAT 网段');
+  assert.strictEqual(isPublicHttpUrl('http://2130706433/x'), false, '十进制整数 IP 写法');
+  assert.strictEqual(isPublicHttpUrl('http://0x7f.0x00.0x00.1/x'), false, '十六进制段非纯数字按点分判断拒绝');
+  assert.strictEqual(isPublicHttpUrl('http://[::1]/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://[fe80::1]/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://[fd00::1]/x'), false);
+});
+
+test('isPublicHttpUrl 拒绝非法输入与非 http(s) 协议', () => {
+  assert.strictEqual(isPublicHttpUrl(''), false);
+  assert.strictEqual(isPublicHttpUrl('not-a-url'), false);
+  assert.strictEqual(isPublicHttpUrl('file:///etc/passwd'), false);
+  assert.strictEqual(isPublicHttpUrl('ftp://a.com/x'), false);
+  assert.strictEqual(isPublicHttpUrl(null), false);
+  assert.strictEqual(isPublicHttpUrl(undefined), false);
+  assert.strictEqual(isPublicHttpUrl(123), false);
 });
