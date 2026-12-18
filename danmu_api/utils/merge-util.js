@@ -402,10 +402,18 @@ function normalizeTitleForEngine(title) {
     return normTitle;
 }
 
-// 同一标题在集数对齐与候选比对中会被反复清洗，按原文缓存结果
+// 同一标题在集数对齐与候选比对中会被反复清洗，按原文缓存结果；
+// 请求携带的标题集合不设上界，超限清空避免缓存随长期运行无限增长
 const cleanTextCache = new Map();
+const CLEAN_TEXT_CACHE_MAX = 2000;
 // 相似度比对中同一集标题会随偏移枚举被反复比较，按原文缓存清洗结果
 const similarityTitleCache = new Map();
+const SIMILARITY_TITLE_CACHE_MAX = 2000;
+
+function putBoundedCache(cache, maxSize, key, value) {
+    if (cache.size >= maxSize) cache.clear();
+    cache.set(key, value);
+}
 
 /**
  * 通用文本清洗
@@ -442,7 +450,7 @@ export function cleanText(text) {
     clean = clean.replace(RegexStore.Clean.PUNCTUATION, ' ');
     clean = clean.replace(/{{DOT}}/g, '.');
     const result = clean.replace(RegexStore.Clean.WHITESPACE, ' ').toLowerCase().trim();
-    cleanTextCache.set(text, result);
+    putBoundedCache(cleanTextCache, CLEAN_TEXT_CACHE_MAX, text, result);
     return result;
 }
 
@@ -480,7 +488,7 @@ function cleanTitleForSimilarity(text) {
     clean = clean.replace(RegexStore.Clean.LONE_VER_CHAR,       '');
     clean = clean.replace(RegexStore.Clean.NON_ALPHANUM_CN,     '');
     const result = clean.toLowerCase();
-    similarityTitleCache.set(text, result);
+    putBoundedCache(similarityTitleCache, SIMILARITY_TITLE_CACHE_MAX, text, result);
     return result;
 }
 

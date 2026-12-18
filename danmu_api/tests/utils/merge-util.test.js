@@ -11,6 +11,7 @@ import { Globals } from '../../configs/globals.js';
 import { Season } from '../../models/dandan-model.js';
 import { findSecondaryMatches, applyMergeLogic, resolveDubVersionLinkIndex, mergeLinkEntry, cleanText, alignSourceTimelines } from '../../utils/merge-util.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { readFileSync } from 'node:fs';
 import { createTrace, runWithTrace, traceStep, useAsyncLocalStorage } from '../../utils/pipeline-trace.js';
 import { PRIMARY_TITLES, SECONDARY_TITLES } from '../helpers/crayon-shinchan-titles.js';
 
@@ -627,6 +628,19 @@ test('merge cleanText 对相同输入返回一致的清洗结果', () => {
   assert.equal(cleanText(raw), second, '缓存命中路径与首洗结果一致');
   assert.equal(cleanText(first), first, '清洗结果幂等');
   assert.notEqual(cleanText('第2話 畫畫記'), first, '不同标题不受缓存串扰');
+});
+test('merge cleanText 缓存超限清空后重算结果不变', () => {
+  // 清洗缓存写入口统一走有界缓存（超限清空重来）：结构断言守住封顶语义不被移除，
+  // 行为断言守住清空后重算与首洗一致
+  const mergeUtilSource = readFileSync(new URL('../../utils/merge-util.js', import.meta.url), 'utf8');
+  assert.match(mergeUtilSource, /if \(cache\.size >= maxSize\) cache\.clear\(\);/, '缓存写入口必须保留超限清空守卫');
+
+  // 缓存封顶 2000 条，超限清空重来：旧标题在清空后重算仍与首洗一致，缓存不泄漏不串扰
+  const marker = '超限清空测试剧 第01话';
+  const first = cleanText(marker);
+  for (let i = 0; i < 2100; i++) cleanText(`填充标题${i} 第01话`);
+  assert.equal(cleanText(marker), first, '清空后旧标题重算结果与首洗一致');
+  assert.equal(cleanText('填充标题0 第01话'), cleanText('填充标题0 第01话'), '清空后新写入的条目命中一致');
 });
 // 蜡笔小新集标题夹具的合并流程，供集数对齐与相似度缓存用例共用
 const mergeCrayonFixture = async () => {
