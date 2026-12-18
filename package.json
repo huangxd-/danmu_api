@@ -8,6 +8,7 @@
     "postinstall": "node scripts/patch-ass.js",
     "start": "node danmu_api/server.js",
     "test": "node --test --test-concurrency=1",
+    "watermark:verify": "node scripts/verify-watermark.js",
     "test:rex-jsc": "node forward/rex-jsc-check.mjs",
     "test:rex-jsc:live": "node forward/rex-jsc-check.mjs --live",
     "build-forward-widget": "node build-forward-widget.js",
