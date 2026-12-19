@@ -9,7 +9,7 @@ import assert from 'node:assert';
 import {
   httpPatch, httpPut, httpDelete, jsonResponse, xmlResponse, binResponse, buildQueryString,
   sortedQueryString, updateQueryString, getPathname, toLogSourceName, runWithHttpCache,
-  getPageTitle, httpGetWithStreamCheck, sourceLogContext, httpCacheContext, isPublicHttpUrl,
+  getPageTitle, httpGetWithStreamCheck, sourceLogContext, httpCacheContext, isHttpUrl, isPublicHttpUrl,
 } from '../../utils/http-util.js';
 import { mockJsonResponse, withMockFetch } from '../helpers/context.js';
 
@@ -209,6 +209,31 @@ test('isPublicHttpUrl 拒绝环回、内网、保留网段与非标准 IP 写法
   assert.strictEqual(isPublicHttpUrl('http://[::1]/x'), false);
   assert.strictEqual(isPublicHttpUrl('http://[fe80::1]/x'), false);
   assert.strictEqual(isPublicHttpUrl('http://[fd00::1]/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://intranet/x'), false, '无点主机名依赖本机 hosts 或搜索域解析，不属于公网主机');
+  assert.strictEqual(isPublicHttpUrl('http://intranet./x'), false, '尾部根点仍是无点主机名');
+  assert.strictEqual(isPublicHttpUrl('http://redis:6379/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://metadata/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://kubernetes.default.svc/api'), false, '集群内部服务域名后缀');
+});
+
+test('isHttpUrl 按 URL 解析语义识别可出网地址形态', () => {
+  assert.strictEqual(isHttpUrl('https://v.qq.com/x/cover/a.html'), true);
+  assert.strictEqual(isHttpUrl('https:127.0.0.1/x'), true, '缺 // 的 scheme 写法按 URL 解析仍是 http(s) 目标');
+  assert.strictEqual(isHttpUrl('http:/127.0.0.1/x'), true);
+  assert.strictEqual(isHttpUrl(String.raw`http:\127.0.0.1\x`), true, '反斜杠写法按 URL 解析归一为 http(s) 目标');
+  assert.strictEqual(isHttpUrl('dandan:123'), false, 'source:id 片段是内部路由标识');
+  assert.strictEqual(isHttpUrl('local:abc'), false);
+  assert.strictEqual(isHttpUrl('custom:123'), false);
+  assert.strictEqual(isHttpUrl('123'), false);
+  assert.strictEqual(isHttpUrl('b23.tv/abc'), false);
+  assert.strictEqual(isHttpUrl('file:///etc/passwd'), false);
+});
+
+test('isPublicHttpUrl 按 URL 解析归一后判定缺 // 的 scheme 写法', () => {
+  assert.strictEqual(isPublicHttpUrl('https:127.0.0.1/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http:/127.0.0.1/x'), false);
+  assert.strictEqual(isPublicHttpUrl(String.raw`http:\127.0.0.1\x`), false);
+  assert.strictEqual(isPublicHttpUrl('https:v.qq.com/x'), true);
 });
 
 test('isPublicHttpUrl 拒绝非法输入与非 http(s) 协议', () => {

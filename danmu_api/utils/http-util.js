@@ -711,4 +711,4 @@ async function httpGetWithStreamCheckBody(url, options, checkCallback) {
 }
 
 // SSRF 防护实现独立于请求工具（Forward 构建的 http-util 镜像无法复用本文件的 Node 依赖），两边共用同一份
-export { isPublicHttpUrl } from './http-shared-ssrf.js';
+export { isHttpUrl, isPublicHttpUrl } from './http-shared-ssrf.js';

@@ -57,4 +57,4 @@ export async function httpGetWithStreamCheck(url, options = {}, checkCallback) {
   }
 }
 
-export { isPublicHttpUrl } from '../danmu_api/utils/http-shared-ssrf.js';
+export { isHttpUrl, isPublicHttpUrl } from '../danmu_api/utils/http-shared-ssrf.js';

@@ -1,5 +1,5 @@
 import { globals } from '../configs/globals.js';
-import { getPageTitle, jsonResponse, httpGet, sourceLogContext, runWithHttpCache, httpCacheContext, isPublicHttpUrl } from '../utils/http-util.js';
+import { getPageTitle, jsonResponse, httpGet, sourceLogContext, runWithHttpCache, httpCacheContext, isHttpUrl, isPublicHttpUrl } from '../utils/http-util.js';
 import { log, probeCommentResponse, probeRecoveryCandidates } from '../utils/log-util.js'
 import { simplized } from '../utils/zh-util.js';
 import { platformKey, platformTitleKey } from '../utils/platform-util.js';
@@ -4615,10 +4615,10 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
       );
     }
 
-    // SSRF 防护：合并串中的裸 http(s) 链接会被直接访问，必须指向公网主机；
+    // SSRF 防护：合并串中可按 http(s) 访问的片段（含无 // 或反斜杠写法，按 URL 解析归一后判定）会被直接访问，必须指向公网主机；
     // 带 source:id 前缀的片段是内部路由标识（ID 仅作为参数拼入各源固定 API 基址），不做地址校验
     const mergedLinks = videoUrl.split(MERGE_DELIMITER).map(s => s.trim()).filter(Boolean);
-    const bareLinks = mergedLinks.filter(link => /^https?:\/\//i.test(link));
+    const bareLinks = mergedLinks.filter(link => isHttpUrl(link));
     if (bareLinks.some(link => !isPublicHttpUrl(link))) {
       log("error", "[system] [LogVar-API] URL rejected: private or non-public network target is not allowed");
       phase('弹幕·地址解析', {
@@ -4815,9 +4815,9 @@ export async function getSegmentComment(segment, queryFormat) {
 
     url = url.trim();
 
-    // SSRF 防护：absolute 形态的分段地址必须指向公网 http(s) 主机；
+    // SSRF 防护：可按 http(s) 访问的分段地址（含无 // 或反斜杠写法）必须指向公网主机；
     // custom/other/local/dandan 源的 segment.url 是纯 ID（由源处理器拼入固定 API 基址），保持原行为放行
-    if (/^https?:\/\//i.test(url) && !isPublicHttpUrl(url)) {
+    if (isHttpUrl(url) && !isPublicHttpUrl(url)) {
       log("error", "[system] [segmentcomment] URL rejected: private or non-public network target is not allowed");
       phase('分段弹幕·请求解析', {
         status: 'fail',
