@@ -3,6 +3,10 @@ import { log } from './log-util.js';
 import { normalizeFavoriteSchedule } from './favorite-schedule-util.js';
 import { extractYear } from './common-util.js';
 
+// =====================
+// 永久收藏缓存工具：条目归一化、序列化恢复、标题索引匹配与增删刷新
+// =====================
+
 function normalizeEntry(entry) {
   if (!entry || typeof entry !== 'object') return null;
   const timestamp = Number(entry.timestamp) || Date.now();

@@ -4,7 +4,10 @@ import { HttpsProxyAgent } from 'https-proxy-agent';
 import { isPublicHttpUrl } from './http-shared-ssrf.js';
 import { maskCredentialParams } from './pipeline-trace.js';
 
-// 5321 代理服务：为 PROXY_URL 正向代理模式提供本地中转，只转发公网 http(s) 目标
+// =====================
+// 5321 本地代理服务：PROXY_URL 正向代理模式中转，只转发公网 http(s) 目标
+// =====================
+
 export function createProxyServer() {
   return http.createServer((req, res) => {
     try {
