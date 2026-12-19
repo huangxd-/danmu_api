@@ -68,7 +68,8 @@ test('maiduidui searches the web endpoint and maps item vodType rather than oute
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, searchUrl);
   assert.equal(calls[0].options.method, 'POST');
-  assert.deepEqual(calls[0].options.headers, { 'Content-Type': 'application/json' });
+  assert.equal(calls[0].options.headers['Content-Type'], 'application/json');
+  assert.match(calls[0].options.headers['User-Agent'], /^Mozilla\/5\.0 /);
   assert.deepEqual(JSON.parse(calls[0].options.body), source.getWebSearchPayload('寻秦记'));
   assert.deepEqual(results, [
     { name: '寻秦记(粤)', type: '剧集', year: '2001', img: 'https://example.test/cover.jpg', url: 'series' },

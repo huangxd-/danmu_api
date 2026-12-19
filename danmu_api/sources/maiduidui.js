@@ -10,6 +10,8 @@ import { printFirst200Chars, titleMatches, getExplicitSeasonNumber, extractSeaso
 import { SegmentListResponse } from '../models/dandan-model.js';
 
 const WEB_SEARCH_KEY = "8a4af424bd714be5b2baacbe3cf5bbbe0131effeb92e99356ef1662884558f28";
+// 上游会按 User-Agent 过滤网页搜索：不带浏览器 UA 时仍返回 msgType=0，但 searchResultList 恒为空。
+const WEB_SEARCH_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
 const SEARCH_RETRY_STATUS_CODES = [500, 502, 503, 504];
 const SEARCH_EMPTY_RETRY_DELAY_MS = 250;
@@ -121,7 +123,8 @@ class MaiduiduiSource extends BaseSource {
 
         const response = await httpPost(searchUrl, JSON.stringify(this.getWebSearchPayload(keyword)), {
           headers: {
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": WEB_SEARCH_USER_AGENT
           }
         });
 

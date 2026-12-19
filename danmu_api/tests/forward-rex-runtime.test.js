@@ -66,9 +66,10 @@ test('Rex release/debug 两源搜索保留 HTTP 状态、有限重试和埋堆�
     assert.equal(requests, 2);
     requests = 0;
     let statusCode = 200;
-    context.Widget.http.post = async (url, body) => {
+    context.Widget.http.post = async (url, body, options = {}) => {
       requests++;
       assert.equal(url, 'https://www.mddcloud.com.cn/oweApi/search/searchAllResultNew');
+      assert.match(options.headers['User-Agent'], /^Mozilla\/5\.0 /);
       const payload = JSON.parse(body);
       const signature = createHash('md5').update(`time:${payload.time}|privateKey:8a4af424bd714be5b2baacbe3cf5bbbe0131effeb92e99356ef1662884558f28|data:keyWord=寻秦记&`).digest('hex');
       assert.equal(payload.sign, signature);
