@@ -34,8 +34,9 @@ test('ASS output has valid colors, styles, mixed modes, preserved lanes and cent
   assert.ok(rows.filter(row => row.join(',').includes('\\pos(')).every(row => row[2] === '0:00:06.05'));
   const lanes = [...ass.matchAll(/\\move\([^,]+,([^,]+),/g)].map(match => Number(match[1]));
   assert.equal(new Set(lanes).size, 2);
-  const positions = [...ass.matchAll(/\\(?:move|pos)\([^,]+,([^,)]+)/g)].map(match => Number(match[1]));
-  assert.ok(positions.every(position => position >= 0 && position + 40 <= 432));
+  assert.ok(lanes.every(y => y >= 2 && y + 44 <= 432));
+  assert.match(ass, /\\an8\\pos\(960,2\)/);
+  assert.match(ass, /\\an2\\pos\(960,1018\)/);
   assert.match(ass, /\\c&H0000FF&/);
   assert.match(ass, /滚动\\\{一\\\}\\\u200BN/);
   assert.deepEqual(comments, original);
@@ -61,8 +62,10 @@ test('ASS maps all six settings, including zero opacity, and falls back for inva
   });
   assert.match(ass, /Style: Default,Test Font,32,&H33FFFFFF/);
   for (const row of events(ass)) assert.equal(row[2], row.join(',').includes('\\move(') ? '0:00:10.05' : '0:00:04.05');
-  const positions = [...ass.matchAll(/\\(?:move|pos)\([^,]+,([^,)]+)/g)].map(match => Number(match[1]));
-  assert.ok(positions.every(position => position >= 0 && position + 32 <= 540));
+  const scrollYs = [...ass.matchAll(/\\move\([^,]+,([^,]+),/g)].map(match => Number(match[1]));
+  assert.ok(scrollYs.every(y => y >= 2 && y + 36 <= 540));
+  assert.match(ass, /\\an8\\pos\(960,2\)/);
+  assert.match(ass, /\\an2\\pos\(960,1018\)/);
   assert.match(await render(comments, { assOpacity: '0' }), /Style: Default,Microsoft YaHei,40,&HFFFFFFFF/);
   const defaults = await render();
   assert.equal(await render(comments, {
@@ -154,6 +157,41 @@ test('ASS conversion errors fall back to JSON without changing other response fo
       assert.match(result.headers.get('content-type'), new RegExp(format));
     }
   } finally { Globals.init({}); }
+});
+
+test('ASS display area only constrains scroll lanes while bottom danmaku stays anchored above scaled subtitle reserve', async () => {
+  const crowded = [
+    ...Array.from({ length: 14 }, (_, i) => ({ p: '1.00,1,16777215,test', m: `滚动-${i}` })),
+    { p: '1.00,5,16711680,test', m: '顶部固定' },
+    { p: '1.00,4,65280,test', m: '底部固定一' },
+    { p: '1.00,4,255,test', m: '底部固定二' },
+  ];
+
+  const ass1080 = await render(crowded, { assDisplayArea: '40' });
+  const scroll1080 = [...ass1080.matchAll(/\\move\([^,]+,([^,]+),/g)].map(match => Number(match[1]));
+  assert.ok(scroll1080.length > 0 && scroll1080.length < 14);
+  assert.ok(scroll1080.every(y => y >= 2 && y + 44 <= 432));
+  assert.match(ass1080, /\\an8\\pos\(960,2\)/);
+  assert.match(ass1080, /\\an2\\pos\(960,1018\)/);
+  assert.match(ass1080, /\\an2\\pos\(960,972\)/);
+
+  const assHalf = await render(crowded, { assDisplayArea: '50' });
+  const scrollHalf = [...assHalf.matchAll(/\\move\([^,]+,([^,]+),/g)].map(match => Number(match[1]));
+  assert.ok(scrollHalf.length > scroll1080.length);
+  assert.ok(scrollHalf.every(y => y >= 2 && y + 44 <= 540));
+  assert.match(assHalf, /\\an2\\pos\(960,1018\)/);
+
+  const ass720 = await render(crowded, { assResolution: '720p', assDisplayArea: '40' });
+  const scroll720 = [...ass720.matchAll(/\\move\([^,]+,([^,]+),/g)].map(match => Number(match[1]));
+  assert.ok(scroll720.length > 0 && scroll720.every(y => y >= 1 && y + 30 <= 288));
+  assert.match(ass720, /\\an8\\pos\(640,1\)/);
+  assert.match(ass720, /\\an2\\pos\(640,679\)/);
+
+  const ass4k = await render(crowded, { assResolution: '4k', assDisplayArea: '40' });
+  const scroll4k = [...ass4k.matchAll(/\\move\([^,]+,([^,]+),/g)].map(match => Number(match[1]));
+  assert.ok(scroll4k.length > 0 && scroll4k.every(y => y >= 4 && y + 88 <= 864));
+  assert.match(ass4k, /\\an8\\pos\(1920,4\)/);
+  assert.match(ass4k, /\\an2\\pos\(1920,2036\)/);
 });
 
 test('ASS output is identical between WASM and pure-JS backends', async () => {

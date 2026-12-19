@@ -426,6 +426,7 @@ const ASS_RESOLUTIONS = {
   '4k': { width: 3840, height: 2160 },
 };
 const ASS_BASE_HEIGHT = 1080;
+const ASS_BOTTOM_RESERVE_PX = 60;
 
 async function convertAss(danmuData, envs) {
   if (!Array.isArray(danmuData?.comments)) return null;
@@ -462,7 +463,8 @@ async function convertAss(danmuData, envs) {
   const fontName = String(envs.assFontName ?? '').replace(/[,\r\n]/g, ' ').trim() || 'Microsoft YaHei';
   const opacity = Math.round(number('assOpacity', 100, 0, 100));
   const displayArea = number('assDisplayArea', 40, 10, 100);
-  const bottomReservePx = Math.round(playResY * (100 - displayArea) / 100);
+  const scrollArea = displayArea / 100;
+  const bottomReservePx = Math.round(ASS_BOTTOM_RESERVE_PX * scale);
   const scrollTimeMs = Math.round(number('assScrollDuration', 10, 1, 30) * 1000);
   const fixTimeMs = Math.round(number('assStaticDuration', 5, 1, 30) * 1000);
   const bold = boolean('assBold', false);
@@ -503,6 +505,7 @@ async function convertAss(danmuData, envs) {
       opacity,
       overrideOpacity: true,
       bottomReservePx,
+      scrollArea,
       scrollTimeMs,
       fixTimeMs,
       lineGap,

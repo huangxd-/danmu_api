@@ -592,7 +592,7 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 | ASS_LINE_GAP | 【可选】ASS 上下轨道间距，默认`2`，范围`0-20`，随分辨率等比缩放 |
 | ASS_SIDE_MARGIN | 【可选】ASS 左右留白，默认`2`，范围`0-20`，随分辨率等比缩放 |
 | ASS_OPACITY | 【可选】ASS 不透明度百分比，默认`100`，范围`0-100` |
-| ASS_DISPLAY_AREA | 【可选】ASS 可用高度百分比，默认`40`，范围`10-100`，底部留给字幕 |
+| ASS_DISPLAY_AREA | 【可选】ASS 滚动弹幕可用高度百分比，默认`40`，范围`10-100`，不影响底部弹幕贴底（底部保留按分辨率缩放的 60px 字幕安全边距） |
 | ASS_SCROLL_DURATION | 【可选】ASS 滚动弹幕时长，默认`10`秒，范围`1-30` |
 | ASS_STATIC_DURATION | 【可选】ASS 顶部/底部弹幕时长，默认`5`秒，范围`1-30` |
 | DANMU_PUSH_URL    | 【可选】弹幕推送地址，示例 `http://127.0.0.1:9978/action?do=refresh&type=danmaku&path=`       |
