@@ -7,7 +7,7 @@ dotenv.config();
 import test from 'node:test';
 import assert from 'node:assert';
 import {
-  httpPatch, httpPut, httpDelete, jsonResponse, xmlResponse, binResponse, buildQueryString,
+  httpGet, httpPatch, httpPut, httpDelete, jsonResponse, xmlResponse, binResponse, buildQueryString,
   sortedQueryString, updateQueryString, getPathname, toLogSourceName, runWithHttpCache,
   getPageTitle, httpGetWithStreamCheck, sourceLogContext, httpCacheContext, isHttpUrl, isPublicHttpUrl,
 } from '../../utils/http-util.js';
@@ -244,4 +244,57 @@ test('isPublicHttpUrl 拒绝非法输入与非 http(s) 协议', () => {
   assert.strictEqual(isPublicHttpUrl(null), false);
   assert.strictEqual(isPublicHttpUrl(undefined), false);
   assert.strictEqual(isPublicHttpUrl(123), false);
+});
+
+
+test('httpGet 对公网初始地址逐跳校验重定向目标，拒绝内网重定向', async () => {
+  const calls = [];
+  const redirectTo = target => async (url, init) => {
+    calls.push({ url, redirect: init?.redirect });
+    if (url === 'https://origin.example.com/start') return new Response(null, { status: 302, headers: { location: target } });
+    return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+
+  // 公网 → 公网：逐跳跟随
+  calls.length = 0;
+  const ok = await withMockFetch(redirectTo('https://cdn.example.com/final'), () => httpGet('https://origin.example.com/start'));
+  assert.strictEqual(ok.status, 200);
+  assert.deepStrictEqual(calls.map(item => item.url), ['https://origin.example.com/start', 'https://cdn.example.com/final']);
+  assert.strictEqual(calls[0].redirect, 'manual', '公网初始地址由逐跳校验跟随重定向');
+
+  // 公网 → 内网：拒绝且不请求内网目标
+  calls.length = 0;
+  await assert.rejects(
+    withMockFetch(redirectTo('http://127.0.0.1:9321/api/logs'), () => httpGet('https://origin.example.com/start')),
+    /Redirect target is not a public http\(s\) host/
+  );
+  assert.deepStrictEqual(calls.map(item => item.url), ['https://origin.example.com/start']);
+
+  // 公网 → 无点主机名：拒绝
+  calls.length = 0;
+  await assert.rejects(
+    withMockFetch(redirectTo('http://intranet/x'), () => httpGet('https://origin.example.com/start')),
+    /Redirect target is not a public http\(s\) host/
+  );
+
+  // 内网/自建服务初始地址（管理员配置的 custom 源等）：保持原跟随行为
+  calls.length = 0;
+  await withMockFetch(redirectTo('http://127.0.0.1:9321/next'), () => httpGet('http://127.0.0.1:9321/api/v2/search/anime'));
+  assert.strictEqual(calls[0].redirect, 'follow', '内网初始地址保持 follow');
+});
+
+test('httpGet 跨源重定向不携带凭据请求头', async () => {
+  const headerLog = [];
+  const mock = async (url, init) => {
+    headerLog.push({ url, headers: init?.headers || {} });
+    if (url === 'https://origin.example.com/start') return new Response(null, { status: 302, headers: { location: 'https://other.example.com/final' } });
+    return new Response('{}', { status: 200 });
+  };
+  await withMockFetch(mock, () => httpGet('https://origin.example.com/start', {
+    headers: { Authorization: 'Bearer secret-token', Cookie: 'sid=1', 'X-Trace': 'keep' },
+  }));
+  assert.strictEqual(headerLog[0].headers.Authorization, 'Bearer secret-token', '首跳携带原请求头');
+  assert.strictEqual(headerLog[1].headers.Authorization, undefined, '跨源跳转移除 Authorization');
+  assert.strictEqual(headerLog[1].headers.Cookie, undefined, '跨源跳转移除 Cookie');
+  assert.strictEqual(headerLog[1].headers['X-Trace'], 'keep', '非凭据请求头保留');
 });
