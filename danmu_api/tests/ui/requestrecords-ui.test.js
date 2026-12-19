@@ -213,6 +213,23 @@ test('renderRequestRecords 转义接口、IP 与参数中的注入内容', async
   assert.doesNotMatch(html, /<img|<script|<svg/, '不应产生真实注入元素');
 });
 
+test('renderRequestRecords 在接口路径含非法 percent 编码时按原文展示', async () => {
+  // 接口路径来自客户端请求记录，非法 percent 编码会使 decodeURIComponent 抛错，不应中断整页渲染
+  const records = [{
+    requestId: '2',
+    interface: '/api/v2/comment/%E0%A4%A',
+    method: 'GET',
+    clientIp: '127.0.0.1',
+    timestamp: '2026-01-01T00:00:00.000Z',
+    params: {},
+  }];
+  const { context, elements } = createRequestRecordsSandbox(records);
+  await context.renderRequestRecords();
+  const html = elements['request-records-list'].innerHTML;
+  assert.ok(html.includes('/api/v2/comment/%E0%A4%A'), '非法编码路径按原文展示');
+  assert.ok(html.includes('record-item'), '记录行正常渲染');
+});
+
 test('renderInterfaceFailure 输出错误说明文本', () => {
   const { context, elements } = createRequestRecordsSandbox();
   context.renderInterfaceFailure('该请求的接口详情已随记录容量淘汰，无法查看');

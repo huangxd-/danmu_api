@@ -885,7 +885,13 @@ export function getPreferAnimeId(title, season = null) {
 }
 
 // 清理所有过期的 IP 记录（超过 1 分钟没有请求的 IP）
+// 每次限流检查都会调用全表扫描，按最小间隔节流：间隔内的调用直接跳过（短时间内重复清理无新增可清）
+const IP_CLEANUP_MIN_INTERVAL = 10 * 1000;
+let lastIpCleanupAt = 0;
+
 export function cleanupExpiredIPs(currentTime) {
+  if (currentTime - lastIpCleanupAt < IP_CLEANUP_MIN_INTERVAL) return;
+  lastIpCleanupAt = currentTime;
   const oneMinute = 60 * 1000;
   let cleanedCount = 0;
 

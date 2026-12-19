@@ -13,10 +13,20 @@ let currentInterfaceTrace = null;
 // 配置覆盖区筛选：all 全部、used 仅已读取、hit 仅已命中
 let interfaceConfigFilter = 'all';
 
+// 接口路径可能含非法 percent 编码，解码失败时按原文展示
+function safeDecodePath(path) {
+    const raw = String(path || '');
+    try {
+        return decodeURIComponent(raw);
+    } catch (error) {
+        return raw;
+    }
+}
+
 // 单条请求记录：接口、方法、IP、时间与参数，带详情入口
 function renderRecordRow(record) {
     // 接口路径、IP 与请求参数来自客户端输入，渲染前必须转义，避免请求记录页执行注入内容
-    const interfaceName = escapeHtml(decodeURIComponent(record.interface)) || '未知接口';
+    const interfaceName = escapeHtml(safeDecodePath(record.interface)) || '未知接口';
     const params = record.params || {};
     const timestamp = record.timestamp ? new Date(record.timestamp).toLocaleString('zh-CN') : '未知时间';
     const method = escapeHtml(record.method || 'GET');

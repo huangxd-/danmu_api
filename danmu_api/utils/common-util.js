@@ -337,6 +337,10 @@ export function stripNonTitleChars(str) {
   return String(str).replace(/[^\u4e00-\u9fa5\u3400-\u4DBF\u{20000}-\u{2EE5F}\u{30000}-\u{323AF}\u3040-\u30ff\uFF65-\uFF9F\uAC00-\uD7AFa-zA-Z0-9\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\u2160-\u217F\u0400-\u04FF\u00C0-\u024F\u0370-\u03FF]/gu, '');
 }
 
+// 归一化结果缓存：标题在搜索、匹配、合并链路中反复归一化，繁转简转换开销大，同输入直接复用
+const titleNormalizeCache = new Map();
+const TITLE_NORMALIZE_CACHE_MAX = 2000;
+
 /**
  * 标题比对归一化：繁转简后再剔除非文字字符，使同一标题的繁简与格式差异不参与比对
  * @param {string} str - 输入字符串
@@ -344,7 +348,16 @@ export function stripNonTitleChars(str) {
  */
 export function normalizeTitleForMatch(str) {
   if (!str) return '';
-  return stripNonTitleChars(simplized(String(str)));
+  const key = String(str);
+  const cached = titleNormalizeCache.get(key);
+  if (cached !== undefined) return cached;
+  const normalized = stripNonTitleChars(simplized(key));
+  if (titleNormalizeCache.size >= TITLE_NORMALIZE_CACHE_MAX) {
+    // 超限时清空重来，避免维护完整的 LRU 结构
+    titleNormalizeCache.clear();
+  }
+  titleNormalizeCache.set(key, normalized);
+  return normalized;
 }
 
 /**

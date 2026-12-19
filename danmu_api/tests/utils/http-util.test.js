@@ -7,9 +7,9 @@ dotenv.config();
 import test from 'node:test';
 import assert from 'node:assert';
 import {
-  httpPatch, httpPut, httpDelete, jsonResponse, xmlResponse, binResponse, buildQueryString,
+  httpGet, httpPatch, httpPut, httpDelete, jsonResponse, xmlResponse, binResponse, buildQueryString,
   sortedQueryString, updateQueryString, getPathname, toLogSourceName, runWithHttpCache,
-  getPageTitle, httpGetWithStreamCheck, sourceLogContext, httpCacheContext,
+  getPageTitle, httpGetWithStreamCheck, sourceLogContext, httpCacheContext, isHttpUrl, isPublicHttpUrl,
 } from '../../utils/http-util.js';
 import { mockJsonResponse, withMockFetch } from '../helpers/context.js';
 
@@ -176,4 +176,187 @@ test('http-util httpGetWithStreamCheck 流式读取、嗅探回调与错误处�
     () => httpGetWithStreamCheck('http://example.com/e'),
   );
   assert.strictEqual(serverError, null, '非 2xx 由内部捕获并返回 null（调用方以 null 表示本次无数据）');
+});
+
+test('isPublicHttpUrl 放行公网 http(s) 链接', () => {
+  assert.strictEqual(isPublicHttpUrl('https://www.bilibili.com/video/BV1xx?v=1'), true);
+  assert.strictEqual(isPublicHttpUrl('http://v.qq.com/x/cover/a.html'), true);
+  assert.strictEqual(isPublicHttpUrl('http://5dm.dev/x'), true);
+  assert.strictEqual(isPublicHttpUrl('http://172.32.5.4/x'), true, '172.16-31 之外按公网处理');
+  assert.strictEqual(isPublicHttpUrl('http://8.8.8.8/x'), true);
+  assert.strictEqual(isPublicHttpUrl('http://[2001:db8::1]/x'), true, '2000::/3 公网 IPv6 放行');
+  assert.strictEqual(isPublicHttpUrl('http://internal.host/x'), true);
+});
+
+test('isPublicHttpUrl 拒绝环回、内网、保留网段与非标准 IP 写法', () => {
+  assert.strictEqual(isPublicHttpUrl('http://localhost:9321/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://foo.localhost/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://localhost./x'), false, '域名尾部根点仍指向环回');
+  assert.strictEqual(isPublicHttpUrl('http://foo.localhost./x'), false, '根点写法仍属 localhost 域名族');
+  assert.strictEqual(isPublicHttpUrl('http://nas.local./x'), false, '尾部根点的 .local 域名');
+  assert.strictEqual(isPublicHttpUrl('http://svc.internal./x'), false, '尾部根点的 .internal 域名');
+  assert.strictEqual(isPublicHttpUrl('http://nas.local/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://svc.internal/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://127.0.0.1/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://0.0.0.0/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://10.0.0.1/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://172.16.5.4/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://192.168.1.1/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://169.254.169.254/latest/meta-data'), false, '云元数据端点');
+  assert.strictEqual(isPublicHttpUrl('http://100.100.100.100/x'), false, 'CGNAT 网段');
+  assert.strictEqual(isPublicHttpUrl('http://2130706433/x'), false, '十进制整数 IP 写法');
+  assert.strictEqual(isPublicHttpUrl('http://0x7f.0x00.0x00.1/x'), false, '十六进制段非纯数字按点分判断拒绝');
+  assert.strictEqual(isPublicHttpUrl('http://[::1]/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://[fe80::1]/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://[fd00::1]/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://intranet/x'), false, '无点主机名依赖本机 hosts 或搜索域解析，不属于公网主机');
+  assert.strictEqual(isPublicHttpUrl('http://intranet./x'), false, '尾部根点仍是无点主机名');
+  assert.strictEqual(isPublicHttpUrl('http://redis:6379/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://metadata/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http://kubernetes.default.svc/api'), false, '集群内部服务域名后缀');
+});
+
+test('isHttpUrl 按 URL 解析语义识别可出网地址形态', () => {
+  assert.strictEqual(isHttpUrl('https://v.qq.com/x/cover/a.html'), true);
+  assert.strictEqual(isHttpUrl('https:127.0.0.1/x'), true, '缺 // 的 scheme 写法按 URL 解析仍是 http(s) 目标');
+  assert.strictEqual(isHttpUrl('http:/127.0.0.1/x'), true);
+  assert.strictEqual(isHttpUrl(String.raw`http:\127.0.0.1\x`), true, '反斜杠写法按 URL 解析归一为 http(s) 目标');
+  assert.strictEqual(isHttpUrl('dandan:123'), false, 'source:id 片段是内部路由标识');
+  assert.strictEqual(isHttpUrl('local:abc'), false);
+  assert.strictEqual(isHttpUrl('custom:123'), false);
+  assert.strictEqual(isHttpUrl('123'), false);
+  assert.strictEqual(isHttpUrl('b23.tv/abc'), false);
+  assert.strictEqual(isHttpUrl('file:///etc/passwd'), false);
+});
+
+test('isPublicHttpUrl 按 URL 解析归一后判定缺 // 的 scheme 写法', () => {
+  assert.strictEqual(isPublicHttpUrl('https:127.0.0.1/x'), false);
+  assert.strictEqual(isPublicHttpUrl('http:/127.0.0.1/x'), false);
+  assert.strictEqual(isPublicHttpUrl(String.raw`http:\127.0.0.1\x`), false);
+  assert.strictEqual(isPublicHttpUrl('https:v.qq.com/x'), true);
+});
+
+test('isPublicHttpUrl 拒绝非法输入与非 http(s) 协议', () => {
+  assert.strictEqual(isPublicHttpUrl(''), false);
+  assert.strictEqual(isPublicHttpUrl('not-a-url'), false);
+  assert.strictEqual(isPublicHttpUrl('file:///etc/passwd'), false);
+  assert.strictEqual(isPublicHttpUrl('ftp://a.com/x'), false);
+  assert.strictEqual(isPublicHttpUrl(null), false);
+  assert.strictEqual(isPublicHttpUrl(undefined), false);
+  assert.strictEqual(isPublicHttpUrl(123), false);
+});
+
+
+test('httpGet 对公网初始地址逐跳校验重定向目标，拒绝内网重定向', async () => {
+  const calls = [];
+  const redirectTo = target => async (url, init) => {
+    calls.push({ url, redirect: init?.redirect });
+    if (url === 'https://origin.example.com/start') return new Response(null, { status: 302, headers: { location: target } });
+    return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+
+  // 公网 → 公网：逐跳跟随
+  calls.length = 0;
+  const ok = await withMockFetch(redirectTo('https://cdn.example.com/final'), () => httpGet('https://origin.example.com/start'));
+  assert.strictEqual(ok.status, 200);
+  assert.deepStrictEqual(calls.map(item => item.url), ['https://origin.example.com/start', 'https://cdn.example.com/final']);
+  assert.strictEqual(calls[0].redirect, 'manual', '公网初始地址由逐跳校验跟随重定向');
+
+  // 公网 → 内网：拒绝且不请求内网目标
+  calls.length = 0;
+  await assert.rejects(
+    withMockFetch(redirectTo('http://127.0.0.1:9321/api/logs'), () => httpGet('https://origin.example.com/start')),
+    /Redirect target is not a public http\(s\) host/
+  );
+  assert.deepStrictEqual(calls.map(item => item.url), ['https://origin.example.com/start']);
+
+  // 公网 → 无点主机名：拒绝
+  calls.length = 0;
+  await assert.rejects(
+    withMockFetch(redirectTo('http://intranet/x'), () => httpGet('https://origin.example.com/start')),
+    /Redirect target is not a public http\(s\) host/
+  );
+
+  // 内网/自建服务初始地址（管理员配置的 custom 源等）：保持原跟随行为
+  calls.length = 0;
+  await withMockFetch(redirectTo('http://127.0.0.1:9321/next'), () => httpGet('http://127.0.0.1:9321/api/v2/search/anime'));
+  assert.strictEqual(calls[0].redirect, 'follow', '内网初始地址保持 follow');
+});
+
+test('httpGet 跨源重定向不携带凭据请求头', async () => {
+  const headerLog = [];
+  const mock = async (url, init) => {
+    headerLog.push({ url, headers: init?.headers || {} });
+    if (url === 'https://origin.example.com/start') return new Response(null, { status: 302, headers: { location: 'https://other.example.com/final' } });
+    return new Response('{}', { status: 200 });
+  };
+  await withMockFetch(mock, () => httpGet('https://origin.example.com/start', {
+    headers: { Authorization: 'Bearer secret-token', Cookie: 'sid=1', 'X-Trace': 'keep' },
+  }));
+  assert.strictEqual(headerLog[0].headers.Authorization, 'Bearer secret-token', '首跳携带原请求头');
+  assert.strictEqual(headerLog[1].headers.Authorization, undefined, '跨源跳转移除 Authorization');
+  assert.strictEqual(headerLog[1].headers.Cookie, undefined, '跨源跳转移除 Cookie');
+  assert.strictEqual(headerLog[1].headers['X-Trace'], 'keep', '非凭据请求头保留');
+});
+
+
+test('httpGet 重定向相对 Location 同源跟随并保留凭据头，非 http 协议目标拒绝', async () => {
+  const seen = [];
+  const mock = async (url, init) => {
+    seen.push({ url, headers: init?.headers || {} });
+    if (url === 'https://origin.example.com/start') {
+      return new Response(null, { status: 302, headers: { location: '/next' } });
+    }
+    return new Response('{"ok":true}', { status: 200 });
+  };
+  await withMockFetch(mock, () => httpGet('https://origin.example.com/start', {
+    headers: { Authorization: 'Bearer same-origin' },
+  }));
+  assert.deepStrictEqual(seen.map(item => item.url), ['https://origin.example.com/start', 'https://origin.example.com/next']);
+  assert.strictEqual(seen[1].headers.Authorization, 'Bearer same-origin', '同源相对跳转保留凭据头');
+
+  for (const location of ['file:///etc/passwd', 'javascript:alert(1)', 'data:text/plain,x']) {
+    await assert.rejects(
+      withMockFetch(async () => new Response(null, { status: 302, headers: { location } }), () => httpGet('https://origin.example.com/start')),
+      /Redirect target is not a public http\(s\) host/,
+      `${location} 应被拒绝`
+    );
+  }
+});
+
+test('httpGet 重定向超过跳数上限时拒绝', async () => {
+  let calls = 0;
+  const mock = async () => {
+    calls += 1;
+    return new Response(null, { status: 302, headers: { location: 'https://origin.example.com/loop' } });
+  };
+  await assert.rejects(
+    withMockFetch(mock, () => httpGet('https://origin.example.com/start')),
+    /Too many redirects/
+  );
+  assert.ok(calls > 1, '多次跳转后才触发上限');
+});
+
+test('httpGet 公网重定向取消响应体流而不是完整读取 body', async () => {
+  const chunks = Array.from({ length: 30 }, () => new Uint8Array(1024));
+  let pulled = 0;
+  let cancelled = false;
+  const stream = new ReadableStream({
+    pull(controller) {
+      pulled += 1;
+      if (pulled > chunks.length) { controller.close(); return; }
+      controller.enqueue(chunks[pulled - 1]);
+    },
+    cancel() { cancelled = true; },
+  });
+  const mock = async (url) => {
+    if (url === 'https://origin.example.com/start') {
+      return new Response(stream, { status: 302, headers: { location: '/next' } });
+    }
+    return new Response('{"ok":true}', { status: 200 });
+  };
+  const res = await withMockFetch(mock, () => httpGet('https://origin.example.com/start'));
+  assert.strictEqual(res.status, 200);
+  assert.strictEqual(cancelled, true, '重定向响应体应被 cancel 丢弃');
+  assert.ok(pulled < chunks.length, `重定向响应体不应被完整读取（pulled=${pulled}）`);
 });
