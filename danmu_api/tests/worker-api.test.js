@@ -110,7 +110,7 @@ for (const [encoding, encode] of localDanmuEncodings) {
     const file = form.get('file');
     const uploadedBytes = Buffer.from(await file.arrayBuffer());
     assert.deepEqual(uploadedBytes, fileBytes);
-    assert.deepEqual(parseLocalDanmu(uploadedBytes, file.name), localDanmuExpected);
+    assert.deepEqual(await parseLocalDanmu(uploadedBytes, file.name), localDanmuExpected);
   });
 }
 test('ordinary JSON request bodies retain multibyte characters across chunks', async () => {

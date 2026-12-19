@@ -1,6 +1,6 @@
 import { danAnyFormatCatalog } from '../../utils/dan-any.js';
 
-const PLAYER_FORMATS = new Set(['ddplay.json', 'dplayer.json', 'artplayer.json', 'vod.json', 'animeko.json']);
+const PLAYER_FORMATS = new Set(['ddplay.json', 'dplayer.json', 'artplayer.json', 'vod.json', 'animeko.json', 'generic.delimited']);
 const DANUNI_FORMATS = new Set(['danuni.v3.bundle', 'danuni.v2.json', 'danuni.v2.binpb']);
 
 function escapeSelectText(value) {

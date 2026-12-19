@@ -328,8 +328,8 @@ export const HTML_TEMPLATE = /* html */ `
                 <div id="local-danmu-upload-panel">
                     <div class="form-group local-danmu-file-field">
                         <label for="local-danmu-file">弹幕文件</label>
-                        <input type="file" id="local-danmu-file" accept=".xml,.json,.ass,.ssa,.csv,.txt" multiple aria-describedby="local-danmu-file-hint" data-can-upload="globals.localDanmuCanUpload" onclick="return checkLocalDanmuWritePermission('上传', event)">
-                        <p id="local-danmu-file-hint" class="local-danmu-file-hint">支持 XML、JSON、ASS、SSA、CSV、TXT，可多选同一部剧的弹幕文件，每个文件不超过 10 MB</p>
+                        <input type="file" id="local-danmu-file" accept=".xml,.json,.ass,.ssa,.pb,.binpb,.protobuf,.so,.db,.sqlite,.csv,.txt" multiple aria-describedby="local-danmu-file-hint" data-can-upload="globals.localDanmuCanUpload" onclick="return checkLocalDanmuWritePermission('上传', event)">
+                        <p id="local-danmu-file-hint" class="local-danmu-file-hint">支持 dan-any 全部弹幕格式（XML、JSON、PB、ASS、SQLite 等）及 CSV/TXT，可多选同一部剧的弹幕文件，每个文件不超过 10 MB</p>
                     </div>
                     <div class="local-danmu-fields" id="local-danmu-fields">
                         <div class="form-group local-danmu-name-field"><label for="local-danmu-title">标题（必填）</label><input id="local-danmu-title" placeholder="电视剧或影片标题"></div>

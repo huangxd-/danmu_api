@@ -16,7 +16,7 @@ const ddplayData = {
   ],
 };
 
-test('danAnyFormats 暴露全部 29 个非 ASS 的 v3 可导出格式且顺序稳定', () => {
+test('danAnyFormats 暴露全部 32 个非 ASS 的 v3.3 可导出格式且顺序稳定', () => {
   assert.deepEqual(danAnyFormats, [
     'aiyifan.json',
     'animeko.json',
@@ -47,12 +47,15 @@ test('danAnyFormats 暴露全部 29 个非 ASS 的 v3 可导出格式且顺序�
     'xigua.json',
     'xigua.pb',
     'youku.json',
+    'generic.delimited',
+    'lanerc.json',
+    '5dm.json',
   ]);
   assert.equal(danAnyFormatCatalog.length, danAnyFormats.length);
   assert.ok(!danAnyFormats.includes('ass'));
 });
 
-test('convertDanAny 支持全部 v3 可导出格式及旧兼容别名并返回正确载体', async () => {
+test('convertDanAny 支持全部 v3.3 可导出格式及旧兼容别名并返回正确载体', async () => {
   for (const item of danAnyFormatCatalog) {
     const result = await convertDanAny(ddplayData, item.format);
     assert.notEqual(result, null, `${item.format} 不应返回 null`);
@@ -63,6 +66,10 @@ test('convertDanAny 支持全部 v3 可导出格式及旧兼容别名并返回�
     } else if (item.type === 'xml') {
       assert.equal(typeof result.data, 'string', item.format);
       assert.ok(result.data.trimStart().startsWith('<?xml'), `${item.format} 应以 <?xml 开头`);
+    } else if (item.type === 'text') {
+      assert.equal(typeof result.data, 'string', item.format);
+      assert.ok(result.data.length > 0, `${item.format} 文本结果不应为空`);
+      assert.equal(result.contentType, item.contentType, item.format);
     } else {
       assert.ok(result.data instanceof Uint8Array, item.format);
       assert.ok(result.data.length > 0, `${item.format} 二进制结果不应为空`);
@@ -82,7 +89,7 @@ test('convertDanAny 支持全部 v3 可导出格式及旧兼容别名并返回�
   assert.deepEqual(Buffer.from(legacyPb.data), Buffer.from(v2Pb.data));
 });
 
-test('convertDanAny 支持空弹幕输入覆盖全部 29 个可导出格式', async () => {
+test('convertDanAny 支持空弹幕输入覆盖全部 32 个可导出格式', async () => {
   for (const item of danAnyFormatCatalog) {
     const result = await convertDanAny({ comments: [] }, item.format);
     assert.notEqual(result, null, `${item.format} 空输入不应返回 null`);
@@ -91,6 +98,10 @@ test('convertDanAny 支持空弹幕输入覆盖全部 29 个可导出格式', as
       assert.ok(result.data instanceof Uint8Array, item.format);
     }
   }
+  const emptyV2Pb = await convertDanAny({ comments: [] }, 'danuni.v2.binpb');
+  const emptyTencentPb = await convertDanAny({ comments: [] }, 'tencent.pb');
+  assert.equal(emptyV2Pb.data.length, 0);
+  assert.equal(emptyTencentPb.data.length, 0);
 });
 
 test('convertDanAny 遇到未知、大小写不匹配或非数组 comments 返回 null', async () => {
@@ -110,7 +121,7 @@ test('convertDanAny 可重复调用且不残留前一次弹幕状态', async () 
   assert.equal(second.count, 3);
 });
 
-test('ddplay.json 输出：count 与 comments 逐条回写，空输入得到空数组', async () => {
+test('ddplay.json 输出：count、comments 与 color_v2 渐变透传', async () => {
   const { data } = await convertDanAny(ddplayData, 'ddplay.json');
   assert.equal(data.count, 3);
   assert.deepEqual(data.comments, [
@@ -121,6 +132,11 @@ test('ddplay.json 输出：count 与 comments 逐条回写，空输入得到空�
   const empty = (await convertDanAny({ comments: [] }, 'ddplay.json')).data;
   assert.equal(empty.count, 0);
   assert.deepEqual(empty.comments, []);
+
+  const grad = (await convertDanAny({
+    comments: [{ cid: 201, p: '2.5,1,16777215,uid-g', m: '渐变弹幕', color_v2: '16478873,3389695' }],
+  }, 'ddplay.json')).data;
+  assert.equal(grad.comments[0].color_v2, '16478873,3389695');
 });
 
 test('artplayer.json 输出：普通/底部/顶部映射为 0/2/1，颜色为 6 位 #RRGGBB 大写', async () => {
@@ -201,15 +217,40 @@ test('danuni.v2.json 输出：秒转毫秒、模式 0/1/2 与发送者/来源字
   ]);
 });
 
-test('bili.xml 输出：XML 头、chatserver/maxlimit 与逐条 <d p> 属性', async () => {
+test('bili.xml 与纯净 8 字段 xml 输出：头信息、字段数与 dan_any 元数据控制', async () => {
   const { type, data } = await convertDanAny(ddplayData, 'bili.xml');
   assert.equal(type, 'xml');
   assert.ok(data.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
   assert.ok(data.includes('<chatserver>chat.bilibili.com</chatserver>'));
   assert.ok(data.includes('<maxlimit>3</maxlimit>'));
-  assert.match(data, /<d p="1\.50000,1,25,16777215,0,0,uid-a,101,0"[^>]*>普通弹幕<\/d>/);
-  assert.match(data, /<d p="12\.25000,4,25,255,0,0,uid-b,102,0"[^>]*>底部弹幕<\/d>/);
-  assert.match(data, /<d p="90\.50000,5,25,16711680,0,0,uid-c,103,0"[^>]*>顶部弹幕<\/d>/);
+  assert.match(data, /<d p="1\.50000,1,25,16777215,0,0,uid-a,0,0"[^>]*>普通弹幕<\/d>/);
+  assert.match(data, /<d p="12\.25000,4,25,255,0,0,uid-b,0,0"[^>]*>底部弹幕<\/d>/);
+  assert.match(data, /<d p="90\.50000,5,25,16711680,0,0,uid-c,0,0"[^>]*>顶部弹幕<\/d>/);
+
+  const pureXml = await convertDanAny(ddplayData, 'xml');
+  assert.equal(pureXml.type, 'xml');
+  assert.ok(!pureXml.data.includes('dan_any'));
+  assert.match(pureXml.data, /<d p="1\.50000,1,25,16777215,0,0,uid-a,0">普通弹幕<\/d>/);
+  assert.match(pureXml.data, /<d p="12\.25000,4,25,255,0,0,uid-b,0">底部弹幕<\/d>/);
+  assert.match(pureXml.data, /<d p="90\.50000,5,25,16711680,0,0,uid-c,0">顶部弹幕<\/d>/);
+});
+
+test('generic.delimited、lanerc.json、5dm.json 新增格式输出结构正确', async () => {
+  const delimited = await convertDanAny(ddplayData, 'generic.delimited');
+  assert.equal(delimited.type, 'text');
+  assert.equal(delimited.contentType, 'text/csv; charset=utf-8');
+  assert.equal(delimited.data, '1.5,普通弹幕\n12.25,底部弹幕\n90.5,顶部弹幕\n');
+
+  const lanerc = await convertDanAny(ddplayData, 'lanerc.json');
+  assert.equal(lanerc.type, 'json');
+  assert.equal(lanerc.data.new_barrages.length, 3);
+  assert.equal(lanerc.data.new_barrages[0].content, '普通弹幕');
+
+  const fiveDm = await convertDanAny(ddplayData, '5dm.json');
+  assert.equal(fiveDm.type, 'json');
+  assert.equal(fiveDm.data.code, 0);
+  assert.equal(fiveDm.data.data.length, 3);
+  assert.equal(fiveDm.data.data[0][4], '普通弹幕');
 });
 
 test('danuni.v2.binpb 与 danuni.v3.bundle 输出：binary 类型、文件名正确且字节流含弹幕内容', async () => {
@@ -236,6 +277,7 @@ test('WASM 与 pure-JS 双后端自动选择及全格式产物逐字节一致', 
     assert.equal(getDanAnyBackend(), 'wasm');
 
     const sampleFormats = [
+      'xml',
       'ddplay.json',
       'artplayer.json',
       'bili.xml',
@@ -244,6 +286,9 @@ test('WASM 与 pure-JS 双后端自动选择及全格式产物逐字节一致', 
       'danuni.v3.bundle',
       'iqiyi.xml',
       'tencent.pb',
+      'generic.delimited',
+      'lanerc.json',
+      '5dm.json',
       'ass',
     ];
     const wasmResults = new Map();

@@ -765,14 +765,13 @@ export async function formatDanmuResponse(danmuData, queryFormat) {
 
   log("info", `[system] [danmu] [format] Using format: ${format}`);
 
-  // 兼容旧格式转换
   if (format === 'xml') {
     try {
-      const xmlData = convertDanmuToXml(danmuData);
+      const convertedXml = await convertDanAny(danmuData, 'xml', globals.envs);
+      const xmlData = convertedXml?.type === 'xml' ? convertedXml.data : convertDanmuToXml(danmuData);
       return xmlResponse(xmlData);
     } catch (error) {
       log("error", `[system] [danmu] Failed to convert to XML: ${error.message}`);
-      // 转换失败时回退到 JSON
       return jsonResponse(danmuData);
     }
   } else if (format === 'json') return jsonResponse(danmuData);
@@ -790,6 +789,9 @@ export async function formatDanmuResponse(danmuData, queryFormat) {
   });
   if (converted?.type === 'json') return jsonResponse(converted.data);
   if (converted?.type === 'xml') return xmlResponse(converted.data);
+  if (converted?.type === 'text') return new Response(converted.data, {
+    headers: { 'Content-Type': converted.contentType || 'text/plain; charset=utf-8', 'Access-Control-Allow-Origin': '*' }
+  });
   if (converted?.type === 'binary') return binResponse(converted.data, converted.filename);
 
   // 默认返回 JSON

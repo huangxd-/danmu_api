@@ -73,7 +73,7 @@ LogVar 弹幕 API 服务器
   - `PATCH /api/v2/local-danmu/:resourceKey`：编辑本地弹幕元数据；`scope=resource` 修改集数和显示文件名，`scope=group` 修改当前季的标题、年份、类型和季数。目标资源已存在时返回冲突错误，不会覆盖原文件。
   - 本地弹幕接口需要 `TOKEN` 或 `ADMIN_TOKEN`。默认仅管理员可上传和删除；设置 `LOCAL_DANMU_NOT_REQUIRE_ADMIN=true` 后，普通 `TOKEN` 也可执行上传和删除。Node/Docker 将资源保存到 `.cache/local-danmu`，云端部署使用 Redis 持久化。
 - **弹幕格式输出**：支持 JSON、XML、ASS 及 [dan-any](https://github.com/ani-uni/dan-any) v3（`@ani-uni/dan-any` WASM / `@dan-uni/dan-any` 纯 JS 自动切换）支持的全部可导出格式，通过以下方式配置：
-  - 环境变量：`DANMU_OUTPUT_FORMAT=json|xml|ass|...`（默认：json，支持 `ddplay.json`、`dplayer.json`、`artplayer.json`、`vod.json`、`animeko.json`、`bili.xml`、`bili.pb`、`bili.pb.bstar`、`baha.json`、`iqiyi.xml`、`iqiyi.pb`、`tencent.json`、`tencent.pb`、`youku.json`、`mgtv.json`、`sohu.json`、`leshi.json`、`xigua.json`、`xigua.pb`、`migu.json`、`renren.json`、`hongguo.json`、`maiduidui.json`、`hanjutv.json`、`aiyifan.json`、`tucao.xml`、`danuni.v3.bundle`、`danuni.v2.json`、`danuni.v2.binpb`；同时兼容旧别名 `danuni.json`、`danuni.binpb`）
+  - 环境变量：`DANMU_OUTPUT_FORMAT=json|xml|ass|...`（默认：json，支持 `ddplay.json`、`dplayer.json`、`artplayer.json`、`vod.json`、`animeko.json`、`generic.delimited`、`bili.xml`、`bili.pb`、`bili.pb.bstar`、`baha.json`、`iqiyi.xml`、`iqiyi.pb`、`tencent.json`、`tencent.pb`、`youku.json`、`mgtv.json`、`sohu.json`、`leshi.json`、`xigua.json`、`xigua.pb`、`migu.json`、`renren.json`、`hongguo.json`、`maiduidui.json`、`hanjutv.json`、`aiyifan.json`、`tucao.xml`、`lanerc.json`、`5dm.json`、`danuni.v3.bundle`、`danuni.v2.json`、`danuni.v2.binpb`；同时兼容旧别名 `danuni.json`、`danuni.binpb`）
   - 查询参数：`?format=xml` 或 `?format=json` ...（优先级最高）
   - 优先级：查询参数 > 环境变量 > 默认值
   - 示例：`GET /api/v2/comment/10001?format=xml` 返回 XML 格式弹幕

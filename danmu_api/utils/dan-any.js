@@ -2,10 +2,13 @@ import { adapterCatalog } from '@dan-uni/dan-any/adapters/catalog';
 import { log } from './log-util.js';
 
 const DDPLAY_ADAPTER_ID = 'dan_any.adapter.ddplay-json';
+const BILI_XML_ADAPTER_ID = 'dan_any.adapter.bili-xml';
 const ASS_ADAPTER_ID = 'dan_any.adapter.generic-ass';
 
 const FORMAT_NAME_OVERRIDES = {
   'dan_any.adapter.bili-pb-bstar': 'bili.pb.bstar',
+  'dan_any.adapter.bili-json-up': 'bili.json.up',
+  'dan_any.adapter.bili-pb-command': 'bili.pb.command',
   'dan_any.adapter.danuni-v2-json': 'danuni.v2.json',
   'dan_any.adapter.danuni-v2-pb': 'danuni.v2.binpb',
   'dan_any.adapter.danuni-v3-bundle': 'danuni.v3.bundle',
@@ -17,11 +20,15 @@ const FORMAT_ALIASES = {
 };
 
 const JS_ADAPTER_LOADERS = {
+  'dan_any.adapter.5dm-json': () => import('@dan-uni/dan-any/adapters/5dm/json'),
   'dan_any.adapter.aiyifan-json': () => import('@dan-uni/dan-any/adapters/aiyifan/json'),
   'dan_any.adapter.animeko-json': () => import('@dan-uni/dan-any/adapters/animeko/json'),
+  'dan_any.adapter.animeko-sqlite': () => import('@dan-uni/dan-any/adapters/animeko/sqlite'),
   'dan_any.adapter.artplayer-json': () => import('@dan-uni/dan-any/adapters/artplayer/json'),
   'dan_any.adapter.baha-json': () => import('@dan-uni/dan-any/adapters/baha/json'),
+  'dan_any.adapter.bili-json-up': () => import('@dan-uni/dan-any/adapters/bili/json-up'),
   'dan_any.adapter.bili-pb-bstar': () => import('@dan-uni/dan-any/adapters/bili/pb-bstar'),
+  'dan_any.adapter.bili-pb-command': () => import('@dan-uni/dan-any/adapters/bili/pb-command'),
   'dan_any.adapter.bili-pb': () => import('@dan-uni/dan-any/adapters/bili/pb'),
   'dan_any.adapter.bili-xml': () => import('@dan-uni/dan-any/adapters/bili/xml'),
   'dan_any.adapter.danuni-v2-json': () => import('@dan-uni/dan-any/adapters/danuni/v2-json'),
@@ -30,10 +37,12 @@ const JS_ADAPTER_LOADERS = {
   'dan_any.adapter.ddplay-json': () => import('@dan-uni/dan-any/adapters/ddplay/json'),
   'dan_any.adapter.dplayer-json': () => import('@dan-uni/dan-any/adapters/dplayer/json'),
   'dan_any.adapter.generic-ass': () => import('@dan-uni/dan-any/adapters/generic/ass'),
+  'dan_any.adapter.generic-delimited': () => import('@dan-uni/dan-any/adapters/generic/delimited'),
   'dan_any.adapter.hanjutv-json': () => import('@dan-uni/dan-any/adapters/hanjutv/json'),
   'dan_any.adapter.hongguo-json': () => import('@dan-uni/dan-any/adapters/hongguo/json'),
   'dan_any.adapter.iqiyi-pb': () => import('@dan-uni/dan-any/adapters/iqiyi/pb'),
   'dan_any.adapter.iqiyi-xml': () => import('@dan-uni/dan-any/adapters/iqiyi/xml'),
+  'dan_any.adapter.lanerc-json': () => import('@dan-uni/dan-any/adapters/lanerc/json'),
   'dan_any.adapter.leshi-json': () => import('@dan-uni/dan-any/adapters/leshi/json'),
   'dan_any.adapter.maiduidui-json': () => import('@dan-uni/dan-any/adapters/maiduidui/json'),
   'dan_any.adapter.mgtv-json': () => import('@dan-uni/dan-any/adapters/mgtv/json'),
@@ -57,6 +66,7 @@ function resolveFormatName(entry) {
 function resolveResultType(entry) {
   if (entry.mimes.includes('application/json')) return 'json';
   if (entry.mimes.includes('application/xml') || entry.mimes.includes('text/xml')) return 'xml';
+  if (entry.mimes.some(mime => mime.startsWith('text/'))) return 'text';
   return 'binary';
 }
 
@@ -64,6 +74,8 @@ function resolveBinaryFilename(format, entry) {
   const primaryExt = entry.extensions[0] || '.bin';
   return format.endsWith(primaryExt) ? format : `${format}${primaryExt}`;
 }
+
+const ADAPTER_BY_ID = new Map(adapterCatalog.map(entry => [entry.adapterId, entry]));
 
 export const danAnyFormatCatalog = adapterCatalog
   .filter(entry => entry.canExport && entry.adapterId !== ASS_ADAPTER_ID)
@@ -75,6 +87,7 @@ export const danAnyFormatCatalog = adapterCatalog
       adapterId: entry.adapterId,
       displayName: entry.displayName,
       type,
+      contentType: type === 'text' ? `${entry.mimes[0] || 'text/plain'}; charset=utf-8` : undefined,
       filename: type === 'binary' ? resolveBinaryFilename(format, entry) : undefined,
     };
   });
@@ -107,6 +120,8 @@ async function createWasmRuntime() {
     pkg,
     client,
     async ensureAdapter() {},
+    async ensureAdaptersForDetect() {},
+    async ensureAllAdapters() {},
   };
 }
 
@@ -133,11 +148,26 @@ async function createJsRuntime() {
     }
   }
 
+  async function ensureAdaptersForDetect(filename = '') {
+    const clean = String(filename || '').toLowerCase().replace(/\.(?:gz|zz|z|br)$/, '');
+    const matched = adapterCatalog.filter(entry =>
+      entry.extensions.some(ext => ext && clean.endsWith(ext.toLowerCase())),
+    );
+    const targets = matched.length > 0 ? matched : adapterCatalog;
+    await Promise.all(targets.map(entry => ensureAdapter(entry.adapterId)));
+  }
+
+  async function ensureAllAdapters() {
+    await Promise.all(adapterCatalog.map(entry => ensureAdapter(entry.adapterId)));
+  }
+
   return {
     backend: 'js',
     pkg,
     client,
     ensureAdapter,
+    ensureAdaptersForDetect,
+    ensureAllAdapters,
   };
 }
 
@@ -185,6 +215,67 @@ export function setDanAnyBackendForTest(mode = 'auto') {
   preferredBackend = mode;
   runtimePromise = null;
   activeBackend = null;
+}
+
+function extractRecordText(content) {
+  const body = content?.body;
+  if (!body) return '';
+  if (body.case === 'text') return String(body.value ?? '');
+  if (body.case === 'richText') {
+    return (body.value?.blocks || [])
+      .map(block => (block?.block?.case === 'text' ? String(block.block.value ?? '') : ''))
+      .join('');
+  }
+  if (body.case === 'native') return String(body.value ?? '');
+  return '';
+}
+
+function placementToMode(placement) {
+  if (placement === 4) return 4;
+  if (placement === 3) return 5;
+  return 1;
+}
+
+export async function parseDanAny(input, options = {}) {
+  const { filename = '', contentType = '', maxLines = 200000 } = options;
+  const runtime = await getRuntime();
+  const { client } = runtime;
+
+  await runtime.ensureAdaptersForDetect(filename);
+  const detectOpts = {
+    ...(filename ? { filename } : {}),
+    ...(contentType ? { contentType } : {}),
+  };
+  let detected = await client.detect(input, detectOpts);
+  let adapterId = detected.candidates?.[0]?.adapterId;
+
+  if (!adapterId && runtime.backend === 'js') {
+    await runtime.ensureAllAdapters();
+    detected = await client.detect(input, detectOpts);
+    adapterId = detected.candidates?.[0]?.adapterId;
+  }
+  if (!adapterId) return null;
+
+  await runtime.ensureAdapter(adapterId);
+  const bundle = await client.import(input, adapterId, detectOpts);
+  const comments = [];
+  for (const record of bundle.records || []) {
+    if (comments.length >= maxLines) break;
+    const data = record?.data;
+    const positionMs = data?.time?.positionMs;
+    if (positionMs === undefined || positionMs === null) continue;
+    const text = extractRecordText(data?.content).trim();
+    if (!text) continue;
+    const time = positionMs / 1000;
+    const mode = placementToMode(data?.appearance?.placement);
+    const colorArgb = data?.appearance?.font?.colorArgb;
+    const color = colorArgb !== undefined && colorArgb !== null ? (colorArgb & 0xFFFFFF) : 16777215;
+    comments.push({ p: `${time.toFixed(2)},${mode},${color}`, m: text });
+  }
+
+  const entry = ADAPTER_BY_ID.get(adapterId);
+  const format = entry ? resolveFormatName(entry) : adapterId.replace(/^dan_any\.adapter\./, '');
+  return { adapterId, format, comments };
 }
 
 const ASS_RESOLUTIONS = {
@@ -283,9 +374,33 @@ async function convertAss(danmuData, envs) {
   return { type: 'ass', data: textDecoder.decode(bytes) };
 }
 
+async function convertLegacyXml(danmuData) {
+  if (!Array.isArray(danmuData?.comments)) return null;
+  const runtime = await getRuntime();
+  await Promise.all([
+    runtime.ensureAdapter(DDPLAY_ADAPTER_ID),
+    runtime.ensureAdapter(BILI_XML_ADAPTER_ID),
+  ]);
+  const { pkg, client } = runtime;
+  const bundle = await client.importBytes(
+    JSON.stringify({ count: danmuData.comments.length, comments: danmuData.comments }),
+    DDPLAY_ADAPTER_ID,
+  );
+  const config = pkg.toBinary(
+    pkg.adapterOptions.AdapterExportOptionsSchema,
+    pkg.create(pkg.adapterOptions.AdapterExportOptionsSchema, {
+      embedMode: pkg.adapterOptions.ExportEmbedMode.NONE,
+      biliXmlLegacyP8: true,
+    }),
+  );
+  const bytes = client.export(bundle, BILI_XML_ADAPTER_ID, undefined, { config });
+  return { type: 'xml', data: textDecoder.decode(bytes) };
+}
+
 export async function convertDanAny(danmuData, format, envs = {}) {
   if (typeof format !== 'string' || !format) return null;
   if (format === 'ass' || format === 'generic.ass') return convertAss(danmuData, envs);
+  if (format === 'xml') return convertLegacyXml(danmuData);
 
   const canonicalFormat = FORMAT_ALIASES[format] ?? format;
   const spec = FORMAT_SPEC_MAP.get(canonicalFormat);
@@ -298,29 +413,34 @@ export async function convertDanAny(danmuData, format, envs = {}) {
     runtime.ensureAdapter(spec.adapterId),
   ]);
 
+  const { pkg, client } = runtime;
   const input = JSON.stringify({
     count: danmuData.comments.length,
     comments: danmuData.comments,
   });
-  const bundle = await runtime.client.importBytes(input, DDPLAY_ADAPTER_ID);
+  const bundle = await client.importBytes(input, DDPLAY_ADAPTER_ID);
 
-  let bytes;
-  try {
-    bytes = runtime.client.export(bundle, spec.adapterId);
-  } catch (error) {
-    // Empty protobuf messages legitimately encode to 0 bytes, which client.export treats as NOT_REGISTERED.
-    if (spec.type === 'binary' && danmuData.comments.length === 0 && error?.code === 'NOT_REGISTERED') {
-      bytes = new Uint8Array(0);
-    } else {
-      throw error;
-    }
+  let exportOptions;
+  if (spec.adapterId === DDPLAY_ADAPTER_ID) {
+    exportOptions = {
+      config: pkg.toBinary(
+        pkg.adapterOptions.AdapterExportOptionsSchema,
+        pkg.create(pkg.adapterOptions.AdapterExportOptionsSchema, {
+          ddplayEmitColorV2: true,
+        }),
+      ),
+    };
   }
+  const bytes = client.export(bundle, spec.adapterId, undefined, exportOptions);
 
   if (spec.type === 'json') {
     return { type: 'json', data: JSON.parse(textDecoder.decode(bytes)) };
   }
   if (spec.type === 'xml') {
     return { type: 'xml', data: textDecoder.decode(bytes) };
+  }
+  if (spec.type === 'text') {
+    return { type: 'text', data: textDecoder.decode(bytes), contentType: spec.contentType };
   }
   return {
     type: 'binary',
