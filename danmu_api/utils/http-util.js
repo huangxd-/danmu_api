@@ -158,8 +158,14 @@ async function httpGetBody(url, options = {}) {
           throw new Error(`Redirect target is not a public http(s) host: ${nextUrl}`);
         }
         if (hop >= MAX_REDIRECT_HOPS) throw new Error(`Too many redirects: ${currentUrl}`);
-        // 释放重定向响应体后再请求下一跳；跨源跳转按 fetch 规范移除凭据请求头
-        try { await response.arrayBuffer(); } catch { /* 响应体不可读时忽略 */ }
+        // 丢弃重定向响应体后请求下一跳：Web 流 cancel、node-fetch 流 resume，避免完整缓冲响应体占用内存
+        const redirectBody = response.body;
+        if (redirectBody) {
+          try {
+            if (typeof redirectBody.cancel === 'function') await redirectBody.cancel();
+            else if (typeof redirectBody.resume === 'function') redirectBody.resume();
+          } catch { /* 已关闭或不可取消时忽略 */ }
+        }
         if (new URL(nextUrl).origin !== new URL(currentUrl).origin) {
           currentHeaders = Object.fromEntries(Object.entries(currentHeaders).filter(([key]) =>
             !CROSS_ORIGIN_REDIRECT_STRIPPED_HEADERS.has(key.toLowerCase())));

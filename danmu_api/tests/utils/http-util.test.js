@@ -336,3 +336,27 @@ test('httpGet 重定向超过跳数上限时拒绝', async () => {
   );
   assert.ok(calls > 1, '多次跳转后才触发上限');
 });
+
+test('httpGet 公网重定向取消响应体流而不是完整读取 body', async () => {
+  const chunks = Array.from({ length: 30 }, () => new Uint8Array(1024));
+  let pulled = 0;
+  let cancelled = false;
+  const stream = new ReadableStream({
+    pull(controller) {
+      pulled += 1;
+      if (pulled > chunks.length) { controller.close(); return; }
+      controller.enqueue(chunks[pulled - 1]);
+    },
+    cancel() { cancelled = true; },
+  });
+  const mock = async (url) => {
+    if (url === 'https://origin.example.com/start') {
+      return new Response(stream, { status: 302, headers: { location: '/next' } });
+    }
+    return new Response('{"ok":true}', { status: 200 });
+  };
+  const res = await withMockFetch(mock, () => httpGet('https://origin.example.com/start'));
+  assert.strictEqual(res.status, 200);
+  assert.strictEqual(cancelled, true, '重定向响应体应被 cancel 丢弃');
+  assert.ok(pulled < chunks.length, `重定向响应体不应被完整读取（pulled=${pulled}）`);
+});
