@@ -377,7 +377,9 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
     }
     if (isLocalDanmuUpload) return handleLocalDanmuUpload(req);
     if (isLocalDanmuList) return handleLocalDanmuList();
-    const key = decodeURIComponent(localResourceMatch[1]);
+    // 非法 percent 编码解码失败时保留原文，按未匹配的资源键返回未找到
+    let key = localResourceMatch[1];
+    try { key = decodeURIComponent(key); } catch { /* 保留原文 */ }
     if (method === 'GET') return handleLocalDanmuGet(key);
     if (method === 'PATCH') return handleLocalDanmuUpdate(req, key);
     return handleLocalDanmuDelete(key);

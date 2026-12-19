@@ -1583,6 +1583,15 @@ test('worker env 接口拒绝含换行或等号等非法字符的环境变量名
   assert.notStrictEqual(legal.status, 400, '合法名称不应被名称校验拦截');
 });
 
+test('worker local-danmu 路径含非法 percent 编码时按资源不存在返回', async () => {
+  // 路径解码失败不应抛 500，按未匹配的资源键返回未找到
+  const env = { TOKEN: 'local-user-token', ADMIN_TOKEN: 'local-admin-token' };
+  const res = await callWorker('http://localhost/local-user-token/api/local-danmu/%E0%A4%A', { env });
+  assert.strictEqual(res.status, 404);
+  assert.strictEqual(res.json.success, false);
+  assert.strictEqual(res.json.errorMessage, '资源不存在');
+});
+
 // ============================================================================
 // 远程剧名映射表
 // ============================================================================
