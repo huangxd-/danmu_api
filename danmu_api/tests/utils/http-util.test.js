@@ -298,3 +298,41 @@ test('httpGet 跨源重定向不携带凭据请求头', async () => {
   assert.strictEqual(headerLog[1].headers.Cookie, undefined, '跨源跳转移除 Cookie');
   assert.strictEqual(headerLog[1].headers['X-Trace'], 'keep', '非凭据请求头保留');
 });
+
+
+test('httpGet 重定向相对 Location 同源跟随并保留凭据头，非 http 协议目标拒绝', async () => {
+  const seen = [];
+  const mock = async (url, init) => {
+    seen.push({ url, headers: init?.headers || {} });
+    if (url === 'https://origin.example.com/start') {
+      return new Response(null, { status: 302, headers: { location: '/next' } });
+    }
+    return new Response('{"ok":true}', { status: 200 });
+  };
+  await withMockFetch(mock, () => httpGet('https://origin.example.com/start', {
+    headers: { Authorization: 'Bearer same-origin' },
+  }));
+  assert.deepStrictEqual(seen.map(item => item.url), ['https://origin.example.com/start', 'https://origin.example.com/next']);
+  assert.strictEqual(seen[1].headers.Authorization, 'Bearer same-origin', '同源相对跳转保留凭据头');
+
+  for (const location of ['file:///etc/passwd', 'javascript:alert(1)', 'data:text/plain,x']) {
+    await assert.rejects(
+      withMockFetch(async () => new Response(null, { status: 302, headers: { location } }), () => httpGet('https://origin.example.com/start')),
+      /Redirect target is not a public http\(s\) host/,
+      `${location} 应被拒绝`
+    );
+  }
+});
+
+test('httpGet 重定向超过跳数上限时拒绝', async () => {
+  let calls = 0;
+  const mock = async () => {
+    calls += 1;
+    return new Response(null, { status: 302, headers: { location: 'https://origin.example.com/loop' } });
+  };
+  await assert.rejects(
+    withMockFetch(mock, () => httpGet('https://origin.example.com/start')),
+    /Too many redirects/
+  );
+  assert.ok(calls > 1, '多次跳转后才触发上限');
+});
