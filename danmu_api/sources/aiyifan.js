@@ -529,6 +529,14 @@ export default class AiyifanSource extends BaseSource {
     return null;
   }
 
+  buildDanAnyPayload(comments) {
+    return {
+      adapterId: 'dan_any.adapter.aiyifan-json',
+      payload: { data: { list: comments } },
+      options: { platformTag: 'aiyifan', extractLikes: true },
+    };
+  }
+
   /**
    * 格式化弹幕
    * @param {Array} comments - 原始弹幕

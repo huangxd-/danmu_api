@@ -972,6 +972,14 @@ export default class TencentSource extends BaseSource {
     }
   }
 
+  buildDanAnyPayload(comments) {
+    return {
+      adapterId: 'dan_any.adapter.tencent-json',
+      payload: { barrage_list: comments },
+      options: { platformTag: 'qq', extractLikes: true, preserveGradient: true },
+    };
+  }
+
   formatComments(comments) {
     return comments.map(item => {
       const content = {

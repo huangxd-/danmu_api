@@ -385,6 +385,14 @@ class MiguSource extends BaseSource {
     }
   }
 
+  buildDanAnyPayload(comments) {
+    return {
+      adapterId: 'dan_any.adapter.migu-json',
+      payload: { code: 200, body: { result: comments } },
+      options: { platformTag: 'migu', extractLikes: true, preserveGradient: true },
+    };
+  }
+
   formatComments(comments) {
     return comments.map(c => ({
       cid: Number(c.cid),

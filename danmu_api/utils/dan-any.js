@@ -4,6 +4,13 @@ import { log } from './log-util.js';
 const DDPLAY_ADAPTER_ID = 'dan_any.adapter.ddplay-json';
 const BILI_XML_ADAPTER_ID = 'dan_any.adapter.bili-xml';
 const ASS_ADAPTER_ID = 'dan_any.adapter.generic-ass';
+const AD_OFFSET_PLUGIN_ID = 'dan_any.plugin.ad-offset';
+const WEIGHT_FORMULA_PLUGIN_ID = 'dan_any.plugin.weight-formula';
+
+const JS_PLUGIN_LOADERS = {
+  [AD_OFFSET_PLUGIN_ID]: () => import('@dan-uni/dan-any/plugins/ad-offset'),
+  [WEIGHT_FORMULA_PLUGIN_ID]: () => import('@dan-uni/dan-any/plugins/weight-formula'),
+};
 
 const FORMAT_NAME_OVERRIDES = {
   'dan_any.adapter.bili-pb-bstar': 'bili.pb.bstar',
@@ -113,22 +120,34 @@ function shouldPreferWasm() {
 }
 
 async function createWasmRuntime() {
-  const pkg = await import('@ani-uni/dan-any');
+  const [pkg, adOffsetPb, weightFormulaPb] = await Promise.all([
+    import('@ani-uni/dan-any'),
+    import('@ani-uni/dan-any/gen/dan_any/v3/ad_offset_pb.js'),
+    import('@ani-uni/dan-any/gen/dan_any/v3/weight_formula_pb.js'),
+  ]);
   const client = await pkg.createClient();
   return {
     backend: 'wasm',
     pkg,
+    adOffsetPb,
+    weightFormulaPb,
     client,
     async ensureAdapter() {},
+    async ensurePlugin() {},
     async ensureAdaptersForDetect() {},
     async ensureAllAdapters() {},
   };
 }
 
 async function createJsRuntime() {
-  const pkg = await import('@dan-uni/dan-any');
+  const [pkg, adOffsetPb, weightFormulaPb] = await Promise.all([
+    import('@dan-uni/dan-any'),
+    import('@dan-uni/dan-any/gen/dan_any/v3/ad_offset_pb.js'),
+    import('@dan-uni/dan-any/gen/dan_any/v3/weight_formula_pb.js'),
+  ]);
   const client = pkg.createClient();
   const pending = new Map();
+  const pendingPlugins = new Map();
 
   async function ensureAdapter(adapterId) {
     let task = pending.get(adapterId);
@@ -144,6 +163,24 @@ async function createJsRuntime() {
       await task;
     } catch (error) {
       pending.delete(adapterId);
+      throw error;
+    }
+  }
+
+  async function ensurePlugin(pluginId) {
+    let task = pendingPlugins.get(pluginId);
+    if (!task) {
+      const loader = JS_PLUGIN_LOADERS[pluginId];
+      if (!loader) throw new Error(`Unsupported dan-any plugin: ${pluginId}`);
+      task = loader().then(mod => {
+        client.registerPluginModule(mod.PLUGIN_ID || pluginId, mod.component);
+      });
+      pendingPlugins.set(pluginId, task);
+    }
+    try {
+      await task;
+    } catch (error) {
+      pendingPlugins.delete(pluginId);
       throw error;
     }
   }
@@ -164,8 +201,11 @@ async function createJsRuntime() {
   return {
     backend: 'js',
     pkg,
+    adOffsetPb,
+    weightFormulaPb,
     client,
     ensureAdapter,
+    ensurePlugin,
     ensureAdaptersForDetect,
     ensureAllAdapters,
   };
@@ -234,6 +274,108 @@ function placementToMode(placement) {
   if (placement === 4) return 4;
   if (placement === 3) return 5;
   return 1;
+}
+
+function formatGradientColorV2(gradient) {
+  const stops = gradient?.stops;
+  if (!Array.isArray(stops) || stops.length < 2) return undefined;
+  return stops.map(stop => (stop.colorArgb >>> 0) & 0xFFFFFF).join(',');
+}
+
+export async function importSourceDanAny(adapterId, input, options = {}) {
+  const {
+    platformTag = '',
+    sourceLabel,
+    adDurationMs = 0,
+    extractLikes = true,
+    preserveGradient = false,
+    formatTime,
+    overrideMode,
+    overrideColor,
+    rawRecordMapper,
+  } = options;
+
+  if (input === null || input === undefined) return [];
+  const payload = typeof input === 'string' || input instanceof Uint8Array
+    ? input
+    : JSON.stringify(input);
+  if (typeof payload === 'string' && !payload.trim()) return [];
+  if (payload instanceof Uint8Array && payload.length === 0) return [];
+
+  const runtime = await getRuntime();
+  const { pkg, client, adOffsetPb, weightFormulaPb } = runtime;
+  await runtime.ensureAdapter(adapterId);
+
+  let bundleBytes = await client.importBytes(payload, adapterId);
+
+  if (Number.isFinite(adDurationMs) && adDurationMs > 0) {
+    await runtime.ensurePlugin(AD_OFFSET_PLUGIN_ID);
+    const offsetCfg = pkg.toBinary(
+      adOffsetPb.AdOffsetConfigSchema,
+      pkg.create(adOffsetPb.AdOffsetConfigSchema, {
+        offsetMs: -BigInt(Math.trunc(adDurationMs)),
+      }),
+    );
+    const offsetResp = client.plugin(AD_OFFSET_PLUGIN_ID, 'apply', offsetCfg, bundleBytes);
+    if (offsetResp?.outputBundle?.length) {
+      bundleBytes = offsetResp.outputBundle;
+    }
+  }
+
+  let likesMap = new Map();
+  if (extractLikes) {
+    await runtime.ensurePlugin(WEIGHT_FORMULA_PLUGIN_ID);
+    const likeResp = client.plugin(WEIGHT_FORMULA_PLUGIN_ID, 'extract_like_counts', new Uint8Array(0), bundleBytes);
+    if (likeResp?.report?.length) {
+      const report = pkg.fromBinary(weightFormulaPb.LikeCountReportSchema, likeResp.report);
+      for (const entry of report.entries || []) {
+        likesMap.set(entry.recordId, Number(entry.likeCount));
+      }
+    }
+  }
+
+  const bundle = pkg.fromBinary(pkg.v3.DanmakuBundleSchema, bundleBytes);
+
+  const results = [];
+  for (let index = 0; index < (bundle.records || []).length; index++) {
+    const record = bundle.records[index];
+    const data = record?.data;
+    const positionMs = data?.time?.positionMs;
+    if (positionMs === undefined || positionMs === null) continue;
+    const text = extractRecordText(data?.content);
+    if (!text.trim()) continue;
+
+    const time = positionMs / 1000;
+    const mode = overrideMode ?? placementToMode(data?.appearance?.placement);
+    const colorArgb = data?.appearance?.font?.colorArgb;
+    const defaultColor = colorArgb !== undefined && colorArgb !== null ? ((colorArgb >>> 0) & 0xFFFFFF) : 16777215;
+    const color = overrideColor !== undefined ? overrideColor : defaultColor;
+    const colorV2 = preserveGradient ? formatGradientColorV2(data?.appearance?.font?.gradient) : undefined;
+    const like = likesMap.has(record.id) ? likesMap.get(record.id) : undefined;
+
+    if (rawRecordMapper) {
+      const mapped = rawRecordMapper({ record, data, positionMs, time, mode, color, text, like, colorV2, index });
+      if (mapped) results.push(mapped);
+      continue;
+    }
+
+    const numericId = Number(record.id);
+    const cid = record.id && Number.isSafeInteger(numericId) ? numericId : (record.id || `${time}-${index}`);
+    const formattedTime = formatTime ? formatTime(time) : time.toFixed(2);
+    const tag = sourceLabel || platformTag;
+    const p = tag ? `${formattedTime},${mode},${color},[${tag}]` : `${formattedTime},${mode},${color}`;
+    const item = {
+      cid,
+      p,
+      m: text,
+      t: time,
+      ...(like !== undefined ? { like } : {}),
+      ...(colorV2 !== undefined ? { color_v2: colorV2 } : {}),
+      ...(sourceLabel !== undefined ? { _sourceLabel: sourceLabel } : {}),
+    };
+    results.push(item);
+  }
+  return results;
 }
 
 export async function parseDanAny(input, options = {}) {

@@ -1550,6 +1550,23 @@ export default class RenrenSource extends BaseSource {
     return { timestamp, mode, size, color, userId, contentId };
   }
 
+  buildDanAnyPayload(comments) {
+    const adDurationMs = Number(comments?.adDurationMs) || 0;
+    const episodeId = comments?.episodeId || '未知';
+    return {
+      adapterId: 'dan_any.adapter.renren-json',
+      payload: Array.from(comments),
+      options: { platformTag: 'renren', adDurationMs, extractLikes: true },
+      postProcess: adDurationMs > 0
+        ? (parsed) => {
+          const dropped = Math.max(0, comments.length - parsed.length);
+          log('info', `[renren] 识别到前置广告(${adDurationMs}ms)，已通过 dan-any 自动偏移时间轴。成功转换 ${parsed.length} 条，剔除无效弹幕 ${dropped} 条 (ID=${episodeId})`);
+          return parsed;
+        }
+        : undefined,
+    };
+  }
+
   /**
    * 格式化弹幕列表为标准模型
    * 将原始 d/p 字段映射为系统内部对象

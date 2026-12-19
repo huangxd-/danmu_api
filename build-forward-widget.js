@@ -13,6 +13,7 @@ const optionalModules = {
     export const danAnyFormatCatalog = [];
     export function getDanAnyBackend() { return null; }
     export async function parseDanAny() { return null; }
+    export async function importSourceDanAny() { return null; }
     export async function convertDanAny() { return null; }
   `,
   'danmu_api/utils/bangumi-data-util.js': `

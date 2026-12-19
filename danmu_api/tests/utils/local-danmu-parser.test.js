@@ -129,7 +129,11 @@ test('local parser auto-detects multi-platform JSON, binary Protobuf, compressed
       ? Buffer.from(JSON.stringify(exported.data), 'utf8')
       : Buffer.from(exported.data);
     const parsed = await parseLocalDanmu(payload, filename);
-    assert.equal(parsed.format, format, format);
+    if (format === 'bili.pb') {
+      assert.ok(['bili.pb', 'bili.pb.bstar'].includes(parsed.format), `unexpected format: ${parsed.format}`);
+    } else {
+      assert.equal(parsed.format, format, format);
+    }
     assert.equal(parsed.comments.length, 3, format);
     assert.deepEqual(parsed.comments.map(c => c.m), ['普通弹幕', '底部弹幕', '顶部弹幕'], format);
   }

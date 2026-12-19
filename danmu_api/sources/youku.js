@@ -790,6 +790,14 @@ export default class YoukuSource extends BaseSource {
     return results;
   }
 
+  buildDanAnyPayload(comments) {
+    return {
+      adapterId: 'dan_any.adapter.youku-json',
+      payload: { data: { result: JSON.stringify({ data: { result: comments } }) } },
+      options: { platformTag: 'youku', extractLikes: true },
+    };
+  }
+
   formatComments(comments) {
     return comments.map(item => {
       const content = {

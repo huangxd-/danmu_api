@@ -1074,6 +1074,25 @@ export default class HanjutvSource extends BaseSource {
     return this.getEpisodeDanmu(segment.url);
   }
 
+  buildDanAnyPayload(comments) {
+    const groups = new Map();
+    for (const item of comments) {
+      const label = item?._sourceLabel || 'hanjutv';
+      if (!groups.has(label)) groups.set(label, []);
+      groups.get(label).push(item);
+    }
+    return [...groups.entries()].map(([label, items]) => ({
+      adapterId: 'dan_any.adapter.hanjutv-json',
+      payload: { danmus: items },
+      options: {
+        platformTag: 'hanjutv',
+        sourceLabel: label === 'hanjutv' ? undefined : label,
+        extractLikes: true,
+        preserveGradient: true,
+      },
+    }));
+  }
+
   formatComments(comments) {
     return comments.map(c => ({
       cid: Number(c.did),
