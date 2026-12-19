@@ -18,6 +18,7 @@ import {
 } from "../utils/codec-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { generateValidStartDate } from "../utils/time-util.js";
+import { importSourceDanAny } from "../utils/dan-any.js";
 import { titleMatches } from "../utils/common-util.js";
 import { SegmentListResponse } from "../models/dandan-model.js";
 
@@ -1595,18 +1596,37 @@ export default class HongguoSource extends BaseSource {
     if (!payload || typeof payload !== "object") throw new Error("网页弹幕接口返回空响应");
     if (payload.isSuccess === false) throw new Error(payload.message || "网页弹幕接口请求失败");
     const data = payload.data && typeof payload.data === "object" ? payload.data : {};
-    const items = Array.isArray(data.items) ? data.items : [];
-    const comments = items.map((item) => {
-      const offsetMs = Number(item && item.offset_time_ms);
-      return {
-        commentId: String(item && item.id || ""),
-        offsetMs: Number.isFinite(offsetMs)
-          ? Math.max(0, offsetMs)
-          : Math.max(0, Number(item && item.offset_time || 0) * 1000),
-        text: String(item && item.content || "").trim(),
-        diggCount: Math.max(0, Number(item && item.digg_count) || 0),
-      };
-    }).filter((comment) => comment.text && comment.offsetMs >= windowStartMs && comment.offsetMs < windowEndMs);
+    let comments = null;
+    try {
+      const parsed = await importSourceDanAny('dan_any.adapter.hongguo-json', payload, {
+        extractLikes: true,
+        rawRecordMapper: ({ record, positionMs, text, like }) => ({
+          commentId: String(record.id || ""),
+          offsetMs: Math.max(0, positionMs),
+          text: text.trim(),
+          diggCount: like ?? 0,
+        }),
+      });
+      if (parsed !== null) {
+        comments = parsed.filter((comment) => comment.text && comment.offsetMs >= windowStartMs && comment.offsetMs < windowEndMs);
+      }
+    } catch (error) {
+      log("warn", `[Hongguo] dan-any hongguo-json 网页弹幕解析失败，回退内置解析: ${error?.message || error}`);
+    }
+    if (comments === null) {
+      const items = Array.isArray(data.items) ? data.items : [];
+      comments = items.map((item) => {
+        const offsetMs = Number(item && item.offset_time_ms);
+        return {
+          commentId: String(item && item.id || ""),
+          offsetMs: Number.isFinite(offsetMs)
+            ? Math.max(0, offsetMs)
+            : Math.max(0, Number(item && item.offset_time || 0) * 1000),
+          text: String(item && item.content || "").trim(),
+          diggCount: Math.max(0, Number(item && item.digg_count) || 0),
+        };
+      }).filter((comment) => comment.text && comment.offsetMs >= windowStartMs && comment.offsetMs < windowEndMs);
+    }
     let nextStart = Number(data.next_query_time_ms);
     if (!Number.isFinite(nextStart) || nextStart <= windowStartMs) nextStart = windowEndMs;
     return {
@@ -1643,8 +1663,22 @@ export default class HongguoSource extends BaseSource {
       let nextStart = Number(extra.next_query_danmaku_list_time);
       if (!Number.isFinite(nextStart)) nextStart = startMs + COMMENT_WINDOW_MS;
       if (nextStart <= startMs) nextStart = startMs + COMMENT_WINDOW_MS;
+      let parsedComments = null;
+      try {
+        parsedComments = await importSourceDanAny('dan_any.adapter.hongguo-json', payload, {
+          extractLikes: true,
+          rawRecordMapper: ({ record, positionMs, text, like }) => ({
+            commentId: String(record.id || ""),
+            offsetMs: Math.max(0, positionMs),
+            text: text.trim(),
+            diggCount: like ?? 0,
+          }),
+        });
+      } catch (error) {
+        log("warn", `[Hongguo] dan-any hongguo-json 签名弹幕解析失败，回退内置解析: ${error?.message || error}`);
+      }
       const result = {
-        comments: parseDanmuResponse(payload),
+        comments: parsedComments ?? parseDanmuResponse(payload),
         nextStart,
         cursor: String(listInfo.cursor || ""),
         hasMore: Boolean(listInfo.has_more),

@@ -6,12 +6,9 @@ import { Globals } from './danmu_api/configs/globals.js';
 const debugBuild = process.argv.includes('--debug');
 const outputFile = debugBuild ? 'dist/logvar-danmu.debug.js' : 'dist/logvar-danmu.js';
 const customPolyfillContent = fs.readFileSync('forward/custom-polyfill.js', 'utf8');
+const danAnyPkgVersion = JSON.parse(fs.readFileSync('node_modules/@ani-uni/dan-any/package.json', 'utf8')).version;
 
 const optionalModules = {
-  'danmu_api/utils/dan-any.js': `
-    export const danAnyFormats = [];
-    export function convertDanAny() { return null; }
-  `,
   'danmu_api/utils/bangumi-data-util.js': `
     export async function searchBangumiData() { return []; }
     export function getBangumiDataGeneration() { return 0; }
@@ -41,9 +38,11 @@ const forwardRuntimeCompatPlugin = {
   setup(build) {
     const replacements = new Map(Object.entries(optionalModules).map(([filename, contents]) => [path.resolve(filename), contents]));
     const httpModulePath = path.resolve('danmu_api/utils/http-util.js');
+    const danAnyModulePath = path.resolve('danmu_api/utils/dan-any.js');
     build.onResolve({ filter: /\.js$/ }, args => {
       const modulePath = path.resolve(args.resolveDir, args.path);
       if (modulePath === httpModulePath) return { path: path.resolve('forward/http-util.js') };
+      if (modulePath === danAnyModulePath) return { path: path.resolve('forward/dan-any.js') };
       if (replacements.has(modulePath)) return { path: modulePath, namespace: 'forward-optional-modules' };
     });
     build.onLoad({ filter: /.*/, namespace: 'forward-optional-modules' }, args => ({
@@ -89,6 +88,7 @@ try {
     plugins: [forwardRuntimeCompatPlugin],
     define: {
       widgetVersion: JSON.stringify(Globals.VERSION),
+      danAnyWasmVersion: JSON.stringify(danAnyPkgVersion),
       'globalThis.__FORWARD_WIDGET__': 'true',
       'globalThis.__FORWARD_WIDGET_DEBUG__': String(debugBuild),
     },
@@ -96,7 +96,7 @@ try {
     logLevel: 'silent',
   });
   const forbiddenInputs = Object.keys(result.metafile.inputs).filter(filename =>
-    filename === 'danmu_api/utils/http-util.js' || /node_modules\/(?:pako|node-fetch)\//.test(filename));
+    filename === 'danmu_api/utils/http-util.js' || /node_modules\/(?:pako|node-fetch|@ani-uni\/dan-any|@dan-uni\/dan-any)\//.test(filename));
   const externalImports = Object.values(result.metafile.outputs).flatMap(output => output.imports.filter(entry => entry.external));
   if (forbiddenInputs.length || externalImports.length) {
     throw new Error(`Unexpected Forward dependencies: ${JSON.stringify({ forbiddenInputs, externalImports })}`);

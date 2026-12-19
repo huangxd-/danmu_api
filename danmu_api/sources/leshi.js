@@ -754,6 +754,19 @@ export default class LeshiSource extends BaseSource {
     }
   }
 
+  buildDanAnyPayload(comments) {
+    const list = comments.map(item => (
+      item && typeof item.start === 'string'
+        ? { ...item, start: Number(item.start) }
+        : item
+    ));
+    return {
+      adapterId: 'dan_any.adapter.leshi-json',
+      payload: { code: 200, data: { list, user: [] } },
+      options: { platformTag: 'leshi', extractLikes: false },
+    };
+  }
+
   formatComments(comments) {
     return comments.map(comment => {
       try {

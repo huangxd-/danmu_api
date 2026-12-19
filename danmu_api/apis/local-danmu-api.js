@@ -78,7 +78,7 @@ export async function handleLocalDanmuUpload(req) {
     const season = seasonValue ? normalizeLocalSeason(seasonValue) : defaultSeasonForType(type);
     if (season === null) throw new Error('季数必须是 0 或正整数');
     const filename = String(file.name || 'danmu.txt').slice(0, 240);
-    const parsed = parseLocalDanmu(Buffer.from(await file.arrayBuffer()), filename);
+    const parsed = await parseLocalDanmu(Buffer.from(await file.arrayBuffer()), filename);
     // videoId 作为内部资源标识，不要求用户填写；未提供时自动生成 UUID。
     const videoId = String(form.get('videoId') || '').trim() || crypto.randomUUID();
     const matchKeys = buildLocalDanmuMatchKeys({ title, year, type, season, episode });

@@ -15,7 +15,7 @@ import { localDanmuFileName } from '../../utils/local-danmu-store.js';
 
 export const comment = '标题警告‼️ 中文弹幕 😀 \uFFFD';
 export const localDanmuJson = JSON.stringify({ count: 1, comments: [{ p: '1.00,1,16777215,[qiyi]', m: comment }] }, null, 2);
-export const localDanmuExpected = { format: 'JSON', comments: [{ p: '1.00,1,16777215', m: comment }], errors: [] };
+export const localDanmuExpected = { format: 'ddplay.json', comments: [{ p: '1.00,1,16777215', m: comment }], errors: [] };
 export const localDanmuEncodings = [
   ['UTF-8', text => Buffer.from(text, 'utf8')],
   ['UTF-8 with BOM', text => Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), Buffer.from(text, 'utf8')])],

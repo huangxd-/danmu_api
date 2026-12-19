@@ -408,6 +408,19 @@ class XiguaSource extends BaseSource {
     }
   }
 
+  buildDanAnyPayload(comments) {
+    const data = comments.map(item => (
+      item && typeof item.offset_time === 'number'
+        ? { ...item, offset_time: String(item.offset_time) }
+        : item
+    ));
+    return {
+      adapterId: 'dan_any.adapter.xigua-json',
+      payload: { base_resp: { status_code: 0 }, data },
+      options: { platformTag: 'xigua', extractLikes: true, preserveGradient: true },
+    };
+  }
+
   formatComments(comments) {
     return comments.map(c => ({
       cid: Number(c.danmaku_id),
