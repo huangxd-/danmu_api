@@ -24,6 +24,13 @@ function extractFrontendFunction(source, name) {
   return match ? match[0] : null;
 }
 
+// 与前端 escapeHtml 保持一致的测试转义实现
+function escapeHtmlForTest(value) {
+  return String(value)
+    .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+}
+
 test('ASS dropdowns, content-type parsing and export guard', async () => {
   assert.equal((apitestJsContent.match(/options: \['json', 'xml', 'ass'\]/g) || []).length, 2);
   assert.match(apitestJsContent, /<option value="ass">ASS 字幕<\/option>/);
@@ -294,4 +301,87 @@ test('系统设置页按声明顺序把环境变量归入分类', () => {
   const extra = group({ UNKNOWN_KEY: 'x' }, globals.envVarConfig);
   assert.strictEqual(extra.system[0].key, 'UNKNOWN_KEY', '未登记的变量归入系统分类');
   assert.strictEqual(extra.system[0].description, '未分类配置项', '未登记变量使用默认说明');
+});
+
+test('系统设置选择类控件对标签正文进行 HTML 转义', () => {
+  const payload = '<img src=x onerror=alert(1)>';
+  const container = {};
+  const context = vm.createContext({
+    document: {
+      body: { dataset: {} }, addEventListener() {},
+      getElementById: id => id === 'value-input-container' ? container : id === 'env-form' ? { addEventListener() {} } : null,
+      querySelectorAll: () => [],
+    },
+    window: { addEventListener() {} }, editingCategory: 'api', setTimeout() {},
+    uiIcon: () => '', escapeHtml: escapeHtmlForTest,
+    previewState: { categorizedVars: {} },
+  });
+  vm.runInContext(systemSettingsJsContent, context);
+
+  context.renderValueInput({ key: 'API_TEST_SELECT', type: 'select', value: 'safe', options: [payload, 'safe'] });
+  assert.doesNotMatch(container.innerHTML, /<img\b/, '单选标签正文不得注入标签');
+  assert.match(container.innerHTML, /&lt;img src=x onerror=alert\(1\)&gt;/, '标签正文保留可见文本');
+
+  context.renderValueInput({ key: 'API_TEST_MULTI', type: 'multi-select', value: 'safe', options: [payload, 'safe'] });
+  assert.doesNotMatch(container.innerHTML, /<img\b/, '多选可选项不得注入标签');
+  assert.match(container.innerHTML, /&lt;img src=x onerror=alert\(1\)&gt;/, '多选标签正文保留可见文本');
+});
+
+test('系统设置选项编辑后重新渲染的标签正文同样转义', () => {
+  const payload = '<img src=x onerror=alert(1)>';
+  const tagSelector = {};
+  const availableTags = {};
+  const context = vm.createContext({
+    document: {
+      body: { dataset: {} }, addEventListener() {},
+      getElementById: id => id === 'select-options' ? { value: `${payload},safe` }
+        : id === 'multi-options' ? { value: payload }
+        : id === 'tag-selector' ? tagSelector
+        : id === 'available-tags' ? availableTags
+        : id === 'env-form' ? { addEventListener() {} } : null,
+      querySelectorAll: () => [],
+    },
+    window: { addEventListener() {} }, editingKeyName: '', escapeHtml: escapeHtmlForTest,
+  });
+  vm.runInContext(systemSettingsJsContent, context);
+
+  context.updateTagOptions();
+  assert.doesNotMatch(tagSelector.innerHTML, /<img\b/, '更新单选项后不得注入标签');
+  assert.match(tagSelector.innerHTML, /&lt;img src=x onerror=alert\(1\)&gt;/);
+
+  context.updateMultiOptions();
+  assert.doesNotMatch(availableTags.innerHTML, /<img\b/, '更新多选项后不得注入标签');
+  assert.match(availableTags.innerHTML, /&lt;img src=x onerror=alert\(1\)&gt;/);
+});
+
+test('系统设置合并暂存区渲染同样转义标签正文', () => {
+  const payload = '<img src=x onerror=alert(1)>';
+  const confirmBtn = { disabled: false };
+  const inserted = [];
+  const container = {
+    firstChild: confirmBtn,
+    querySelector: () => confirmBtn,
+    removeChild() {},
+    insertBefore(el) { inserted.push(el); },
+    querySelectorAll: () => [],
+  };
+  const tagEl = { dataset: {}, innerHTML: '' };
+  const context = vm.createContext({
+    document: {
+      body: { dataset: {} }, addEventListener() {},
+      getElementById: id => id === 'staging-area' ? container : id === 'env-form' ? { addEventListener() {} } : null,
+      createElement: () => tagEl,
+      querySelectorAll: () => [],
+    },
+    window: { addEventListener() {} }, editingKeyName: '', setTimeout() {},
+    uiIcon: () => '',
+    escapeHtml: escapeHtmlForTest,
+  });
+  vm.runInContext(systemSettingsJsContent, context);
+  vm.runInContext(`stagingTags = [${JSON.stringify(payload)}];`, context);
+  context.renderStagingArea();
+  assert.ok(inserted.includes(tagEl), '暂存标签应插入容器');
+  assert.doesNotMatch(tagEl.innerHTML, /<img\b/, '暂存标签正文不得注入标签');
+  assert.match(tagEl.innerHTML, /&lt;img src=x onerror=alert\(1\)&gt;/);
+  assert.strictEqual(confirmBtn.disabled, false, '有暂存标签时确认按钮可用');
 });

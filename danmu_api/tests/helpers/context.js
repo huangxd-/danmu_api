@@ -2,6 +2,7 @@
 // 共享测试夹具：文件名不匹配 node --test 的发现规则，不会被当作测试执行。
 
 import dotenv from 'dotenv';
+import dnsPromises from 'node:dns/promises';
 dotenv.config();
 
 import { Globals } from '../../configs/globals.js';
@@ -43,15 +44,38 @@ export function mockJsonResponse(data, url) {
   };
 }
 
-export async function withMockFetch(mockFetch, run) {
+const MOCK_PUBLIC_DNS_RECORD = [{ address: '93.184.216.34', family: 4 }];
+
+// 同时接管 DNS：默认返回公网地址，避免请求层公网校验触发真实 DNS 查询
+export async function withMockFetch(mockFetch, run, { dnsLookup = async () => MOCK_PUBLIC_DNS_RECORD } = {}) {
   const originalFetch = globalThis.fetch;
+  const originalLookup = dnsPromises.lookup;
   globalThis.fetch = mockFetch;
+  dnsPromises.lookup = dnsLookup;
   try {
     return await run();
   } finally {
     if (originalFetch === undefined) delete globalThis.fetch;
     else globalThis.fetch = originalFetch;
+    dnsPromises.lookup = originalLookup;
   }
+}
+
+export async function withMockDns(dnsLookup, run) {
+  const originalLookup = dnsPromises.lookup;
+  dnsPromises.lookup = dnsLookup;
+  try {
+    return await run();
+  } finally {
+    dnsPromises.lookup = originalLookup;
+  }
+}
+
+// 直接替换 globalThis.fetch 的测试需同时固定公网 DNS 结果，避免请求层公网校验触发真实查询
+export function mockPublicDns(t, records = MOCK_PUBLIC_DNS_RECORD) {
+  const originalLookup = dnsPromises.lookup;
+  dnsPromises.lookup = async () => records;
+  t.after(() => { dnsPromises.lookup = originalLookup; });
 }
 
 export function createSearchResult(anime) {

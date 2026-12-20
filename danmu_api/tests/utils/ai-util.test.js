@@ -6,7 +6,7 @@ import AIClient from '../../utils/ai-util.js';
 import { Globals } from '../../configs/globals.js';
 import { matchAnime } from '../../apis/dandan-api.js';
 import { getSourceByKey } from '../../sources/registry.js';
-import { withMockFetch } from '../helpers/context.js';
+import { mockPublicDns, withMockFetch } from '../helpers/context.js';
 
 function jsonResponse(data, status = 200) {
   return {
@@ -280,6 +280,7 @@ test('empty AI completion is rejected before JSON matching and normal matching s
     usage: { completion_tokens: 8192, completion_tokens_details: { reasoning_tokens: 8192 } }
     }), { headers: { 'content-type': 'application/json' } });
   };
+  mockPublicDns(t);
   const client = new AIClient({ apiKey: 'test-key', baseURL: 'https://ai.example/v1', model: 'deepseek-v4-flash' });
   await t.test('client does not return an unusable blank answer', async () => {
     await assert.rejects(client.ask('select one'), error => {
@@ -321,6 +322,7 @@ test('AI response validation preserves final text and keeps DeepSeek options pro
     payload = JSON.parse(options.body);
     return new Response(JSON.stringify(response));
   };
+  mockPublicDns(t);
   const generic = new AIClient({ apiKey: 'test-key', baseURL: 'https://ai.example/v1', model: 'generic-model' });
   assert.equal(await generic.ask('choose', { thinking: false }), ' {"animeIndex": 0} ');
   assert.equal(Object.hasOwn(payload, 'thinking'), false);

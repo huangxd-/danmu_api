@@ -17,6 +17,28 @@ function isPrivateIPv4(host) {
     || a >= 224;
 }
 
+// 判断主机是否属于 IP 字面量形态（IPv6、点分 IPv4 或纯数字 IPv4 写法）
+export function isIpLiteralHost(host) {
+  const normalized = String(host || '').replace(/^\[|\]$/g, '');
+  return normalized.includes(':') || /^\d+$/.test(normalized) || /^(\d{1,3}\.)+\d{1,3}$/.test(normalized);
+}
+
+// 判断 IP 字面量是否可路由到公网（IPv4 按保留网段表，IPv6 仅放行 2000::/3 全球单播）
+export function isPublicIpAddress(address) {
+  const host = String(address || '').replace(/^\[|\]$/g, '');
+  if (!host) return false;
+  if (host.includes(':')) {
+    if (!/^[0-9a-f:]+$/i.test(host)) return false;
+    const first = host.split(':')[0];
+    if (!/^[0-9a-f]{1,4}$/i.test(first)) return false;
+    const value = parseInt(first, 16);
+    return value >= 0x2000 && value < 0x4000;
+  }
+  if (/^\d+$/.test(host)) return false;
+  if (/^(\d{1,3}\.)+\d{1,3}$/.test(host)) return !isPrivateIPv4(host);
+  return false;
+}
+
 // 按 WHATWG URL 解析 http(s) 地址（与 fetch 使用同一解析规则：`http:host`、反斜杠等写法归一后判断）
 function parseHttpUrl(rawUrl) {
   let parsed;
@@ -39,17 +61,10 @@ export function isPublicHttpUrl(rawUrl) {
   if (!parsed) return false;
   const host = parsed.hostname.replace(/^\[|\]$/g, '');
   if (!host) return false;
-  // IPv6 仅放行 2000::/3 公网全球单播；环回、链路本地、ULA 等其余前缀保守拒绝
-  if (host.includes(':')) {
-    if (!/^[0-9a-f:]+$/i.test(host)) return false;
-    const first = host.split(':')[0];
-    if (!/^[0-9a-f]{1,4}$/i.test(first)) return false;
-    const value = parseInt(first, 16);
-    return value >= 0x2000 && value < 0x4000;
+  // IPv6 与点分/纯数字 IP 字面量按保留网段与 2000::/3 规则判断
+  if (isIpLiteralHost(host)) {
+    return isPublicIpAddress(host);
   }
-  // 纯数字主机（十进制整数等非标准写法）拒绝；点分十进制按网段判断
-  if (/^\d+$/.test(host)) return false;
-  if (/^(\d{1,3}\.)+\d{1,3}$/.test(host)) return !isPrivateIPv4(host);
   // 环回与本地解析域名族固定拦截，避免依赖本机 hosts 指向内网；
   // 域名尾部的根点（FQDN 绝对写法）在 DNS 中等价于无点，先剥离再判断；
   // 无点主机名（intranet/redis/metadata 等）依赖本机 hosts 或搜索域解析，不属于公网主机；

@@ -4,7 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import https from 'node:https';
 import http from 'node:http';
 import { extractPageTitle } from './http-shared.js';
-import { isPublicHttpUrl } from './http-shared-ssrf.js';
+import { isPublicHttpUrl, isPublicIpAddress, isIpLiteralHost } from './http-shared-ssrf.js';
 export { toLogSourceName, jsonResponse, xmlResponse, binResponse, buildQueryString, sortedQueryString, updateQueryString, getPathname } from './http-shared.js';
 
 // 跨异步生命周期链路的日志上下文追踪器
@@ -76,11 +76,201 @@ function shouldUseNodeFetch() {
   return USE_NODE_FETCH;
 }
 
-// 公网初始地址的重定向逐跳校验：目标仍须为公网 http(s) 主机，防止公网地址 302 到内网成为 SSRF 跳板
-const MAX_REDIRECT_HOPS = 20;
-const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
+// 公网目标逐跳校验：目标须为公网 http(s) 主机（主机字符串 + DNS 全部地址校验，连接固定到已校验 IP），
+// 防止公网地址 302 到内网成为 SSRF 跳板
+export const MAX_REDIRECT_HOPS = 20;
+export const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 // 跨源跳转时移除的凭据请求头（与 fetch 规范一致）
-const CROSS_ORIGIN_REDIRECT_STRIPPED_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization']);
+export const CROSS_ORIGIN_REDIRECT_STRIPPED_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization']);
+// 3xx 跟随改写为 GET 时移除的请求体相关请求头
+export const REDIRECT_DROPPED_BODY_HEADERS = new Set(['content-type', 'content-length', 'content-language', 'content-location', 'content-encoding', 'transfer-encoding']);
+
+// 3xx 跟随的方法改写：303 的非 GET/HEAD 请求与 301/302 的 POST 请求改为 GET 并丢弃请求体
+export function shouldSwitchRedirectToGet(statusCode, method) {
+  if (statusCode === 303) return method !== 'GET' && method !== 'HEAD';
+  return (statusCode === 301 || statusCode === 302) && method === 'POST';
+}
+
+// 运行时缺少 node:dns 接口（或接口未实现）时退化为仅主机校验；其余解析失败一律拒绝
+const DNS_RUNTIME_UNAVAILABLE_CODES = new Set(['ERR_NOT_IMPLEMENTED', 'ERR_UNSUPPORTED_OPERATION', 'ERR_INVALID_ARG_TYPE']);
+
+let dnsPromisesPromise = null;
+function loadDnsPromises() {
+  if (!IS_NODE_RUNTIME) return Promise.resolve(null);
+  if (!dnsPromisesPromise) {
+    // 计算模块名避免无 Node DNS 接口的打包环境静态解析，导入失败时该运行时退化为纯主机字符串校验
+    const dnsModuleName = ['node:dns', 'promises'].join('/');
+    dnsPromisesPromise = import(dnsModuleName).then(mod => mod.default || mod).catch(() => null);
+  }
+  return dnsPromisesPromise;
+}
+
+// 已校验公网 IP 按主机登记，供固定连接的 lookup 读取；有界避免长期积累
+const PINNED_ADDRESS_LIMIT = 256;
+const pinnedAddressesByHost = new Map();
+function rememberPinnedAddresses(host, addresses) {
+  if (!addresses || addresses.length === 0) return;
+  pinnedAddressesByHost.delete(host);
+  pinnedAddressesByHost.set(host, addresses);
+  while (pinnedAddressesByHost.size > PINNED_ADDRESS_LIMIT) {
+    pinnedAddressesByHost.delete(pinnedAddressesByHost.keys().next().value);
+  }
+}
+
+// 以已校验地址列表生成 lookup 回调：options.all 返回全部记录，否则返回首个地址
+export function createPinnedLookup(addresses) {
+  const records = addresses.map(address => ({ address, family: address.includes(':') ? 6 : 4 }));
+  return (hostname, options, callback) => {
+    if (options?.all) callback(null, records);
+    else callback(null, records[0].address, records[0].family);
+  };
+}
+
+function pinnedLookup(hostname, options, callback) {
+  const addresses = pinnedAddressesByHost.get(hostname);
+  if (!addresses || addresses.length === 0) {
+    callback(new Error(`No validated public address for host: ${hostname}`));
+    return;
+  }
+  createPinnedLookup(addresses)(hostname, options, callback);
+}
+
+const pinnedNodeFetchHttpsAgent = USE_NODE_FETCH && IS_NODE_RUNTIME
+  ? new https.Agent({ keepAlive: true, keepAliveMsecs: 1000, maxSockets: 256, lookup: pinnedLookup }) : null;
+const pinnedNodeFetchHttpAgent = USE_NODE_FETCH && IS_NODE_RUNTIME
+  ? new http.Agent({ keepAlive: true, keepAliveMsecs: 1000, maxSockets: 256, lookup: pinnedLookup }) : null;
+function pinnedNodeFetchAgent(parsedUrl) {
+  const protocol = parsedUrl instanceof URL ? parsedUrl.protocol : new URL(parsedUrl).protocol;
+  return protocol === 'https:' ? pinnedNodeFetchHttpsAgent : pinnedNodeFetchHttpAgent;
+}
+
+let publicFetchAgent = null;
+let publicFetchAgentPromise = null;
+async function getPublicFetchAgent() {
+  if (!publicFetchAgentPromise) {
+    // undici 用于为 Node 原生 fetch 提供按已校验 IP 建连的连接器；不可用时降级为普通 fetch
+    const undiciName = ['und', 'ici'].join('');
+    publicFetchAgentPromise = import(undiciName)
+      .then(mod => mod.Agent || mod.default?.Agent || null)
+      .catch(() => null);
+  }
+  const AgentCtor = await publicFetchAgentPromise;
+  if (!AgentCtor) return null;
+  if (!publicFetchAgent) publicFetchAgent = new AgentCtor({ connect: { lookup: pinnedLookup } });
+  return publicFetchAgent;
+}
+
+// 解析公网 http(s) 目标：主机字符串校验通过后解析全部 A/AAAA 并逐一校验为公网地址；
+// 无 DNS 接口的运行时（如边缘 Worker）退化为主机字符串校验；返回已校验地址供连接固定
+export async function resolvePublicHttpTarget(rawUrl, role = 'URL') {
+  const targetUrl = String(rawUrl || '').trim();
+  if (!isPublicHttpUrl(targetUrl)) throw new Error(`${role} is not a public http(s) host: ${rawUrl}`);
+  const parsed = new URL(targetUrl);
+  const host = parsed.hostname.replace(/^\[|\]$/g, '');
+  if (isIpLiteralHost(host)) {
+    return { url: targetUrl, host, addresses: null };
+  }
+  const dnsPromises = await loadDnsPromises();
+  if (!dnsPromises || typeof dnsPromises.lookup !== 'function') {
+    return { url: targetUrl, host, addresses: null };
+  }
+  let records;
+  try {
+    records = await dnsPromises.lookup(host, { all: true, verbatim: true });
+  } catch (error) {
+    const code = error?.code;
+    if (!code || DNS_RUNTIME_UNAVAILABLE_CODES.has(code)) {
+      // DNS 接口不可用（边缘运行时兼容层）时保留主机字符串校验
+      return { url: targetUrl, host, addresses: null };
+    }
+    throw new Error(`${role} DNS resolution failed: ${host}`);
+  }
+  if (!Array.isArray(records) || records.length === 0) {
+    throw new Error(`${role} DNS resolution returned no address: ${host}`);
+  }
+  const addresses = records.map(record => record?.address).filter(Boolean);
+  if (addresses.length === 0 || addresses.some(address => !isPublicIpAddress(address))) {
+    throw new Error(`${role} resolves to a non-public address: ${host}`);
+  }
+  return { url: targetUrl, host, addresses };
+}
+
+// 丢弃重定向响应体：Web 流 cancel、node-fetch 流 resume，避免完整缓冲响应体占用内存
+async function discardResponseBody(response) {
+  const body = response?.body;
+  if (!body) return;
+  try {
+    if (typeof body.cancel === 'function') await body.cancel();
+    else if (typeof body.resume === 'function') body.resume();
+  } catch { /* 响应体已关闭或不可取消时忽略 */ }
+}
+
+// 按运行时选择实现发送单次请求；目标有已校验地址时把实际连接固定到该 IP
+async function sendPinnedRequest(target, init) {
+  const addresses = target.addresses?.length ? target.addresses : null;
+  if (addresses) rememberPinnedAddresses(target.host, addresses);
+  if (shouldUseNodeFetch()) {
+    const nodeFetch = (await import('node-fetch')).default;
+    return nodeFetch(target.url, { ...init, agent: addresses ? pinnedNodeFetchAgent : nodeFetchAgent });
+  }
+  if (addresses) {
+    const dispatcher = await getPublicFetchAgent();
+    if (dispatcher) return fetch(target.url, { ...init, dispatcher });
+  }
+  return fetch(target.url, init);
+}
+
+async function sendRequestRaw(url, init) {
+  if (shouldUseNodeFetch()) {
+    const nodeFetch = (await import('node-fetch')).default;
+    return nodeFetch(url, { ...init, agent: nodeFetchAgent });
+  }
+  return fetch(url, init);
+}
+
+// 面向公网 http(s) 目标的安全请求：每跳解析 DNS 校验全部地址并固定连接 IP，逐跳处理 3xx
+async function fetchPublicTarget({ url, method, headers, body, signal, followRedirects = true }) {
+  let currentUrl = url;
+  let currentMethod = method;
+  let currentHeaders = { ...headers };
+  let currentBody = body;
+  for (let hop = 0; ; hop++) {
+    const target = await resolvePublicHttpTarget(currentUrl, hop === 0 ? 'URL' : 'Redirect target');
+    const requestInit = {
+      method: currentMethod,
+      headers: currentHeaders,
+      signal,
+      redirect: 'manual',
+    };
+    if (currentBody !== undefined && currentBody !== null) requestInit.body = currentBody;
+    const response = await sendPinnedRequest(target, requestInit);
+    if (!followRedirects || !REDIRECT_STATUS_CODES.has(response.status)) return response;
+    const location = response.headers?.get?.('location');
+    if (!location) return response;
+    let nextUrl;
+    try { nextUrl = new URL(location, currentUrl).toString(); } catch { return response; }
+    if (hop >= MAX_REDIRECT_HOPS) {
+      await discardResponseBody(response);
+      throw new Error(`Too many redirects: ${currentUrl}`);
+    }
+    if (!isPublicHttpUrl(nextUrl)) {
+      await discardResponseBody(response);
+      throw new Error(`Redirect target is not a public http(s) host: ${nextUrl}`);
+    }
+    await discardResponseBody(response);
+    if (new URL(nextUrl).origin !== new URL(currentUrl).origin) {
+      currentHeaders = Object.fromEntries(Object.entries(currentHeaders).filter(([key]) =>
+        !CROSS_ORIGIN_REDIRECT_STRIPPED_HEADERS.has(key.toLowerCase())));
+    }
+    if (shouldSwitchRedirectToGet(response.status, currentMethod)) {
+      currentMethod = 'GET';
+      currentBody = undefined;
+      currentHeaders = Object.fromEntries(Object.entries(currentHeaders).filter(([key]) =>
+        !REDIRECT_DROPPED_BODY_HEADERS.has(key.toLowerCase())));
+    }
+    currentUrl = nextUrl;
+  }
+}
 
 export async function httpGet(url, options = {}) {
   return observeProbeHttp(() => httpGetBody(url, options));
@@ -132,46 +322,18 @@ async function httpGetBody(url, options = {}) {
     const cleanupSignal = linkSignal(options.signal, controller);
 
     try {
-      // 兼容iOS巨魔或旧版Node：使用node-fetch替代内置fetch
-      const nodeFetch = shouldUseNodeFetch() ? (await import('node-fetch')).default : null;
-      // 初始地址是公网 URL 时逐跳校验重定向目标；内网/自建服务地址保持原跟随行为
-      const guardRedirect = allow_redirects && isPublicHttpUrl(url);
-      let currentUrl = url;
-      let currentHeaders = { ...options.headers };
-      let response;
-      for (let hop = 0; ; hop++) {
-        const requestInit = {
+      // 公网目标统一校验并固定连接（含 DNS/IP）；禁止重定向时仍校验首个目标；内网/自建服务地址保持原行为
+      const publicTarget = isPublicHttpUrl(url);
+      const response = publicTarget
+        ? await fetchPublicTarget({
+          url, method: 'GET', headers: { ...options.headers }, signal: controller.signal, followRedirects: allow_redirects,
+        })
+        : await sendRequestRaw(url, {
           method: 'GET',
-          headers: currentHeaders,
+          headers: { ...options.headers },
           signal: controller.signal,
-          redirect: guardRedirect ? 'manual' : (allow_redirects ? 'follow' : 'manual')
-        };
-        response = nodeFetch
-          ? await nodeFetch(currentUrl, { ...requestInit, agent: nodeFetchAgent })
-          : await fetch(currentUrl, requestInit);
-        if (!guardRedirect || !REDIRECT_STATUS_CODES.has(response.status)) break;
-        const location = response.headers?.get?.('location');
-        if (!location) break;
-        let nextUrl = null;
-        try { nextUrl = new URL(location, currentUrl).toString(); } catch { break; }
-        if (!isPublicHttpUrl(nextUrl)) {
-          throw new Error(`Redirect target is not a public http(s) host: ${nextUrl}`);
-        }
-        if (hop >= MAX_REDIRECT_HOPS) throw new Error(`Too many redirects: ${currentUrl}`);
-        // 丢弃重定向响应体后请求下一跳：Web 流 cancel、node-fetch 流 resume，避免完整缓冲响应体占用内存
-        const redirectBody = response.body;
-        if (redirectBody) {
-          try {
-            if (typeof redirectBody.cancel === 'function') await redirectBody.cancel();
-            else if (typeof redirectBody.resume === 'function') redirectBody.resume();
-          } catch { /* 已关闭或不可取消时忽略 */ }
-        }
-        if (new URL(nextUrl).origin !== new URL(currentUrl).origin) {
-          currentHeaders = Object.fromEntries(Object.entries(currentHeaders).filter(([key]) =>
-            !CROSS_ORIGIN_REDIRECT_STRIPPED_HEADERS.has(key.toLowerCase())));
-        }
-        currentUrl = nextUrl;
-      }
+          redirect: allow_redirects ? 'follow' : 'manual',
+        });
 
       clearTimeout(timeoutId);
 
@@ -376,29 +538,21 @@ async function httpPostBody(url, body, options = {}) {
 
     // 处理请求头、body 和其他参数
     const { headers = {}, params, allow_redirects = true } = options;
-    const fetchOptions = {
-      method: 'POST',
-      headers: {
-        ...headers,
-      },
-      body: body,
-      signal: controller.signal
-    };
-
-    if (!allow_redirects) {
-      fetchOptions.redirect = 'manual';  // 禁止重定向
-    }
 
     try {
-      // 兼容iOS巨魔或旧版Node：使用node-fetch替代内置fetch
-      let response;
-      if (shouldUseNodeFetch()) {
-        const fetch = (await import('node-fetch')).default;
-        response = await fetch(url, { ...fetchOptions, agent: nodeFetchAgent });
-      } else {
-        // 现代浏览器环境
-        response = await fetch(url, fetchOptions);
-      }
+      // 公网目标统一校验并固定连接（含 DNS/IP，覆盖 POST 重定向与 307/308 body 保留）；禁止重定向时仍校验首个目标；内网/自建服务地址保持原行为
+      const publicTarget = isPublicHttpUrl(url);
+      const response = publicTarget
+        ? await fetchPublicTarget({
+          url, method: 'POST', headers: { ...headers }, body, signal: controller.signal, followRedirects: allow_redirects,
+        })
+        : await sendRequestRaw(url, {
+          method: 'POST',
+          headers: { ...headers },
+          body,
+          signal: controller.signal,
+          redirect: allow_redirects ? 'follow' : 'manual',
+        });
 
       clearTimeout(timeoutId);
 
@@ -621,23 +775,15 @@ async function httpGetWithStreamCheckBody(url, options, checkCallback) {
     const currentSource = sourceLogContext.getStore() || "system";
     log("info", `[${currentSource}] [流式请求] HTTP GET: ${url}`);
 
-    // 兼容iOS巨魔或旧版Node：使用node-fetch替代内置fetch
-    let response;
-    if (shouldUseNodeFetch()) {
-      const fetch = (await import('node-fetch')).default;
-      response = await fetch(url, {
+    // 公网目标复用统一校验与固定连接路径；内网/自建服务地址保持原跟随行为
+    const response = isPublicHttpUrl(url)
+      ? await fetchPublicTarget({ url, method: 'GET', headers, signal: controller.signal })
+      : await sendRequestRaw(url, {
         method: 'GET',
-        headers: headers,
+        headers,
         signal: controller.signal,
-        agent: nodeFetchAgent
+        redirect: 'follow',
       });
-    } else {
-      response = await fetch(url, {
-        method: 'GET',
-        headers: headers,
-        signal: controller.signal
-      });
-    }
 
     if (!response.ok) {
       throw new Error(`HTTP error! status: ${response.status}`);

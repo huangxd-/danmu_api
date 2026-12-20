@@ -1,8 +1,16 @@
 import http from 'node:http';
 import https from 'node:https';
 import { HttpsProxyAgent } from 'https-proxy-agent';
-import { isPublicHttpUrl } from './http-shared-ssrf.js';
 import { maskCredentialParams } from './pipeline-trace.js';
+import {
+  resolvePublicHttpTarget,
+  createPinnedLookup,
+  shouldSwitchRedirectToGet,
+  MAX_REDIRECT_HOPS,
+  REDIRECT_STATUS_CODES,
+  CROSS_ORIGIN_REDIRECT_STRIPPED_HEADERS,
+  REDIRECT_DROPPED_BODY_HEADERS,
+} from './http-util.js';
 
 // =====================
 // 5321 本地代理服务：PROXY_URL 正向代理模式中转，只转发公网 http(s) 目标
@@ -10,21 +18,20 @@ import { maskCredentialParams } from './pipeline-trace.js';
 
 export function createProxyServer() {
   return http.createServer((req, res) => {
-    try {
-      handleProxyRequest(req, res);
-    } catch (error) {
+    handleProxyRequest(req, res).catch(error => {
       console.error('[Proxy Server] Request error:', error);
+      if (res.destroyed) return;
       if (!res.headersSent) {
         res.statusCode = 500;
         res.end('Proxy Error');
       } else {
         res.destroy();
       }
-    }
+    });
   });
 }
 
-function handleProxyRequest(req, res) {
+async function handleProxyRequest(req, res) {
   // 使用 new URL 解析参数，逻辑与 url.parse 保持一致
   let reqUrlObj;
   try {
@@ -41,8 +48,12 @@ function handleProxyRequest(req, res) {
     res.end('Bad Request: Missing URL parameter');
     return;
   }
-  // 目标仅允许公网 http(s) 地址：调用方为 makeProxyUrl 包装的源 API 地址，拒绝把代理用作内网跳板
-  if (!isPublicHttpUrl(targetUrl)) {
+
+  // 目标仅允许公网 http(s) 主机，解析全部 A/AAAA 并校验实际连接 IP
+  let currentTarget;
+  try {
+    currentTarget = await resolvePublicHttpTarget(targetUrl);
+  } catch {
     console.log('[Proxy Server] Rejected target URL: not a public http(s) host');
     res.statusCode = 400;
     res.end('Bad Request: URL must point to a public host');
@@ -72,59 +83,102 @@ function handleProxyRequest(req, res) {
 
   console.log('[Proxy Server] Target URL:', maskCredentialParams(targetUrl));
 
-  const originalUrlObj = new URL(targetUrl);
-  let options = {
-    hostname: originalUrlObj.hostname,
-    port: originalUrlObj.port || (originalUrlObj.protocol === 'https:' ? 443 : 80),
-    path: originalUrlObj.pathname + originalUrlObj.search,
-    method: req.method,
-    headers: { ...req.headers } // 传递原始请求头
-  };
+  // 读取请求体（3xx 跟随重定向时按状态码规则重放或丢弃）
+  let currentMethod = req.method;
+  let currentHeaders = { ...req.headers };
+  delete currentHeaders.host;
+  let currentBody = null;
+  if (currentMethod !== 'GET' && currentMethod !== 'HEAD') {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    currentBody = Buffer.concat(chunks);
+  }
 
-  // Host 头必须被移除，以便 protocol.request 根据 options.hostname 设置正确的值
-  delete options.headers.host;
-
-  const protocol = originalUrlObj.protocol === 'https:' ? https : http;
-
-  // 处理正向代理逻辑
   if (forwardProxy) {
     // 正向代理模式：使用 HttpsProxyAgent
     console.log('[Proxy Server] Using forward proxy agent');
-    options.agent = new HttpsProxyAgent(forwardProxy);
   } else {
     // 直连模式
     console.log('[Proxy Server] No proxy configured, direct connection');
   }
 
-  const proxyReq = protocol.request(options, (proxyRes) => {
-    res.writeHead(proxyRes.statusCode, proxyRes.headers);
-    proxyRes.pipe(res, { end: true });
-  });
-
+  const forwardAgent = forwardProxy ? new HttpsProxyAgent(forwardProxy) : null;
+  let activeProxyReq = null;
   // 客户端响应连接断开时中断上游；请求体读完也会触发 req.close，不能据此取消 POST。
   res.on('close', () => {
     if (!res.writableEnded) {
       console.log('[Proxy Server] Client disconnected prematurely. Destroying upstream request.');
-      proxyReq.destroy();
+      activeProxyReq?.destroy();
     }
   });
 
-  proxyReq.on('error', (err) => {
-    // 仅忽略客户端主动断开，正常请求的上游错误仍需返回响应。
-    if (res.destroyed || req.aborted) {
-      // 只有当响应还没结束时，才打印一条 Info 级别的日志，证明熔断成功
-      if (!res.writableEnded) {
-        console.log('[Proxy Server] Upstream connection closed (expected behavior due to client interrupt).');
-      }
+  for (let hop = 0; ; hop++) {
+    const parsedTarget = new URL(currentTarget.url);
+    const protocol = parsedTarget.protocol === 'https:' ? https : http;
+    const options = {
+      hostname: currentTarget.host,
+      port: parsedTarget.port || (parsedTarget.protocol === 'https:' ? 443 : 80),
+      path: parsedTarget.pathname + parsedTarget.search,
+      method: currentMethod,
+      headers: { ...currentHeaders },
+    };
+    if (currentTarget.addresses?.length) options.lookup = createPinnedLookup(currentTarget.addresses);
+    if (forwardAgent) options.agent = forwardAgent;
+
+    const proxyRes = await new Promise((resolve, reject) => {
+      const proxyReq = protocol.request(options, resolve);
+      activeProxyReq = proxyReq;
+      proxyReq.on('error', reject);
+      if (currentBody && currentBody.length > 0) proxyReq.write(currentBody);
+      proxyReq.end();
+    });
+
+    const statusCode = proxyRes.statusCode;
+    const location = proxyRes.headers?.location;
+    if (!REDIRECT_STATUS_CODES.has(statusCode) || !location) {
+      res.writeHead(statusCode, proxyRes.headers);
+      proxyRes.pipe(res, { end: true });
       return;
     }
 
-    console.error('Proxy request error:', err);
-    if (!res.headersSent) {
-      res.statusCode = 500;
-      res.end('Proxy Error: ' + err.message);
+    let nextUrl;
+    try {
+      nextUrl = new URL(location, currentTarget.url).toString();
+    } catch {
+      res.writeHead(statusCode, proxyRes.headers);
+      proxyRes.pipe(res, { end: true });
+      return;
     }
-  });
 
-  req.pipe(proxyReq);
+    // 3xx 在代理内部跟随：逐跳校验目标公网地址与 DNS 解析结果，不把可跟随跳转交给调用方
+    if (hop >= MAX_REDIRECT_HOPS) {
+      proxyRes.resume();
+      res.statusCode = 502;
+      res.end('Proxy Error: too many redirects');
+      return;
+    }
+    let nextTarget;
+    try {
+      nextTarget = await resolvePublicHttpTarget(nextUrl, 'Redirect target');
+    } catch (error) {
+      proxyRes.resume();
+      console.log('[Proxy Server] Rejected redirect target:', maskCredentialParams(error.message));
+      res.statusCode = 502;
+      res.end('Proxy Error: redirect target is not a public host');
+      return;
+    }
+
+    proxyRes.resume();
+    if (new URL(nextUrl).origin !== new URL(currentTarget.url).origin) {
+      currentHeaders = Object.fromEntries(Object.entries(currentHeaders).filter(([key]) =>
+        !CROSS_ORIGIN_REDIRECT_STRIPPED_HEADERS.has(key.toLowerCase())));
+    }
+    if (shouldSwitchRedirectToGet(statusCode, currentMethod)) {
+      currentMethod = 'GET';
+      currentBody = null;
+      currentHeaders = Object.fromEntries(Object.entries(currentHeaders).filter(([key]) =>
+        !REDIRECT_DROPPED_BODY_HEADERS.has(key.toLowerCase())));
+    }
+    currentTarget = nextTarget;
+  }
 }

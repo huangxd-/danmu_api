@@ -692,6 +692,9 @@ test('getCommentByUrl 拒绝缺 // 或反斜杠写法的内网地址', async () 
     'http://intranet/.qq.com',
     'http://kubernetes.default.svc/x?.qq.com',
     'https://v.qq.com/x$$$https:127.0.0.1/y?.qq.com',
+    'https://example.com/x$$$tencent:http://127.0.0.1:9321/y?.qq.com',
+    'https://example.com/x$$$tencent:http://127.0.0.1:9321/y@30',
+    'https://example.com/x$$$tencent:http://127.0.0.1:9321/y@%30',
   ];
   await withMockFetch(countFetch, async () => {
     for (const url of rejectedUrls) {
@@ -733,4 +736,90 @@ test('getSegmentComment 按 URL 解析拒绝内网分段地址，custom/local �
     assert.equal(body.count, 1, `${type} 分片弹幕应正常返回`);
     assert.equal(body.comments[0].m, marker);
   }
+});
+
+test('getComment 拒绝合并串中指向内网的 source:realId 目标', async () => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  Globals.animes = [];
+  Globals.episodeIds = [];
+  Globals.episodeNum = 10001;
+  Globals.commentCache = new Map();
+  const requested = [];
+  const recordFetch = async (url) => { requested.push(String(url)); return new Response('{}', { status: 200 }); };
+  await withMockFetch(recordFetch, async () => {
+    for (const target of [
+      'https://example.com/x$$$tencent:http://127.0.0.1:9321/private',
+      'https://example.com/x$$$tencent:http://intranet/private',
+      'https://example.com/x$$$tencent:http:127.0.0.1/private',
+      'https://example.com/x$$$tencent:http://127.0.0.1:9321/private@30',
+      'https://example.com/x$$$tencent:http://127.0.0.1:9321/private@-20',
+      'https://example.com/x$$$tencent:http://127.0.0.1:9321/private@%30',
+    ]) {
+      const episode = addEpisode(target, '合并串内网目标');
+      const response = await getComment(`/api/v2/comment/${episode.id}`, 'json', false);
+      assert.equal(response.status, 400, `${target} 应被拒绝`);
+      const body = await response.json();
+      assert.equal(body.errorMessage, 'URL must point to a public host');
+    }
+  });
+  assert.deepStrictEqual(
+    requested.filter(url => /^https?:/i.test(url)),
+    [],
+    '拒绝的合并串不应产生出网请求'
+  );
+});
+
+test('getComment 合并串中的公网 source:realId 与偏移正常放行', async (t) => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  Globals.animes = [];
+  Globals.episodeIds = [];
+  Globals.episodeNum = 10001;
+  Globals.commentCache = new Map();
+  const tencent = getSourceByKey('tencent');
+  const youku = getSourceByKey('youku');
+  const originalTencentDanmu = tencent.getEpisodeDanmu;
+  const originalTencentFormat = tencent.formatComments;
+  const originalYoukuDanmu = youku.getEpisodeDanmu;
+  const originalYoukuFormat = youku.formatComments;
+  t.after(() => {
+    tencent.getEpisodeDanmu = originalTencentDanmu;
+    tencent.formatComments = originalTencentFormat;
+    youku.getEpisodeDanmu = originalYoukuDanmu;
+    youku.formatComments = originalYoukuFormat;
+  });
+  const ids = [];
+  tencent.getEpisodeDanmu = async (id) => { ids.push(`tencent:${id}`); return [{ content: 'tencent' }]; };
+  tencent.formatComments = () => [{ p: '1.00,1,16777215', m: '腾讯弹幕' }];
+  youku.getEpisodeDanmu = async (id) => { ids.push(`youku:${id}`); return [{ content: 'youku' }]; };
+  youku.formatComments = () => [{ p: '2.00,1,16777215', m: '优酷弹幕' }];
+
+  const episode = addEpisode(
+    'tencent:https://example.com/a@30$$$youku:https://example.com/b@-5',
+    '合并串公网目标'
+  );
+  const response = await getComment(`/api/v2/comment/${episode.id}`, 'json', false);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.comments.length, 2, '公网 source:realId 应正常获取并合并弹幕');
+  assert.ok(body.comments.some(item => item.m === '腾讯弹幕'));
+  assert.ok(body.comments.some(item => item.m === '优酷弹幕'));
+  assert.deepStrictEqual(ids, ['tencent:https://example.com/a', 'youku:https://example.com/b'], 'realId 偏移应剥离后传给源');
+});
+
+test('getSegmentComment 公网分段地址正常放行', async (t) => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  Globals.commentCache = new Map();
+  const tencent = getSourceByKey('tencent');
+  const received = [];
+  t.mock.method(tencent, 'getSegmentComments', async (segment) => {
+    received.push(segment.url);
+    return [{ p: '1.00,1,16777215', m: '分段弹幕' }];
+  });
+  const segment = Segment.fromJson({ type: 'qq', segment_start: 0, segment_end: 30000, url: 'https://example.com/seg@30' });
+  const response = await getSegmentComment(segment, 'json');
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.success, true);
+  assert.equal(body.count, 1);
+  assert.deepStrictEqual(received, ['https://example.com/seg@30'], '公网分段地址应传递给源处理器');
 });
