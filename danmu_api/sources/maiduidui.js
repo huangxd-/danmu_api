@@ -15,7 +15,11 @@ const WEB_SEARCH_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) A
 const WEB_SEARCH_ORIGIN = "https://www.mddcloud.com.cn";
 
 const SEARCH_RETRY_STATUS_CODES = [500, 502, 503, 504];
-const SEARCH_EMPTY_RETRY_DELAYS_MS = [750, 2250];
+// 上游会在出口/时间窗内间歇性降级为 HTTP 200 + msgType=0 + 空 searchResultList，
+// 持续约数秒到十余秒后自行恢复。退避序列覆盖约 15s，兼顾首次响应速度与恢复概率。
+const SEARCH_EMPTY_RETRY_DELAYS_MS = [600, 1400, 3000, 5000, 5000];
+// 单次搜索请求超时，避免退避重试期间被某个挂起连接拖住整个链路
+const SEARCH_REQUEST_TIMEOUT_MS = 8000;
 
 // App 协议常量（逆向自埋堆堆 Android 5.8.35，见 gl/d.java、vj/k.java）
 const APP_VERSION = "5.8.35";
@@ -132,12 +136,15 @@ class MaiduiduiSource extends BaseSource {
       const searchUrl = "https://www.mddcloud.com.cn/oweApi/search/searchAllResultNew";
 
       let data;
+      let requestCount = 0;
       const maxAttempts = SEARCH_EMPTY_RETRY_DELAYS_MS.length + 1;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
         if (attempt > 0) await new Promise(resolve => setTimeout(resolve, SEARCH_EMPTY_RETRY_DELAYS_MS[attempt - 1]));
 
+        requestCount = attempt + 1;
         const response = await httpPost(searchUrl, JSON.stringify(this.getWebSearchPayload(keyword)), {
-          headers: this.getWebSearchHeaders(keyword)
+          headers: this.getWebSearchHeaders(keyword),
+          timeout: SEARCH_REQUEST_TIMEOUT_MS
         });
 
         const status = Number(response?.statusCode ?? response?.status ?? 200);
@@ -165,10 +172,10 @@ class MaiduiduiSource extends BaseSource {
         if (hasSearchItems) break;
 
         if (attempt === maxAttempts - 1) {
-          log("info", `[maiduidui] 上游搜索返回空 searchResultList (HTTP ${status}, msgType=0)`);
+          log("info", `[maiduidui] 上游搜索连续 ${maxAttempts} 次返回空 searchResultList (HTTP ${status}, msgType=0)`);
           return [];
         }
-        log("info", `[maiduidui] 上游搜索返回空 searchResultList，${SEARCH_EMPTY_RETRY_DELAYS_MS[attempt]}ms 后重试`);
+        log("info", `[maiduidui] 上游搜索返回空 searchResultList（第 ${attempt + 1}/${maxAttempts} 次），${SEARCH_EMPTY_RETRY_DELAYS_MS[attempt]}ms 后重试`);
       }
 
       const animes = [];
@@ -197,8 +204,8 @@ class MaiduiduiSource extends BaseSource {
         }
       }
 
-      // 正常情况下输出 JSON 字符串
-      log("info", `[maiduidui] 搜索找到 ${animes.length} 个有效结果`);
+      const retryNote = requestCount > 1 ? `（空结果重试 ${requestCount - 1} 次后恢复）` : "";
+      log("info", `[maiduidui] 搜索找到 ${animes.length} 个有效结果${retryNote}`);
       return animes;
     } catch (error) {
       // 捕获请求中的错误
@@ -544,3 +551,5 @@ class MaiduiduiSource extends BaseSource {
 }
 
 export default MaiduiduiSource;
+
+export { SEARCH_EMPTY_RETRY_DELAYS_MS, SEARCH_REQUEST_TIMEOUT_MS };
