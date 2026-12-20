@@ -6,13 +6,14 @@ dotenv.config();
 
 import test from 'node:test';
 import assert from 'node:assert';
-import { extractTitleSeasonEpisode, buildSearchAnimeUrl, matchSeason, matchAniAndEp, fallbackMatchAniAndEp, resolveTitlePreference, filterSameEpisodeTitle, buildBangumiData, resolveEpisodeCount, applyEpisodeTitleFilter, filterEpisodesByTitle, withAvailableEpisodeCount, buildMatchScoring, getComment } from '../../apis/dandan-api.js';
+import { extractTitleSeasonEpisode, buildSearchAnimeUrl, matchSeason, matchAniAndEp, fallbackMatchAniAndEp, resolveTitlePreference, filterSameEpisodeTitle, buildBangumiData, resolveEpisodeCount, applyEpisodeTitleFilter, filterEpisodesByTitle, withAvailableEpisodeCount, buildMatchScoring, getComment, getCommentByUrl, getSegmentComment } from '../../apis/dandan-api.js';
 import { getSearchCache, setSearchCache, addEpisode } from '../../utils/cache-util.js';
 import { addFavorite, removeFavorite, saveFavorites } from '../../utils/favorite-util.js';
 import { Globals, globals } from '../../configs/globals.js';
 import { normalizeTitleForMatch } from '../../utils/common-util.js';
 import { getSourceByKey } from '../../sources/registry.js';
-import { urlPrefix } from '../helpers/context.js';
+import { urlPrefix, withMockFetch } from '../helpers/context.js';
+import { Segment } from '../../models/dandan-model.js';
 
 test('buildSearchAnimeUrl should preserve special characters in keyword', async () => {
     const searchUrl = buildSearchAnimeUrl(`${urlPrefix}/api/v2/match`, 'Love & Death', 1, 2);
@@ -678,4 +679,58 @@ test('getComment 合并弹幕标签保留韩剧TV显示标签', async (t) => {
   const body = await response.json();
 
   assert.deepEqual(body.comments.map(item => item.p.split(',')[3]), ['[极速版]', '[migu]']);
+});
+test('getCommentByUrl 拒绝缺 // 或反斜杠写法的内网地址', async () => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  Globals.commentCache = new Map();
+  let fetches = 0;
+  const countFetch = async () => { fetches += 1; return new Response('{}', { status: 200 }); };
+  const rejectedUrls = [
+    'https:127.0.0.1/x?.qq.com',
+    'http:/127.0.0.1/x?.qq.com',
+    String.raw`http:\127.0.0.1\x?.qq.com`,
+    'http://intranet/.qq.com',
+    'http://kubernetes.default.svc/x?.qq.com',
+    'https://v.qq.com/x$$$https:127.0.0.1/y?.qq.com',
+  ];
+  await withMockFetch(countFetch, async () => {
+    for (const url of rejectedUrls) {
+      const response = await getCommentByUrl(url, 'json', false);
+      assert.equal(response.status, 400, `${url} 应被拒绝`);
+      const body = await response.json();
+      assert.equal(body.errorMessage, 'URL must point to a public host');
+    }
+  });
+  assert.equal(fetches, 0, '拒绝的地址不应产生出网请求');
+});
+
+test('getSegmentComment 按 URL 解析拒绝内网分段地址，custom/local 纯 ID 放行', async (t) => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  Globals.commentCache = new Map();
+  let fetches = 0;
+  const countFetch = async () => { fetches += 1; return new Response('{}', { status: 200 }); };
+  await withMockFetch(countFetch, async () => {
+    for (const url of ['http:/127.0.0.1/x', 'http://intranet/x', 'http://kubernetes.default.svc/api']) {
+      const segment = Segment.fromJson({ type: 'qq', segment_start: 0, segment_end: 30000, url });
+      const response = await getSegmentComment(segment, 'json');
+      assert.equal(response.status, 400, `${url} 应被拒绝`);
+      const body = await response.json();
+      assert.equal(body.errorMessage, 'URL must point to a public host');
+    }
+  });
+  assert.equal(fetches, 0, '拒绝的地址不应产生出网请求');
+
+  const custom = getSourceByKey('custom');
+  const local = getSourceByKey('local');
+  t.mock.method(custom, 'getEpisodeSegmentDanmu', async () => [{ p: '1,1,16777215', m: 'custom 弹幕' }]);
+  t.mock.method(local, 'getEpisodeSegmentDanmu', async () => [{ p: '2,1,16777215', m: 'local 弹幕' }]);
+  for (const [type, marker] of [['custom', 'custom 弹幕'], ['local', 'local 弹幕']]) {
+    const segment = Segment.fromJson({ type, segment_start: 0, segment_end: 30000, url: '12345' });
+    const response = await getSegmentComment(segment, 'json');
+    assert.equal(response.status, 200, `${type} 纯 ID 不应被 SSRF 校验拦截`);
+    const body = await response.json();
+    assert.equal(body.success, true);
+    assert.equal(body.count, 1, `${type} 分片弹幕应正常返回`);
+    assert.equal(body.comments[0].m, marker);
+  }
 });

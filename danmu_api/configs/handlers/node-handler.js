@@ -28,10 +28,12 @@ export class NodeHandler extends BaseHandler {
     let updated = false;
 
     try {
-      // 特殊处理 BLOCKED_WORDS：对值添加双引号并对反斜杠进行转义
       let processedValue = value;
-      if (key === 'BLOCKED_WORDS') {
-        // 如果值不是以双引号开头和结尾，则添加双引号
+      if (/[\r\n]/.test(String(processedValue))) {
+        // 多行值（如 AI_MATCH_PROMPT）按 JSON 字符串写入，换行在 .env 中保持单行、读回时还原
+        processedValue = JSON.stringify(String(processedValue).replace(/\r\n?/g, '\n'));
+      } else if (key === 'BLOCKED_WORDS') {
+        // BLOCKED_WORDS 的值可能含逗号等，加双引号包裹
         if (!processedValue.startsWith('"') && !processedValue.endsWith('"')) {
           processedValue = `"${processedValue}"`;
         }

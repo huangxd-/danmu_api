@@ -402,10 +402,18 @@ function normalizeTitleForEngine(title) {
     return normTitle;
 }
 
-// 同一标题在集数对齐与候选比对中会被反复清洗，按原文缓存结果
+// 同一标题在集数对齐与候选比对中会被反复清洗，按原文缓存结果；
+// 请求携带的标题集合不设上界，超限清空避免缓存随长期运行无限增长
 const cleanTextCache = new Map();
+const CLEAN_TEXT_CACHE_MAX = 2000;
 // 相似度比对中同一集标题会随偏移枚举被反复比较，按原文缓存清洗结果
 const similarityTitleCache = new Map();
+const SIMILARITY_TITLE_CACHE_MAX = 2000;
+
+function putBoundedCache(cache, maxSize, key, value) {
+    if (cache.size >= maxSize) cache.clear();
+    cache.set(key, value);
+}
 
 /**
  * 通用文本清洗
@@ -442,7 +450,7 @@ export function cleanText(text) {
     clean = clean.replace(RegexStore.Clean.PUNCTUATION, ' ');
     clean = clean.replace(/{{DOT}}/g, '.');
     const result = clean.replace(RegexStore.Clean.WHITESPACE, ' ').toLowerCase().trim();
-    cleanTextCache.set(text, result);
+    putBoundedCache(cleanTextCache, CLEAN_TEXT_CACHE_MAX, text, result);
     return result;
 }
 
@@ -480,7 +488,7 @@ function cleanTitleForSimilarity(text) {
     clean = clean.replace(RegexStore.Clean.LONE_VER_CHAR,       '');
     clean = clean.replace(RegexStore.Clean.NON_ALPHANUM_CN,     '');
     const result = clean.toLowerCase();
-    similarityTitleCache.set(text, result);
+    putBoundedCache(similarityTitleCache, SIMILARITY_TITLE_CACHE_MAX, text, result);
     return result;
 }
 
@@ -3775,7 +3783,7 @@ export function mergeDanmakuList(listA, listB) {
  * @param {Array<string>}        realIds        - 对应的 ID 数组（仅用于日志）
  * @param {number}               [minMatchRatio=0.8]    - 最小匹配率阈值
  * @param {number}               [offsetThreshold=1]    - 最小触发偏移阈值（秒）
- * @returns {Array<Array<Object>>} 对齐后的各源弹幕数组（原地修改并返回）
+ * @returns {Array<Array<Object>>} 对齐后的各源弹幕数组（发生对齐的源替换为新数组，弹幕对象不原地改动）
  */
 export function alignSourceTimelines(results, sourceNames, realIds, minMatchRatio = 0.8, offsetThreshold = 1) {
     const dandanIndex = sourceNames.indexOf('dandan');
@@ -3839,18 +3847,20 @@ export function alignSourceTimelines(results, sourceNames, realIds, minMatchRati
 
         log("info", `[merge][aligntimeline] ${sourceName}:${realIds[idx]} 应用偏移 ${bestOffset}s (获 ${maxCount} 票)`);
 
-        // 将偏移量应用到该源所有弹幕（支持三种时间戳格式的原地修改）
-        parsedCache.forEach(({ danmu, time }) => {
+        // 对齐后的弹幕生成新对象（同一弹幕数组可能被并发合并请求复用，原地改 p/t/progress 会串改复用方的数据）
+        results[idx] = parsedCache.map(({ danmu, time }) => {
             const targetTime = Math.max(0, time - bestOffset);
-            if (typeof danmu.p === 'string') {
-                danmu.p = danmu.p.replace(/^[^,]+(?=,)/, targetTime.toFixed(2));
+            const aligned = { ...danmu };
+            if (typeof aligned.p === 'string') {
+                aligned.p = aligned.p.replace(/^[^,]+(?=,)/, targetTime.toFixed(2));
             }
-            if (danmu.t != null) {
-                danmu.t = targetTime;
+            if (aligned.t != null) {
+                aligned.t = targetTime;
             }
-            if (typeof danmu.progress === 'number') {
-                danmu.progress = Math.round(targetTime * 1000);
+            if (typeof aligned.progress === 'number') {
+                aligned.progress = Math.round(targetTime * 1000);
             }
+            return aligned;
         });
     });
 

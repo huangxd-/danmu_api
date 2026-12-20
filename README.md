@@ -863,6 +863,7 @@ npm run watermark:verify -- --secret '你的密钥' --resource 'comment:10001' -
 │       ├── favorite-schedule-util.js # 定时刷新的校验、时间计算与调度工具
 │       ├── favorite-util.js    # 永久收藏缓存的匹配、增删、刷新及序列化工具
 │       ├── hanjutv-util.js     # 韩剧tv加解密工具
+│       ├── http-shared-ssrf.js # 弹幕地址公网校验（Node 与 Forward 共用，拒绝环回/内网/保留网段）
 │       ├── http-util.js        # 请求工具
 │       ├── imdb-util.js        # IMDB API请求工具
 │       ├── local-redis-util.js # 本地redis工具
@@ -874,6 +875,7 @@ npm run watermark:verify -- --secret '你的密钥' --resource 'comment:10001' -
 │       ├── nipaplay-util.js    # NipaPlay 中转弹弹play服务端工具
 │       ├── offset-util.js      # 弹幕偏移工具
 │       ├── pipeline-trace.js   # 请求级追踪与接口详情记录
+│       ├── proxy-server-util.js # 5321 本地代理服务（目标公网校验与正向代理中转）
 │       ├── redis-util.js       # redis工具
 │       ├── remote-title-mapping-util.js # 远程剧名映射下载、缓存与定时刷新工具
 │       ├── server-listen-util.js # IPv4/IPv6 双栈监听与 IPv4 回退工具

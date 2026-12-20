@@ -377,7 +377,9 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
     }
     if (isLocalDanmuUpload) return handleLocalDanmuUpload(req);
     if (isLocalDanmuList) return handleLocalDanmuList();
-    const key = decodeURIComponent(localResourceMatch[1]);
+    // 非法 percent 编码解码失败时保留原文，按未匹配的资源键返回未找到
+    let key = localResourceMatch[1];
+    try { key = decodeURIComponent(key); } catch { /* 保留原文 */ }
     if (method === 'GET') return handleLocalDanmuGet(key);
     if (method === 'PATCH') return handleLocalDanmuUpdate(req, key);
     return handleLocalDanmuDelete(key);
@@ -583,8 +585,17 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
  if (path.startsWith("/api/v2/segmentcomment") && method === "POST") {
     try {
       const queryFormat = url.searchParams.get('format');
-      // 从请求体获取segment数据
-      const requestBody = await req.json();
+      // 从请求体获取segment数据，请求体为空或不是合法 JSON 都按入参错误返回 400
+      let requestBody;
+      try {
+        requestBody = await req.json();
+      } catch (e) {
+        log("error", "[system] [server] Invalid JSON in request body for segment");
+        return jsonResponse(
+          { errorCode: 400, success: false, errorMessage: "Invalid JSON in request body" },
+          400
+        );
+      }
       let segment;
 
       // 尝试解析JSON
