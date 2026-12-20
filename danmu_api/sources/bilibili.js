@@ -2,7 +2,8 @@ import BaseSource from './base.js';
 import { globals } from '../configs/globals.js';
 import { log } from "../utils/log-util.js";
 import { httpGet, httpGetWithStreamCheck } from "../utils/http-util.js";
-import { parseDanmakuBase64, md5, convertToAsciiSum, decodeHtmlEntities } from "../utils/codec-util.js";
+import { parseDanmakuBase64, base64ToBytes, md5, convertToAsciiSum, decodeHtmlEntities } from "../utils/codec-util.js";
+import { importSourceDanAny } from "../utils/dan-any.js";
 import { generateValidStartDate } from "../utils/time-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { titleMatches, titleDecisionMeta, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle, extractEpisodeNumberFromTitle, withDubVersionLabel, stripDubVersionLabel, normalizeTitleForMatch, formatDubVersionTitle } from "../utils/common-util.js";
@@ -1212,7 +1213,25 @@ export default class BilibiliSource extends BaseSource {
       // 处理响应数据并返回 contents 格式的弹幕
       let contents = [];
       if (response && response.data) {
-        contents = parseDanmakuBase64(response.data);
+        let parsed = null;
+        try {
+          parsed = await importSourceDanAny('dan_any.adapter.bili-pb', base64ToBytes(response.data), {
+            extractLikes: true,
+            preserveGradient: true,
+            rawRecordMapper: ({ record, positionMs, mode, color, text, like, colorV2 }) => ({
+              id: record.id,
+              progress: positionMs,
+              mode,
+              color,
+              content: text,
+              like_num: like ?? 0,
+              ...(colorV2 ? { color_v2: colorV2 } : {}),
+            }),
+          });
+        } catch (error) {
+          log("warn", `[bilibili] dan-any bili-pb 解析失败，回退内置解析: ${error?.message || error}`);
+        }
+        contents = parsed ?? parseDanmakuBase64(response.data);
       }
 
       // 读取 URL Hash 中注入的元数据，就地执行区间截取与无缝时间轴拼接

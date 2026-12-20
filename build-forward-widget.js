@@ -10,7 +10,11 @@ const customPolyfillContent = fs.readFileSync('forward/custom-polyfill.js', 'utf
 const optionalModules = {
   'danmu_api/utils/dan-any.js': `
     export const danAnyFormats = [];
-    export function convertDanAny() { return null; }
+    export const danAnyFormatCatalog = [];
+    export function getDanAnyBackend() { return null; }
+    export async function parseDanAny() { return null; }
+    export async function importSourceDanAny() { return null; }
+    export async function convertDanAny() { return null; }
   `,
   'danmu_api/utils/bangumi-data-util.js': `
     export async function searchBangumiData() { return []; }
@@ -96,7 +100,7 @@ try {
     logLevel: 'silent',
   });
   const forbiddenInputs = Object.keys(result.metafile.inputs).filter(filename =>
-    filename === 'danmu_api/utils/http-util.js' || /node_modules\/(?:pako|node-fetch)\//.test(filename));
+    filename === 'danmu_api/utils/http-util.js' || /node_modules\/(?:pako|node-fetch|@ani-uni\/dan-any|@dan-uni\/dan-any)\//.test(filename));
   const externalImports = Object.values(result.metafile.outputs).flatMap(output => output.imports.filter(entry => entry.external));
   if (forbiddenInputs.length || externalImports.length) {
     throw new Error(`Unexpected Forward dependencies: ${JSON.stringify({ forbiddenInputs, externalImports })}`);

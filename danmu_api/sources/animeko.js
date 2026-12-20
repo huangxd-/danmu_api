@@ -971,6 +971,14 @@ export default class AnimekoSource extends BaseSource {
     return this.getEpisodeDanmu(url);
   }
 
+  buildDanAnyPayload(comments) {
+    return {
+      adapterId: 'dan_any.adapter.animeko-json',
+      payload: { danmakuList: comments },
+      options: { platformTag: 'animeko', extractLikes: false },
+    };
+  }
+
   /**
    * 格式化弹幕为标准格式
    * @param {Array} comments 原始弹幕数据

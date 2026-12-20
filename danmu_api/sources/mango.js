@@ -733,6 +733,14 @@ export default class MangoSource extends BaseSource {
     }
   }
 
+  buildDanAnyPayload(comments) {
+    return {
+      adapterId: 'dan_any.adapter.mgtv-json',
+      payload: { status: 0, data: { items: comments } },
+      options: { platformTag: 'imgo', extractLikes: true, preserveGradient: true },
+    };
+  }
+
   formatComments(comments) {
     return comments.map(item => {
       const content = {

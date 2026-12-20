@@ -537,6 +537,14 @@ export default class BahamutSource extends BaseSource {
     return this.getEpisodeDanmu(segment.url);
   }
 
+  buildDanAnyPayload(comments) {
+    return {
+      adapterId: 'dan_any.adapter.baha-json',
+      payload: { data: { danmu: comments, totalCount: comments.length } },
+      options: { platformTag: 'bahamut', extractLikes: false },
+    };
+  }
+
   formatComments(comments) {
     const positionToMode = { 0: 1, 1: 5, 2: 4 };
     return comments.map(c => ({

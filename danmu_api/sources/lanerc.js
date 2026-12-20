@@ -361,6 +361,14 @@ export default class LanercSource extends BaseSource {
     return this.getEpisodeDanmu(segment?.url || '');
   }
 
+  buildDanAnyPayload(comments) {
+    return {
+      adapterId: 'dan_any.adapter.lanerc-json',
+      payload: { old_barrages: [], new_barrages: comments },
+      options: { platformTag: 'lanerc', extractLikes: false },
+    };
+  }
+
   formatComments(comments) {
     if (!Array.isArray(comments)) return [];
     const modeMap = { 0: 1, 1: 5, 2: 4 };

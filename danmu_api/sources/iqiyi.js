@@ -3,6 +3,7 @@ import { log, recordProbeIncomplete } from "../utils/log-util.js";
 import { buildQueryString, httpGet} from "../utils/http-util.js";
 import { printFirst200Chars, titleMatches, normalizeTitleForMatch, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle, extractEpisodeNumberFromTitle, extractAnimeTitle, withDubVersionLabel, formatDubVersionTitle } from "../utils/common-util.js";
 import { md5, convertToAsciiSum, decodeHtmlEntities, base64ToBytes, decompressBrotli, utf8BytesToString } from "../utils/codec-util.js";
+import { importSourceDanAny } from "../utils/dan-any.js";
 import { generateValidStartDate } from "../utils/time-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { globals } from '../configs/globals.js';
@@ -1064,9 +1065,35 @@ export default class IqiyiSource extends BaseSource {
 
       const compressed = base64ToBytes(response.data);
       const payload = await this._decompressBrotli(compressed);
+      const isXml = payload[0] === 60;
+      const xmlText = isXml ? utf8BytesToString(payload) : null;
 
-      if (payload[0] === 60) {
-        return this._parseIqiyiXmlDanmu(utf8BytesToString(payload));
+      try {
+        const parsed = await importSourceDanAny(
+          isXml ? 'dan_any.adapter.iqiyi-xml' : 'dan_any.adapter.iqiyi-pb',
+          payload,
+          {
+            extractLikes: true,
+            preserveGradient: true,
+            rawRecordMapper: ({ time, mode, color, text, like, colorV2 }) => ({
+              content: text,
+              showTime: String(time),
+              color: color.toString(16).padStart(6, '0'),
+              ct: mode,
+              like: like ?? 0,
+              ...(colorV2 ? { color_v2: colorV2 } : {}),
+            }),
+          },
+        );
+        if (parsed !== null && (parsed.length > 0 || !isXml || !xmlText.includes('<content>'))) {
+          return parsed;
+        }
+      } catch (error) {
+        log("warn", `[iqiyi] dan-any ${isXml ? 'iqiyi-xml' : 'iqiyi-pb'} 解析失败，回退内置解析: ${error?.message || error}`);
+      }
+
+      if (isXml) {
+        return this._parseIqiyiXmlDanmu(xmlText);
       }
 
       return this._parseIqiyiProtoDanmu(payload);
@@ -1203,10 +1230,12 @@ export default class IqiyiSource extends BaseSource {
           content: "",
       };
       content.timepoint = parseFloat(item["showTime"]);
+      content.ct = item["ct"] || 1;
       content.color = parseInt(item["color"], 16);
       content.content = decodeHtmlEntities(item["content"]);
       content.size = 25;
       content.like = item["like"];
+      if (item["color_v2"]) content.color_v2 = item["color_v2"];
       return content;
     });
   }

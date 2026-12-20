@@ -767,14 +767,13 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
 
   log("info", `[system] [danmu] [format] Using format: ${format}`);
 
-  // 兼容旧格式转换
   if (format === 'xml') {
     try {
-      const xmlData = convertDanmuToXml(watermarkedData);
+      const convertedXml = await convertDanAny(watermarkedData, 'xml', globals.envs);
+      const xmlData = convertedXml?.type === 'xml' ? convertedXml.data : convertDanmuToXml(watermarkedData);
       return xmlResponse(xmlData);
     } catch (error) {
       log("error", `[system] [danmu] Failed to convert to XML: ${error.message}`);
-      // 转换失败时回退到 JSON
       return jsonResponse(watermarkedData);
     }
   } else if (format === 'json') return jsonResponse(watermarkedData);
@@ -783,7 +782,7 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
   try {
     converted = await convertDanAny(watermarkedData, format, globals.envs);
   } catch (error) {
-    if (format !== 'ass') throw error;
+    if (format !== 'ass' && format !== 'generic.ass') throw error;
     log('error', `[system] [danmu] Failed to convert to ASS: ${error.message}`);
     return jsonResponse(watermarkedData);
   }
@@ -792,6 +791,9 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
   });
   if (converted?.type === 'json') return jsonResponse(converted.data);
   if (converted?.type === 'xml') return xmlResponse(converted.data);
+  if (converted?.type === 'text') return new Response(converted.data, {
+    headers: { 'Content-Type': converted.contentType || 'text/plain; charset=utf-8', 'Access-Control-Allow-Origin': '*' }
+  });
   if (converted?.type === 'binary') return binResponse(converted.data, converted.filename);
 
   // 默认返回 JSON

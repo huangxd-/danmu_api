@@ -67,7 +67,7 @@ test('ASS endpoints render cached data with current env settings and preserve se
     const response = await request(endpoint + '?format=ass', { ASS_FONT_NAME: name, ASS_FONT_SIZE: size });
     assert.equal(response.headers.get('content-type'), 'text/x-ssa; charset=utf-8');
     assert.equal(response.headers.get('content-disposition'), null);
-    assert.ok((await response.text()).includes(`Style: F1,${name},${size},`));
+    assert.ok((await response.text()).includes(`Style: Default,${name},${size},`));
   }
   const styled = await request(endpoint + '?format=ass', {
     ASS_FONT_NAME: 'Styled Font', ASS_FONT_SIZE: '40', ASS_BOLD: 'true',
@@ -75,7 +75,7 @@ test('ASS endpoints render cached data with current env settings and preserve se
   });
   const styledText = await styled.text();
   assert.match(styledText, /PlayResX: 1280\nPlayResY: 720/);
-  assert.match(styledText, /Style: F1,Styled Font,27,/);
+  assert.match(styledText, /Style: Default,Styled Font,27,/);
   assert.match(styledText, /,1,0,0,0,100,100,0,0,1,2.667,0,7,0,0,0,0$/m);
   assert.equal(fetches, 1);
   const fromUrl = await request('/api/v2/comment?url=https://www.iqiyi.com/v_ass_test.html', { DANMU_OUTPUT_FORMAT: 'ass' });
@@ -110,7 +110,7 @@ for (const [encoding, encode] of localDanmuEncodings) {
     const file = form.get('file');
     const uploadedBytes = Buffer.from(await file.arrayBuffer());
     assert.deepEqual(uploadedBytes, fileBytes);
-    assert.deepEqual(parseLocalDanmu(uploadedBytes, file.name), localDanmuExpected);
+    assert.deepEqual(await parseLocalDanmu(uploadedBytes, file.name), localDanmuExpected);
   });
 }
 test('ordinary JSON request bodies retain multibyte characters across chunks', async () => {

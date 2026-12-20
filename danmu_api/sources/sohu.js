@@ -567,6 +567,18 @@ export default class SohuSource extends BaseSource {
     }
   }
 
+  buildDanAnyPayload(comments) {
+    return {
+      adapterId: 'dan_any.adapter.sohu-json',
+      payload: { info: { comments } },
+      options: {
+        platformTag: 'sohu',
+        extractLikes: true,
+        ...(globals.convertColor === 'color' ? { overrideColor: 16777215 } : {}),
+      },
+    };
+  }
+
   formatComments(comments) {
     return comments.map(comment => {
       try {
