@@ -4272,7 +4272,11 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
       inputs: { resourceKey: localResource.resourceKey },
       outputs: { count: localComments.length },
     });
-    return formatDanmuResponse(buildDanmuResponse({ count: localComments.length, comments: localComments }, null), queryFormat);
+    return formatDanmuResponse(
+      buildDanmuResponse({ count: localComments.length, comments: localComments }, null),
+      queryFormat,
+      { resourceKey: `local:${localResource.resourceKey}` }
+    );
   }
   phase('弹幕·本地弹幕', {
     status: segmentFlag ? 'skip' : 'miss',
@@ -4314,7 +4318,7 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
       status: 'hit', reason: '弹幕缓存命中，直接返回缓存内容',
       inputs: { cacheKey }, outputs: { count: cachedComments.length },
     });
-    return formatDanmuResponse(responseData, queryFormat);
+    return formatDanmuResponse(responseData, queryFormat, { resourceKey: `comment:${commentId}` });
   }
 
   recordConfigEffect('COMMENT_CACHE_MINUTES', {
@@ -4548,7 +4552,7 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
     inputs: { format: queryFormat || 'json', segment: segmentFlag },
     outputs: { count: danmus.length, duration: responseDuration },
   });
-  return formatDanmuResponse(responseData, queryFormat);
+  return formatDanmuResponse(responseData, queryFormat, { resourceKey: `comment:${commentId}` });
 }
 
 // Extracted function for GET /api/v2/comment?url=xxx or /api/v2/extcomment?url=xxx
@@ -4598,7 +4602,11 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
         inputs: { url: maskCredentialParams(videoUrl) },
         outputs: { count: localComments.length },
       });
-      return formatDanmuResponse(buildDanmuResponse({ count: localComments.length, comments: localComments }, null), queryFormat);
+      return formatDanmuResponse(
+        buildDanmuResponse({ count: localComments.length, comments: localComments }, null),
+        queryFormat,
+        { resourceKey: `local:${key}` }
+      );
     }
 
     // 验证URL格式
@@ -4651,7 +4659,9 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
         status: 'hit', reason: '弹幕缓存命中，直接返回缓存内容',
         inputs: { cacheKey }, outputs: { count: cachedComments.length },
       });
-      return formatDanmuResponse(responseData, queryFormat);
+      return formatDanmuResponse(responseData, queryFormat, {
+        resourceKey: stripLinkOffset(videoUrl).cleanUrl,
+      });
     }
 
     recordConfigEffect('COMMENT_CACHE_MINUTES', {
@@ -4758,7 +4768,7 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
       inputs: { format: queryFormat || 'json' },
       outputs: { count: danmus.length },
     });
-    return formatDanmuResponse(responseData, queryFormat);
+    return formatDanmuResponse(responseData, queryFormat, { resourceKey: cleanUrl });
   } catch (error) {
     // 处理异常
     log("error", `[system] [LogVar-API] Failed to process comment by URL request: ${error.message}`);
@@ -4822,7 +4832,9 @@ export async function getSegmentComment(segment, queryFormat) {
         status: 'hit', reason: '分段弹幕缓存命中',
         inputs: { cacheKey }, outputs: { count: cachedComments.length },
       });
-      return formatDanmuResponse(responseData, queryFormat);
+      return formatDanmuResponse(responseData, queryFormat, {
+        resourceKey: `${platform}:${stripLinkOffset(url).cleanUrl}`,
+      });
     }
 
     phase('分段弹幕·缓存查询', {
@@ -4908,7 +4920,9 @@ export async function getSegmentComment(segment, queryFormat) {
       inputs: { format: queryFormat || 'json' },
       outputs: { count: danmus.length },
     });
-    return formatDanmuResponse(responseData, queryFormat);
+    return formatDanmuResponse(responseData, queryFormat, {
+      resourceKey: `${platform}:${stripLinkOffset(url).cleanUrl}`,
+    });
   } catch (error) {
     // 处理异常
     log("error", `[system] [segmentcomment] Failed to process segment comment request: ${error.message}`);
