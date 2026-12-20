@@ -23,7 +23,7 @@ export class Envs {
   static sensitiveKeys = new Set();
 
   // 允许在值中写入 # 等 dotenv 视为注释字符的变量；读取时绕过 dotenv 截断以保留完整内容。加密变量按掩码写入预览集合，原始值仅供运行期使用与日志脱敏。
-  static RAW_ENV_KEYS = new Set(['ADMIN_TOKEN', 'AI_API_KEY', 'AI_MATCH_PROMPT', 'ANIME_TITLE_FILTER', 'AUTO_MATCH_MAPPING_TABLE', 'BLOCKED_WORDS', 'BILIBILI_COOKIE', 'COLOR_POOL', 'CUSTOM_MERGE_RULES', 'CUSTOM_SOURCE_API_URL', 'DANDANPLAY_ACCOUNT', 'DANDANPLAY_PASSWORD', 'DANMU_OFFSET', 'DANMU_PUSH_URL', 'DEPLOY_PLATFROM_ACCOUNT', 'DEPLOY_PLATFROM_PROJECT', 'DEPLOY_PLATFROM_TOKEN', 'DOUBAN_COOKIE', 'EPISODE_TITLE_FILTER', 'IP_BLACKLIST', 'LOCAL_REDIS_URL', 'OTHER_SERVER', 'PROXY_URL', 'TITLE_MAPPING_TABLE', 'TITLE_NOISE_FILTER', 'TITLE_PLATFORM_MAP', 'TMDB_API_KEY', 'TOKEN', 'UPSTASH_REDIS_REST_TOKEN', 'UPSTASH_REDIS_REST_URL', 'VOD_SERVERS']);
+  static RAW_ENV_KEYS = new Set(['ADMIN_TOKEN', 'AI_API_KEY', 'AI_MATCH_PROMPT', 'ANIME_TITLE_FILTER', 'AUTO_MATCH_MAPPING_TABLE', 'BLOCKED_WORDS', 'BILIBILI_COOKIE', 'COLOR_POOL', 'CUSTOM_MERGE_RULES', 'CUSTOM_SOURCE_API_URL', 'DANDANPLAY_ACCOUNT', 'DANDANPLAY_PASSWORD', 'DANMU_OFFSET', 'DANMU_PUSH_URL', 'DANMU_WATERMARK_SECRET', 'DANMU_WATERMARK_TEXT', 'DEPLOY_PLATFROM_ACCOUNT', 'DEPLOY_PLATFROM_PROJECT', 'DEPLOY_PLATFROM_TOKEN', 'DOUBAN_COOKIE', 'EPISODE_TITLE_FILTER', 'IP_BLACKLIST', 'LOCAL_REDIS_URL', 'OTHER_SERVER', 'PROXY_URL', 'TITLE_MAPPING_TABLE', 'TITLE_NOISE_FILTER', 'TITLE_PLATFORM_MAP', 'TMDB_API_KEY', 'TOKEN', 'UPSTASH_REDIS_REST_TOKEN', 'UPSTASH_REDIS_REST_URL', 'VOD_SERVERS']);
 
   static VOD_ALLOWED_PLATFORMS = ['qiyi', 'bilibili1', 'imgo', 'youku', 'qq', 'migu', 'sohu', 'leshi', 'xigua', 'maiduidui', 'aiyifan']; // vod允许的播放平台
   static ALLOWED_PLATFORMS = ['qiyi', 'bilibili1', 'imgo', 'youku', 'qq', 'migu', 'renren', 'hanjutv', 'sohu', 'leshi', 'xigua', 'maiduidui', 'aiyifan', 'hongguo', 'dandan', 'bahamut', 'animeko', 'lanerc', '5dm', 'custom']; // 全部源允许的播放平台
@@ -156,7 +156,10 @@ export class Envs {
       if (!key) continue;
       let value = trimmed.slice(eq + 1).trim();
       if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
-        value = value.slice(1, -1);
+        let parsed = null;
+        try { parsed = JSON.parse(value); } catch { parsed = null; }
+        // 多行值写入时转义为 JSON 字符串，读回还原换行；其余双引号值保持去引号的原文
+        value = typeof parsed === 'string' && parsed.includes('\n') ? parsed : value.slice(1, -1);
       }
       result[key] = value;
     }
@@ -202,7 +205,7 @@ export class Envs {
    * @returns {Array} 服务器列表
    */
   static resolveVodServers() {
-    const vodServersConfig = this.get('VOD_SERVERS', '', 'string');
+    const vodServersConfig = this.get('VOD_SERVERS', '', 'string', true);
 
     if (!vodServersConfig || vodServersConfig.trim() === '') {
       return [];
@@ -462,10 +465,9 @@ export class Envs {
    * @returns {Array} IP 黑名单规则列表
    */
   static resolveIpBlacklist() {
-    const rawList = this.get('IP_BLACKLIST', '', 'string', false).trim();
+    const rawList = this.get('IP_BLACKLIST', '', 'string', true).trim();
 
     if (!rawList) {
-      this.accessedEnvVars.set('IP_BLACKLIST', []);
       return [];
     }
 
@@ -514,8 +516,6 @@ export class Envs {
         console.warn(`Invalid IP_BLACKLIST entry: ${entry}, skipped.`);
       }
     }
-
-    this.accessedEnvVars.set('IP_BLACKLIST', entries);
 
     return rules;
   }
@@ -750,6 +750,9 @@ export class Envs {
       'GRADIENT_CHANCE': { category: 'danmu', type: 'number', min: 0, max: 100, description: '渐变色弹幕概率（CONVERT_COLOR为color时生效），单位百分比 0-100，默认 0，弹幕按此概率从渐变色带取色（随出现时间平滑流转），0 表示关闭', accessor: 'gradientChance' },
       'GRADIENT_COLORS': { category: 'danmu', type: 'text', description: '渐变色带（CONVERT_COLOR为color时生效），可填皮肤名：bilibili(默认)/sweet/cyber/sunset/ocean/mint/rainbow，或十进制颜色值逗号分隔（至少2个）', accessor: 'gradientColors' },
       'LIKE_SWITCH': { category: 'danmu', type: 'boolean', description: '弹幕点赞数显示开关，默认开启', accessor: 'likeSwitch' },
+      'DANMU_WATERMARK_TEXT': { category: 'danmu', type: 'text', description: '弹幕关键词水印。留空表示关闭；非空即启用，建议 2-60 个字符。水印会混入真实弹幕，并在字符间插入零宽字符以降低被固定关键词屏蔽的风险', accessor: 'danmuWatermarkText' },
+      'DANMU_WATERMARK_SECRET': { category: 'danmu', type: 'text', description: '水印溯源签名密钥，建议至少 16 个字符、优先 32 个以上。仅用于生成和校验资源+分钟级溯源签名，不向客户端返回明文；留空时只显示可见水印，不生成溯源签名', accessor: 'danmuWatermarkSecret', sensitive: true },
+      'DANMU_WATERMARK_INTERVAL': { category: 'danmu', type: 'number', min: 30, max: 1800, description: '水印注入间隔（秒），默认 300，范围 30-1800；每次会加入少量随机抖动', accessor: 'danmuWatermarkInterval' },
       'DANMU_OFFSET': { category: 'danmu', type: 'text', sources: this.ALLOWED_SOURCES, description: '弹幕时间偏移配置，格式：剧名:秒 或 剧名/季:秒 或 剧名/季/集:秒，支持指定来源：剧名@来源:秒 或 剧名/季@来源1&来源2:秒，多条用逗号分隔，正数表示弹幕延后（向右），负数表示弹幕提前（向左）。支持百分比模式：在路径或来源末尾追加 %，如 东方/S03/E02@tencent%:11，按公式 原时间 * (视频时长 + 偏移秒数) / 视频时长 缩放全部弹幕时间。示例：overlord/S01:90,re-zero/S02@bilibili:120,re-zero/S02/E03@dandan&bilibili:10,东方/S03/E02@tencent%:11', accessor: 'danmuOffset' },
       'HONGGUO_MERGE_ALL_EPISODES': { category: 'danmu', type: 'boolean', description: '红果短剧合并全集弹幕，默认关闭。启用后保留真实集数，管理页获取全集前会确认并使用分片请求。', accessor: 'hongguoMergeAllEpisodes' },
       'DANMU_OUTPUT_FORMAT': { category: 'danmu', type: 'select', options: ['json', 'xml', 'ass', ...danAnyFormats], description: '弹幕输出格式，默认json', accessor: 'danmuOutputFormat' },
@@ -804,7 +807,7 @@ export class Envs {
       sourceOrderArr: this.resolveSourceOrder(), // 源排序
       mergeSourcePairs: mergeSourcePairs, // 源合并配置，用于将源合并获取
       customMergeRules: this.resolveCustomMergeRules(), // 合并映射表，用于自定义源合并行为。
-      otherServer: this.get('OTHER_SERVER', 'https://api.danmu.icu', 'string'), // 第三方弹幕服务器
+      otherServer: this.get('OTHER_SERVER', 'https://api.danmu.icu', 'string', true), // 第三方弹幕服务器
       customSourceApiUrl: this.get('CUSTOM_SOURCE_API_URL', '', 'string', true), // 自定义弹幕源API地址，默认为空，配置后还需在SOURCE_ORDER添加custom源
       vodServers: this.resolveVodServers(), // vod站点配置，格式：名称@URL,名称@URL
       vodReturnMode: this.get('VOD_RETURN_MODE', 'fastest', 'string').toLowerCase(), // vod返回模式：all（所有站点）或 fastest（最快的站点）
@@ -827,8 +830,11 @@ export class Envs {
       uiTheme: this.get('UI_THEME', 'lavender', 'string').toLowerCase(), // 管理界面主题
       proxyUrl: this.get('PROXY_URL', '', 'string', true), // 代理/反代地址
       danmuSimplifiedTraditional: this.get('DANMU_SIMPLIFIED_TRADITIONAL', 'default', 'string'), // 弹幕简繁体转换设置：default（默认不转换）、simplified（繁转简）、traditional（简转繁）
-      danmuPushUrl: this.get('DANMU_PUSH_URL', '', 'string'), // 代理/反代地址
+      danmuPushUrl: this.get('DANMU_PUSH_URL', '', 'string', true), // 代理/反代地址
       likeSwitch: this.get('LIKE_SWITCH', true, 'boolean'), // 弹幕点赞数显示开关，默认开启
+      danmuWatermarkText: this.get('DANMU_WATERMARK_TEXT', '', 'string'), // 弹幕关键词水印，非空即启用
+      danmuWatermarkSecret: this.get('DANMU_WATERMARK_SECRET', '', 'string', true), // 水印溯源签名密钥
+      danmuWatermarkInterval: this.get('DANMU_WATERMARK_INTERVAL', 300, 'number'), // 水印注入间隔（秒）
       danmuOffset: this.get('DANMU_OFFSET', '', 'string'), // 弹幕时间偏移配置
       danmuOffsetRules: parseOffsetRules(this.get('DANMU_OFFSET', '', 'string')), // 解析后的偏移规则（缓存）
       tmdbApiKey: this.get('TMDB_API_KEY', '', 'string', true), // TMDB API KEY
@@ -864,9 +870,9 @@ export class Envs {
       titleToChinese: this.get('TITLE_TO_CHINESE', false, 'boolean'), // 外语标题转换中文开关
       animeTitleSimplified: this.get('ANIME_TITLE_SIMPLIFIED', false, 'boolean'), // 搜索的剧名标题自动繁转简
       titleMappingTable: this.resolveTitleMappingTable(), // 剧名映射表，用于自动匹配时替换标题进行搜索
-      titleMappingTableUrl: this.get('TITLE_MAPPING_TABLE_URL', '', 'string'), // 远程剧名映射表地址（由用户托管维护，自动拉取生效）
+      titleMappingTableUrl: this.get('TITLE_MAPPING_TABLE_URL', '', 'string', true), // 远程剧名映射表地址（由用户托管维护，自动拉取生效）
       autoMatchMappingTable: this.resolveAutoMatchMappingTable(), // 自动匹配标题/季度/集数映射规则
-      autoMatchMappingTableUrl: this.get('AUTO_MATCH_MAPPING_TABLE_URL', '', 'string'), // 远程季集映射表地址
+      autoMatchMappingTableUrl: this.get('AUTO_MATCH_MAPPING_TABLE_URL', '', 'string', true), // 远程季集映射表地址
       ipBlacklist: this.resolveIpBlacklist(), // IP 黑名单（支持正则）
       aiBaseUrl: this.get('AI_BASE_URL', 'https://api.openai.com/v1', 'string'), // AI服务基础URL
       aiModel: this.get('AI_MODEL', 'gpt-4o', 'string'), // AI模型名称

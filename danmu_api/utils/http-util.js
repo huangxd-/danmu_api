@@ -4,6 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import https from 'node:https';
 import http from 'node:http';
 import { extractPageTitle } from './http-shared.js';
+import { isPublicHttpUrl } from './http-shared-ssrf.js';
 export { toLogSourceName, jsonResponse, xmlResponse, binResponse, buildQueryString, sortedQueryString, updateQueryString, getPathname } from './http-shared.js';
 
 // 跨异步生命周期链路的日志上下文追踪器
@@ -75,6 +76,12 @@ function shouldUseNodeFetch() {
   return USE_NODE_FETCH;
 }
 
+// 公网初始地址的重定向逐跳校验：目标仍须为公网 http(s) 主机，防止公网地址 302 到内网成为 SSRF 跳板
+const MAX_REDIRECT_HOPS = 20;
+const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
+// 跨源跳转时移除的凭据请求头（与 fetch 规范一致）
+const CROSS_ORIGIN_REDIRECT_STRIPPED_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization']);
+
 export async function httpGet(url, options = {}) {
   return observeProbeHttp(() => httpGetBody(url, options));
 }
@@ -126,28 +133,44 @@ async function httpGetBody(url, options = {}) {
 
     try {
       // 兼容iOS巨魔或旧版Node：使用node-fetch替代内置fetch
+      const nodeFetch = shouldUseNodeFetch() ? (await import('node-fetch')).default : null;
+      // 初始地址是公网 URL 时逐跳校验重定向目标；内网/自建服务地址保持原跟随行为
+      const guardRedirect = allow_redirects && isPublicHttpUrl(url);
+      let currentUrl = url;
+      let currentHeaders = { ...options.headers };
       let response;
-      if (shouldUseNodeFetch()) {
-        const fetch = (await import('node-fetch')).default;
-        response = await fetch(url, {
+      for (let hop = 0; ; hop++) {
+        const requestInit = {
           method: 'GET',
-          headers: {
-            ...options.headers,
-          },
+          headers: currentHeaders,
           signal: controller.signal,
-          agent: nodeFetchAgent,
-          redirect: allow_redirects ? 'follow' : 'manual'
-        });
-      } else {
-        // 现代浏览器环境
-        response = await fetch(url, {
-          method: 'GET',
-          headers: {
-            ...options.headers,
-          },
-          signal: controller.signal,
-          redirect: allow_redirects ? 'follow' : 'manual'
-        });
+          redirect: guardRedirect ? 'manual' : (allow_redirects ? 'follow' : 'manual')
+        };
+        response = nodeFetch
+          ? await nodeFetch(currentUrl, { ...requestInit, agent: nodeFetchAgent })
+          : await fetch(currentUrl, requestInit);
+        if (!guardRedirect || !REDIRECT_STATUS_CODES.has(response.status)) break;
+        const location = response.headers?.get?.('location');
+        if (!location) break;
+        let nextUrl = null;
+        try { nextUrl = new URL(location, currentUrl).toString(); } catch { break; }
+        if (!isPublicHttpUrl(nextUrl)) {
+          throw new Error(`Redirect target is not a public http(s) host: ${nextUrl}`);
+        }
+        if (hop >= MAX_REDIRECT_HOPS) throw new Error(`Too many redirects: ${currentUrl}`);
+        // 丢弃重定向响应体后请求下一跳：Web 流 cancel、node-fetch 流 resume，避免完整缓冲响应体占用内存
+        const redirectBody = response.body;
+        if (redirectBody) {
+          try {
+            if (typeof redirectBody.cancel === 'function') await redirectBody.cancel();
+            else if (typeof redirectBody.resume === 'function') redirectBody.resume();
+          } catch { /* 已关闭或不可取消时忽略 */ }
+        }
+        if (new URL(nextUrl).origin !== new URL(currentUrl).origin) {
+          currentHeaders = Object.fromEntries(Object.entries(currentHeaders).filter(([key]) =>
+            !CROSS_ORIGIN_REDIRECT_STRIPPED_HEADERS.has(key.toLowerCase())));
+        }
+        currentUrl = nextUrl;
       }
 
       clearTimeout(timeoutId);
@@ -709,3 +732,6 @@ async function httpGetWithStreamCheckBody(url, options, checkCallback) {
     cleanupSignal();
   }
 }
+
+// SSRF 防护实现独立于请求工具（Forward 构建的 http-util 镜像无法复用本文件的 Node 依赖），两边共用同一份
+export { isHttpUrl, isPublicHttpUrl } from './http-shared-ssrf.js';

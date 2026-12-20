@@ -68,7 +68,11 @@ test('maiduidui searches the web endpoint and maps item vodType rather than oute
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, searchUrl);
   assert.equal(calls[0].options.method, 'POST');
-  assert.deepEqual(calls[0].options.headers, { 'Content-Type': 'application/json' });
+  assert.equal(calls[0].options.headers['Content-Type'], 'application/json');
+  assert.match(calls[0].options.headers['User-Agent'], /^Mozilla\/5\.0 /);
+  assert.equal(calls[0].options.headers['Origin'], 'https://www.mddcloud.com.cn');
+  assert.equal(calls[0].options.headers['Referer'], 'https://www.mddcloud.com.cn/search?q=%E5%AF%BB%E7%A7%A6%E8%AE%B0');
+  assert.equal(calls[0].options.headers['Cache-Control'], 'no-cache');
   assert.deepEqual(JSON.parse(calls[0].options.body), source.getWebSearchPayload('寻秦记'));
   assert.deepEqual(results, [
     { name: '寻秦记(粤)', type: '剧集', year: '2001', img: 'https://example.test/cover.jpg', url: 'series' },
@@ -82,8 +86,8 @@ test('maiduidui distinguishes empty searches from business errors and malformed 
   context.mock.method(console, 'error', () => {});
   const source = new MaiduiduiSource();
   const cases = [
-    { body: { msgType: 0, data: { searchResultList: [] } }, error: false, requests: 2 },
-    { body: { msgType: 0, data: { searchResultList: [{ resultData: [] }] } }, error: false, requests: 1 },
+    { body: { msgType: 0, data: { searchResultList: [] } }, error: false, requests: 3 },
+    { body: { msgType: 0, data: { searchResultList: [{ resultData: [] }] } }, error: false, requests: 3 },
     { body: { msgType: 1011, status: true, msg: '签名错误！', data: { searchResultList: [] } }, error: /1011.*签名错误/, requests: 1 },
     { body: { status: true, data: { searchResultList: [] } }, error: /msgType/, requests: 1 },
     { body: { msgType: 0, data: null }, error: /searchResultList/, requests: 1 },
@@ -134,9 +138,10 @@ test('maiduidui retries transient empty searches before returning no matches', a
     return mockJsonResponse({ msgType: 0, data: { searchResultList: [] } }, searchUrl);
   }, () => source.search('寻秦记'));
   assert.deepEqual(finalResults, []);
-  assert.equal(requests, 2);
+  assert.equal(requests, 3);
   const emptyLogs = Globals.logBuffer.slice(logStart).map(entry => entry.message);
-  assert.match(emptyLogs.join('\n'), /上游搜索返回空 searchResultList，重试一次/);
+  assert.match(emptyLogs.join('\n'), /上游搜索返回空 searchResultList，750ms 后重试/);
+  assert.match(emptyLogs.join('\n'), /上游搜索返回空 searchResultList，2250ms 后重试/);
   assert.match(emptyLogs.join('\n'), /上游搜索返回空 searchResultList \(HTTP 200, msgType=0\)/);
 });
 

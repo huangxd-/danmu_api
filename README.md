@@ -224,7 +224,7 @@ LogVar 弹幕 API 服务器
 
    > HTTP 测试桥透传 `encoding`，按显式编码、响应 charset、UTF-8 的顺序解码；`auto` 使用响应 charset。搜狐的 GBK/GB2312 剧集响应在 Swift 原生层解码，不向 JSC 注入 `TextEncoder` 或 `TextDecoder`。`npm run test:rex-jsc` 还会离线验证原生解码、JSONP、显式 Base64 和编码错误处理。
 
-   > 联网失败请结合 `--report` 中的请求状态和日志判断：西瓜移动搜索偶发返回 HTTP 500，源内仅对 500/502/503/504 重试一次，并绕过请求内失败响应缓存；持续失败明确记录 HTTP 状态，不再当作正常无结果。埋堆堆搜索可能返回 HTTP 200、`msgType:0` 但 `searchResultList:[]`，这表示上游本次返回空结果，不等于签名错误；不通过固定 ID、改测试片名或无限重试掩盖。可用 `--sources xigua,maiduidui --report /tmp/rex-two-sources.json` 单独复查；一次 PASS 不保证上游持续可用。
+   > 联网失败请结合 `--report` 中的请求状态和日志判断：西瓜移动搜索偶发返回 HTTP 500，源内仅对 500/502/503/504 重试一次，并绕过请求内失败响应缓存；持续失败明确记录 HTTP 状态，不再当作正常无结果。埋堆堆搜索可能短时返回 HTTP 200、`msgType:0` 但 `searchResultList:[]`，这表示上游本次返回空结果，不等于签名错误；源内会携带网页搜索所需的浏览器请求上下文，并按 750ms、2250ms 分级重试空结果，仍为空才结束。不通过固定 ID、改测试片名或无限重试掩盖。可用 `--sources xigua,maiduidui --report /tmp/rex-two-sources.json` 单独复查；一次 PASS 不保证上游持续可用。
    > HTTP 测试桥默认跟随重定向，`allow_redirects: false` 时保留原始 302 和 `Location`，供 NipaPlay 关联弹幕链接解析；策略按请求隔离。离线 JSC 检查使用本机临时 HTTP 服务验证重定向，不访问外部站点。诊断不采集登录/认证接口的 `upstreamCode`，其他接口仅记录数字或短状态枚举，避免输出登录响应中的长 `code` 数据。
    > 这仍是 macOS JSC + 模拟 Widget 宿主，不是 Rex iOS App；HTTP 桥同步等待原生请求，不校准真实 App 的并发调度、iOS 引擎版本或网络环境。上游返回成功和兼容层断言通过，也不能证明已覆盖所有 Rex 真机故障。
    > 提交 PR 或推送到 main 时会由 `.github/workflows/test.yml` 自动执行 `npm install` + `npm test`（无需任何 secrets，
@@ -581,6 +581,9 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 | GRADIENT_CHANCE    | 【可选】渐变色弹幕概率（`CONVERT_COLOR`为`color`时生效），单位百分比 0-100，默认 `0`（关闭），弹幕按此概率从渐变色带取色（随出现时间平滑流转）       |
 | GRADIENT_COLORS    | 【可选】渐变色带（`CONVERT_COLOR`为`color`时生效），可填皮肤名：`bilibili`（默认）/`sweet`/`cyber`/`sunset`/`ocean`/`mint`/`rainbow`，或十进制颜色值逗号分隔（至少 2 个）       |
 | LIKE_SWITCH    | 【可选】弹幕点赞数显示开关，默认为`true`（开启），开启后会在弹幕内容后显示点赞数标记，≥5 才显示，避免低赞干扰       |
+| DANMU_WATERMARK_TEXT    | 【可选】弹幕关键词水印，留空表示关闭，非空即启用。建议 2-60 个字符；水印会混入已有真实弹幕，并在字符间插入零宽字符，降低被固定关键词简单屏蔽的风险       |
+| DANMU_WATERMARK_SECRET    | 【可选】水印溯源签名密钥，建议至少 16 个字符、优先 32 个以上。用于生成资源与分钟级时间的 HMAC 溯源签名，不会以明文返回；留空时只显示可见水印，不生成溯源签名       |
+| DANMU_WATERMARK_INTERVAL    | 【可选】水印注入间隔（秒），默认 `300`，范围 `30-1800`，每次注入会加入少量随机抖动，避免水印位置完全固定       |
 | DANMU_OFFSET      | 【可选】弹幕时间偏移配置，用于解决弹幕与视频不同步的问题。格式：剧名:秒（全剧偏移）或 剧名/季:秒（整季偏移）或 剧名/季/集:秒（单集偏移），支持指定来源：剧名@来源:秒 或 剧名/季@来源1&来源2:秒（不指定来源则对所有来源生效），多条用逗号分隔。例如：`overlord/S01:90, re-zero/S02@bilibili:120, re-zero/S02/E03@dandan&bilibili:10`。正数表示弹幕延后（向右），负数表示弹幕提前（向左）。支持百分比模式，在路径/来源末尾添加 `%`，例如：`东方/S03/E02@tencent%:11`，按 `原时间 * (视频时长 + 偏移秒数) / 视频时长` 计算新的弹幕发送时间。       |
 | HONGGUO_MERGE_ALL_EPISODES | 【可选】红果短剧是否将所有集弹幕按集号合并为一集返回，默认为`false`。启用后每集弹幕时间会累加前面各集时长，搜索结果保留真实集数并在剧集列表中显示“全集（共 N 集）”；管理页获取全集前会再次确认，并通过分片请求降低长连接超时概率       |
 | DANMU_OUTPUT_FORMAT    | 【可选】弹幕输出格式，默认为`json`，可选值：`json`、`xml`、`ass`及所有 `dan-any` v3 支持的可导出格式，查询参数`?format=...`优先于环境变量       |
@@ -695,6 +698,21 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
   "animeIndex": null
 }
 ```
+
+### 弹幕水印与溯源
+
+设置 `DANMU_WATERMARK_TEXT` 后即启用水印，不需要额外的开关变量。服务端会在响应阶段把自定义关键词混入已有真实弹幕，并从约第 5 秒开始按 `DANMU_WATERMARK_INTERVAL`（默认 300 秒）间隔注入；缓存中仍保存原始弹幕，因此修改水印文字或间隔后无需清缓存即可生效。
+
+可见关键词会插入零宽字符，直接搜索完整关键词通常匹配不到；去掉零宽字符后仍是原文。配置 `DANMU_WATERMARK_SECRET` 后，水印尾部还会携带不可见的 HMAC 签名，记录部署标识、资源标识和分钟级时间，可用于追踪泄露来源。资源标识分别使用 `comment:<id>`、清洗后的播放地址、`<platform>:<清洗后的播放地址>` 或 `local:<本地资源key>`。
+
+可以用只读脚本校验返回结果：
+
+```shell
+curl -s 'http://127.0.0.1:9321/api/v2/comment/10001?token=87654321' > danmu.json
+npm run watermark:verify -- --secret '你的密钥' --resource 'comment:10001' --text '你的水印文字' --file danmu.json
+```
+
+脚本也支持从标准输入读取 JSON，或使用 `--url` 直接请求接口。注意：零宽字符只能提高简单关键词屏蔽的成本，无法阻止有能力归一化文本、重写弹幕或彻底代理接口的人；水印主要用于追溯泄露来源，不能替代鉴权和限流。
 
 ## 采集源及对应平台列表
 | 采集源      | 平台列表 |
@@ -844,6 +862,7 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 │       ├── favorite-schedule-util.js # 定时刷新的校验、时间计算与调度工具
 │       ├── favorite-util.js    # 永久收藏缓存的匹配、增删、刷新及序列化工具
 │       ├── hanjutv-util.js     # 韩剧tv加解密工具
+│       ├── http-shared-ssrf.js # 弹幕地址公网校验（Node 与 Forward 共用，拒绝环回/内网/保留网段）
 │       ├── http-util.js        # 请求工具
 │       ├── imdb-util.js        # IMDB API请求工具
 │       ├── local-redis-util.js # 本地redis工具
@@ -855,6 +874,7 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 │       ├── nipaplay-util.js    # NipaPlay 中转弹弹play服务端工具
 │       ├── offset-util.js      # 弹幕偏移工具
 │       ├── pipeline-trace.js   # 请求级追踪与接口详情记录
+│       ├── proxy-server-util.js # 5321 本地代理服务（目标公网校验与正向代理中转）
 │       ├── redis-util.js       # redis工具
 │       ├── remote-title-mapping-util.js # 远程剧名映射下载、缓存与定时刷新工具
 │       ├── server-listen-util.js # IPv4/IPv6 双栈监听与 IPv4 回退工具

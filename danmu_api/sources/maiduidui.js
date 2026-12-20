@@ -10,9 +10,12 @@ import { printFirst200Chars, titleMatches, getExplicitSeasonNumber, extractSeaso
 import { SegmentListResponse } from '../models/dandan-model.js';
 
 const WEB_SEARCH_KEY = "8a4af424bd714be5b2baacbe3cf5bbbe0131effeb92e99356ef1662884558f28";
+// 上游会按 User-Agent 过滤网页搜索：不带浏览器 UA 时仍返回 msgType=0，但 searchResultList 恒为空。
+const WEB_SEARCH_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+const WEB_SEARCH_ORIGIN = "https://www.mddcloud.com.cn";
 
 const SEARCH_RETRY_STATUS_CODES = [500, 502, 503, 504];
-const SEARCH_EMPTY_RETRY_DELAY_MS = 250;
+const SEARCH_EMPTY_RETRY_DELAYS_MS = [750, 2250];
 
 // App 协议常量（逆向自埋堆堆 Android 5.8.35，见 gl/d.java、vj/k.java）
 const APP_VERSION = "5.8.35";
@@ -111,18 +114,30 @@ class MaiduiduiSource extends BaseSource {
     };
   }
 
+  getWebSearchHeaders(keyword) {
+    return {
+      "Accept": "application/json, text/plain, */*",
+      "Accept-Language": "zh-CN,zh;q=0.9",
+      "Cache-Control": "no-cache",
+      "Content-Type": "application/json",
+      "Origin": WEB_SEARCH_ORIGIN,
+      "Pragma": "no-cache",
+      "Referer": `${WEB_SEARCH_ORIGIN}/search?q=${encodeURIComponent(keyword)}`,
+      "User-Agent": WEB_SEARCH_USER_AGENT
+    };
+  }
+
   async search(keyword) {
     try {
       const searchUrl = "https://www.mddcloud.com.cn/oweApi/search/searchAllResultNew";
 
       let data;
-      for (let attempt = 0; attempt < 2; attempt++) {
-        if (attempt > 0) await new Promise(resolve => setTimeout(resolve, SEARCH_EMPTY_RETRY_DELAY_MS));
+      const maxAttempts = SEARCH_EMPTY_RETRY_DELAYS_MS.length + 1;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        if (attempt > 0) await new Promise(resolve => setTimeout(resolve, SEARCH_EMPTY_RETRY_DELAYS_MS[attempt - 1]));
 
         const response = await httpPost(searchUrl, JSON.stringify(this.getWebSearchPayload(keyword)), {
-          headers: {
-            "Content-Type": "application/json"
-          }
+          headers: this.getWebSearchHeaders(keyword)
         });
 
         const status = Number(response?.statusCode ?? response?.status ?? 200);
@@ -144,13 +159,16 @@ class MaiduiduiSource extends BaseSource {
         if (!Array.isArray(data?.data?.searchResultList)) {
           throw new Error("搜索响应缺少有效的 searchResultList 数组");
         }
-        if (data.data.searchResultList.length > 0) break;
+        const hasSearchItems = data.data.searchResultList.some(typeItem =>
+          Array.isArray(typeItem?.resultData) && typeItem.resultData.length > 0
+        );
+        if (hasSearchItems) break;
 
-        if (attempt > 0) {
+        if (attempt === maxAttempts - 1) {
           log("info", `[maiduidui] 上游搜索返回空 searchResultList (HTTP ${status}, msgType=0)`);
           return [];
         }
-        log("info", "[maiduidui] 上游搜索返回空 searchResultList，重试一次");
+        log("info", `[maiduidui] 上游搜索返回空 searchResultList，${SEARCH_EMPTY_RETRY_DELAYS_MS[attempt]}ms 后重试`);
       }
 
       const animes = [];

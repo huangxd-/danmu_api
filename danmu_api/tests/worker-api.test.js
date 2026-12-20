@@ -1558,6 +1558,40 @@ test('worker 自定义 TOKEN 下管理接口只接受 ADMIN_TOKEN', async () => 
   assert.strictEqual(adminToken.json.message, '缺少环境变量名称');
 });
 
+test('worker env 接口拒绝含换行或等号等非法字符的环境变量名', async () => {
+  const env = { TOKEN: '87654321', ADMIN_TOKEN: 'admin-tok' };
+  const cases = [
+    ['INJECTED\nHACKED=1', '换行注入'],
+    ['A=B', '等号'],
+    ['A B', '空格'],
+    ['1ABC', '数字开头'],
+    ['A-B', '连字符'],
+  ];
+  for (const [key, label] of cases) {
+    const res = await callWorker('http://localhost/admin-tok/api/env/set', {
+      method: 'POST', env, headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ key, value: 'x' }),
+    });
+    assert.strictEqual(res.status, 400, `${label} 应被拒绝`);
+    assert.match(res.json.message, /环境变量名称/, `${label} 应返回名称格式提示`);
+  }
+
+  const legal = await callWorker('http://localhost/admin-tok/api/env/set', {
+    method: 'POST', env, headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ key: 'MY_CUSTOM_KEY', value: 'x' }),
+  });
+  assert.notStrictEqual(legal.status, 400, '合法名称不应被名称校验拦截');
+});
+
+test('worker local-danmu 路径含非法 percent 编码时按资源不存在返回', async () => {
+  // 路径解码失败不应抛 500，按未匹配的资源键返回未找到
+  const env = { TOKEN: 'local-user-token', ADMIN_TOKEN: 'local-admin-token' };
+  const res = await callWorker('http://localhost/local-user-token/api/local-danmu/%E0%A4%A', { env });
+  assert.strictEqual(res.status, 404);
+  assert.strictEqual(res.json.success, false);
+  assert.strictEqual(res.json.errorMessage, '资源不存在');
+});
+
 // ============================================================================
 // 远程剧名映射表
 // ============================================================================

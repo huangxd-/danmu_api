@@ -88,18 +88,20 @@ function renderLogs() {
             lastCategory = category;
         }
         
-        let highlightedMessage = log.message;
-        
-        // 行首连续标签高亮 (需双重转义)
-        const prefixMatch = log.message.match(/^(?:\\s*\\[[^\\]]+\\])+/);
+        // 消息先转义再高亮行首标签：日志含搜索词、标题等外部输入，原文中的 HTML 不得作为标签解析
+        const escapedMessage = escapeHtml(log.message);
+        let highlightedMessage = escapedMessage;
+
+        // 行首连续标签高亮
+        const prefixMatch = escapedMessage.match(/^(?:\\s*\\[[^\\]]+\\])+/);
         if (prefixMatch) {
             const prefix = prefixMatch[0];
-            const rest = log.message.slice(prefix.length);
+            const rest = escapedMessage.slice(prefix.length);
             const coloredPrefix = prefix.replace(/\\[([^\\]]+)\\]/g, '<span class="log-tag">[$1]</span>');
             highlightedMessage = coloredPrefix + rest;
         }
         
-        return \`<div class="log-entry \${log.type}" data-category="\${category}">[\${log.timestamp}] \${highlightedMessage}</div>\`;
+        return \`<div class="log-entry \${escapeHtml(log.type)}" data-category="\${escapeHtml(category)}">[\${escapeHtml(log.timestamp)}] \${highlightedMessage}</div>\`;
     }).join('');
     applyLogFilter();
     container.scrollTop = container.scrollHeight;

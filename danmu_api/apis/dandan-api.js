@@ -1,5 +1,5 @@
 import { globals } from '../configs/globals.js';
-import { getPageTitle, jsonResponse, httpGet, sourceLogContext, runWithHttpCache, httpCacheContext } from '../utils/http-util.js';
+import { getPageTitle, jsonResponse, httpGet, sourceLogContext, runWithHttpCache, httpCacheContext, isHttpUrl, isPublicHttpUrl } from '../utils/http-util.js';
 import { log, probeCommentResponse, probeRecoveryCandidates } from '../utils/log-util.js'
 import { simplized } from '../utils/zh-util.js';
 import { platformKey, platformTitleKey } from '../utils/platform-util.js';
@@ -666,7 +666,7 @@ function orderSearchResults(animes, preference, getEpisodePlatforms, platform = 
 }
 
 async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, targetPlatform, forceRefresh, preference, matchCacheFallback, recoveryOnly = false) {
-  let queryTitle = url.searchParams.get("keyword");
+  let queryTitle = url.searchParams.get("keyword") || "";
 
   // 搜索·缓存查询 阶段开始：本阶段内的配置读取与查询预处理统一归属到此，便于排错定位
   markStepActive('搜索·缓存查询');
@@ -4272,7 +4272,11 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
       inputs: { resourceKey: localResource.resourceKey },
       outputs: { count: localComments.length },
     });
-    return formatDanmuResponse(buildDanmuResponse({ count: localComments.length, comments: localComments }, null), queryFormat);
+    return formatDanmuResponse(
+      buildDanmuResponse({ count: localComments.length, comments: localComments }, null),
+      queryFormat,
+      { resourceKey: `local:${localResource.resourceKey}` }
+    );
   }
   phase('弹幕·本地弹幕', {
     status: segmentFlag ? 'skip' : 'miss',
@@ -4314,7 +4318,7 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
       status: 'hit', reason: '弹幕缓存命中，直接返回缓存内容',
       inputs: { cacheKey }, outputs: { count: cachedComments.length },
     });
-    return formatDanmuResponse(responseData, queryFormat);
+    return formatDanmuResponse(responseData, queryFormat, { resourceKey: `comment:${commentId}` });
   }
 
   recordConfigEffect('COMMENT_CACHE_MINUTES', {
@@ -4548,7 +4552,7 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
     inputs: { format: queryFormat || 'json', segment: segmentFlag },
     outputs: { count: danmus.length, duration: responseDuration },
   });
-  return formatDanmuResponse(responseData, queryFormat);
+  return formatDanmuResponse(responseData, queryFormat, { resourceKey: `comment:${commentId}` });
 }
 
 // Extracted function for GET /api/v2/comment?url=xxx or /api/v2/extcomment?url=xxx
@@ -4598,7 +4602,11 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
         inputs: { url: maskCredentialParams(videoUrl) },
         outputs: { count: localComments.length },
       });
-      return formatDanmuResponse(buildDanmuResponse({ count: localComments.length, comments: localComments }, null), queryFormat);
+      return formatDanmuResponse(
+        buildDanmuResponse({ count: localComments.length, comments: localComments }, null),
+        queryFormat,
+        { resourceKey: `local:${key}` }
+      );
     }
 
     // 验证URL格式
@@ -4611,6 +4619,23 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
       });
       return jsonResponse(
         { errorCode: 400, success: false, errorMessage: "Invalid url format, must start with http or https", count: 0, comments: [] },
+        400
+      );
+    }
+
+    // SSRF 防护：合并串中可按 http(s) 访问的片段（含无 // 或反斜杠写法，按 URL 解析归一后判定）会被直接访问，必须指向公网主机；
+    // 带 source:id 前缀的片段是内部路由标识（ID 仅作为参数拼入各源固定 API 基址），不做地址校验
+    const mergedLinks = videoUrl.split(MERGE_DELIMITER).map(s => s.trim()).filter(Boolean);
+    const bareLinks = mergedLinks.filter(link => isHttpUrl(link));
+    if (bareLinks.some(link => !isPublicHttpUrl(link))) {
+      log("error", "[system] [LogVar-API] URL rejected: private or non-public network target is not allowed");
+      phase('弹幕·地址解析', {
+        status: 'fail',
+        reason: '链接指向环回/内网等非公网地址，已拒绝',
+        inputs: { url: maskCredentialParams(videoUrl) },
+      });
+      return jsonResponse(
+        { errorCode: 400, success: false, errorMessage: "URL must point to a public host", count: 0, comments: [] },
         400
       );
     }
@@ -4651,7 +4676,9 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
         status: 'hit', reason: '弹幕缓存命中，直接返回缓存内容',
         inputs: { cacheKey }, outputs: { count: cachedComments.length },
       });
-      return formatDanmuResponse(responseData, queryFormat);
+      return formatDanmuResponse(responseData, queryFormat, {
+        resourceKey: stripLinkOffset(videoUrl).cleanUrl,
+      });
     }
 
     recordConfigEffect('COMMENT_CACHE_MINUTES', {
@@ -4758,7 +4785,7 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
       inputs: { format: queryFormat || 'json' },
       outputs: { count: danmus.length },
     });
-    return formatDanmuResponse(responseData, queryFormat);
+    return formatDanmuResponse(responseData, queryFormat, { resourceKey: cleanUrl });
   } catch (error) {
     // 处理异常
     log("error", `[system] [LogVar-API] Failed to process comment by URL request: ${error.message}`);
@@ -4798,6 +4825,21 @@ export async function getSegmentComment(segment, queryFormat) {
 
     url = url.trim();
 
+    // SSRF 防护：可按 http(s) 访问的分段地址（含无 // 或反斜杠写法）必须指向公网主机；
+    // custom/other/local/dandan 源的 segment.url 是纯 ID（由源处理器拼入固定 API 基址），保持原行为放行
+    if (isHttpUrl(url) && !isPublicHttpUrl(url)) {
+      log("error", "[system] [segmentcomment] URL rejected: private or non-public network target is not allowed");
+      phase('分段弹幕·请求解析', {
+        status: 'fail',
+        reason: '链接指向环回/内网等非公网地址，已拒绝',
+        inputs: { url: maskCredentialParams(url), platform },
+      });
+      return jsonResponse(
+        { errorCode: 400, success: false, errorMessage: "URL must point to a public host", count: 0, comments: [] },
+        400
+      );
+    }
+
     log("info", `[system] [segmentcomment] Processing segment comment request for URL: ${url}`);
 
     phase('分段弹幕·请求解析', {
@@ -4822,7 +4864,9 @@ export async function getSegmentComment(segment, queryFormat) {
         status: 'hit', reason: '分段弹幕缓存命中',
         inputs: { cacheKey }, outputs: { count: cachedComments.length },
       });
-      return formatDanmuResponse(responseData, queryFormat);
+      return formatDanmuResponse(responseData, queryFormat, {
+        resourceKey: `${platform}:${stripLinkOffset(url).cleanUrl}`,
+      });
     }
 
     phase('分段弹幕·缓存查询', {
@@ -4908,7 +4952,9 @@ export async function getSegmentComment(segment, queryFormat) {
       inputs: { format: queryFormat || 'json' },
       outputs: { count: danmus.length },
     });
-    return formatDanmuResponse(responseData, queryFormat);
+    return formatDanmuResponse(responseData, queryFormat, {
+      resourceKey: `${platform}:${stripLinkOffset(url).cleanUrl}`,
+    });
   } catch (error) {
     // 处理异常
     log("error", `[system] [segmentcomment] Failed to process segment comment request: ${error.message}`);

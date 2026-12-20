@@ -11,6 +11,7 @@ import {
 } from '../../utils/log-util.js';
 import { Globals, globals } from '../../configs/globals.js';
 import { logviewJsContent } from '../../ui/js/logview.js';
+import { mainJsContent } from '../../ui/js/main.js';
 import { getAllSourceMetas } from '../../sources/registry.js';
 import { toLogSourceName } from '../../utils/http-util.js';
 
@@ -171,6 +172,42 @@ test('log 脱敏时原值中的正则元字符按字面量匹配，不误伤相�
     }
 });
 
+test('log 中的 http(s) 链接在写入 logBuffer 前遮蔽凭据查询参数', () => {
+    const restore = setupLogState({ logLevel: 'info' });
+    try {
+        captureConsole(['info'], () => log('info', 'fetch: https://api.example.com/v2/search?token=secret123&kw=test'));
+        const message = globals.logBuffer[0].message;
+        assert.equal(message, 'fetch: https://api.example.com/v2/search?token=***&kw=test');
+        assert.ok(!message.includes('secret123'), '凭据参数值不应出现在日志中');
+    } finally {
+        restore();
+    }
+});
+
+test('log 中缺 // 的 scheme 写法链接同样遮蔽凭据查询参数', () => {
+    const restore = setupLogState({ logLevel: 'info' });
+    try {
+        captureConsole(['info'], () => log('info', 'fetch: https:api.example.com/v2/search?token=secret123&kw=test'));
+        const message = globals.logBuffer[0].message;
+        assert.equal(message, 'fetch: https:api.example.com/v2/search?token=***&kw=test');
+        assert.ok(!message.includes('secret123'), '凭据参数值不应出现在日志中');
+    } finally {
+        restore();
+    }
+});
+
+test('log 中非凭据参数、无查询串链接与普通文本保持原样', () => {
+    const restore = setupLogState({ logLevel: 'info' });
+    try {
+        captureConsole(['info'], () => log('info',
+            'url https://plain.example.com/a/b?kw=test 分隔 https://nq.example.com/x 结束纯文本'));
+        assert.equal(globals.logBuffer[0].message,
+            'url https://plain.example.com/a/b?kw=test 分隔 https://nq.example.com/x 结束纯文本');
+    } finally {
+        restore();
+    }
+});
+
 test('logBuffer 超过 MAX_LOGS 时从头部丢弃最旧记录', () => {
     const restore = setupLogState({ logLevel: 'info', maxLogs: 3 });
     try {
@@ -200,6 +237,11 @@ test('formatLogMessage 对非 JSON 与非法/边缘入参的行为', () => {
     assert.equal(formatLogMessage(null), 'null');
     assert.equal(formatLogMessage(undefined), undefined);
 });
+
+// 前端 escapeHtml 从 main.js 提取源码构造，与页面实现保持同一份
+const escapeHtmlSource = mainJsContent.match(/function escapeHtml\(text\) \{[\s\S]*?\n\}/);
+if (!escapeHtmlSource) throw new Error('未能从 main.js 提取 escapeHtml');
+const escapeHtml = new Function(escapeHtmlSource[0] + ' return escapeHtml;')();
 
 // 日志标签与行解析测试：在 vm 中执行 ui/js/logview.js 片段，直接取用其分类函数、分类表与行解析
 const logviewContext = vm.createContext({ window: {} });
@@ -305,7 +347,7 @@ test('log 标签：渲染时续行与记录同组，筛选按钮按分类顺序�
     });
     const filters = { innerHTML: '' };
     const elements = { 'log-container': container, 'log-filters': filters, 'log-logs': { style: { display: 'block' } } };
-    const context = vm.createContext({ window: {}, document: { getElementById: id => elements[id] || null } });
+    const context = vm.createContext({ window: {}, escapeHtml, document: { getElementById: id => elements[id] || null } });
     vm.runInContext('var logs = [];', context);
     vm.runInContext(logviewJsContent, context);
     context.rows = context.parseLogLines([
@@ -317,6 +359,24 @@ test('log 标签：渲染时续行与记录同组，筛选按钮按分类顺序�
     context.renderLogs();
     assert.deepEqual([...container.innerHTML.matchAll(/data-category="([^"]+)"/g)].map(m => m[1]), ['merge', 'merge', 'system']);
     assert.deepEqual([...filters.innerHTML.matchAll(/setLogFilter\('([^']+)'\)/g)].map(m => m[1]), ['ALL', 'system', 'merge']);
+});
+
+test('日志渲染：消息中的 HTML 按文本输出，行首标签仍高亮', () => {
+    const container = { innerHTML: '', scrollTop: 0, scrollHeight: 0, children: [] };
+    const filters = { innerHTML: '' };
+    const elements = { 'log-container': container, 'log-filters': filters, 'log-logs': { style: { display: 'block' } } };
+    const context = vm.createContext({ window: {}, escapeHtml, document: { getElementById: id => elements[id] || null } });
+    vm.runInContext('var logs = [];', context);
+    vm.runInContext(logviewJsContent, context);
+    context.rows = context.parseLogLines(
+        '[2026-10-31T08:00:00.000+08:00] info: [system] [searchAnime] keyword: <img src=x onerror=alert(1)>'
+    );
+    vm.runInContext('logs = rows', context);
+    context.renderLogs();
+    const html = container.innerHTML;
+    assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'), '外部输入的 HTML 应按文本展示');
+    assert.equal(/<img/i.test(html), false, '渲染结果不应包含可解析的 img 标签');
+    assert.ok(html.includes('<span class="log-tag">[system]</span>'), '行首标签仍按分类高亮');
 });
 
 const probeResponse = comments => new Response(JSON.stringify({ comments }));

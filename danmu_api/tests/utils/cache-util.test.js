@@ -348,6 +348,22 @@ test('cache-util cleanupExpiredIPs 只保留 1 分钟窗口内的记录', () => 
   assert.deepStrictEqual(Globals.requestHistory.get('c'), [now - 1_000]);
 });
 
+test('cache-util cleanupExpiredIPs 按最小间隔节流：间隔内跳过，跨过间隔恢复清理', () => {
+  reset();
+  // 模块级节流时间独立于测试时钟，用足够大的时间步进保证与既有用例互不落入同一 10s 窗口
+  const t0 = 1_800_000_000_000;
+  Globals.requestHistory.set('stale', [t0 - 120_000]);
+  cleanupExpiredIPs(t0);
+  assert.equal(Globals.requestHistory.has('stale'), false, '首次调用执行清理');
+
+  Globals.requestHistory.set('stale2', [t0 - 120_000]);
+  cleanupExpiredIPs(t0 + 5_000);
+  assert.equal(Globals.requestHistory.has('stale2'), true, '距上次执行 5s 被节流跳过');
+
+  cleanupExpiredIPs(t0 + 10_001);
+  assert.equal(Globals.requestHistory.has('stale2'), false, '距上次执行超过 10s 恢复清理');
+});
+
 test('cache-util removeEarliestAnime / removeEpisodeByUrl / getEpisodeIdFloor', () => {
   reset({ SEARCH_CACHE_MINUTES: '3' });
   const first = makeAnime(900, { links: [{ id: 9101, url: 'https://a/ep1', title: 'e1' }, { id: 9102, url: 'https://a/ep2', title: 'e2' }] });

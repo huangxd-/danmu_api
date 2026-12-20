@@ -790,10 +790,10 @@ function renderValueInput(item) {
                     <button type="button" class="number-btn" onclick="adjustNumber(1)">\${uiIcon('chevron-up')}</button>
                     <button type="button" class="number-btn" onclick="adjustNumber(-1)">\${uiIcon('chevron-down')}</button>
                 </div>
-                <div class="number-display" id="num-value">\${currentValue}</div>
+                <div class="number-display" id="num-value">\${escapeHtml(String(currentValue))}</div>
             </div>
             <div class="number-range">
-                <input type="range" id="num-slider" min="\${min}" max="\${max}" value="\${currentValue}"
+                <input type="range" id="num-slider" min="\${min}" max="\${max}" value="\${escapeHtml(String(currentValue))}"
                        oninput="updateNumberDisplay(this.value)">
             </div>
         \`;
@@ -818,7 +818,7 @@ function renderValueInput(item) {
             <div class="form-group margin-bottom-15">
                 <label>可选项 (逗号分隔)</label>
                 <input type="text" id="select-options" placeholder="例如: debug,info,warn,error"
-                       value="\${options.join(',')}" onchange="updateTagOptions()">
+                       value="\${escapeHtml(options.join(','))}" onchange="updateTagOptions()">
             </div>
         \`; 
 
@@ -828,7 +828,7 @@ function renderValueInput(item) {
             <div class="tag-selector" id="tag-selector">
                 \${options.map(opt => \`
                     <div class="tag-option \${opt === value ? 'selected' : ''}"
-                         data-value="\${opt}" onclick="selectTag(this)">
+                         data-value="\${escapeHtml(String(opt))}" onclick="selectTag(this)">
                         \${opt}
                     </div>
                 \`).join('')}
@@ -856,7 +856,7 @@ function renderValueInput(item) {
             <div class="form-group margin-bottom-15">
                 <label>可选项 (逗号分隔)</label>
                 <input type="text" id="multi-options" placeholder="例如: auth,payment,analytics"
-                       value="\${options.join(',')}" onchange="updateMultiOptions()">
+                       value="\${escapeHtml(options.join(','))}" onchange="updateMultiOptions()">
             </div>
         \`; 
 
@@ -866,8 +866,8 @@ function renderValueInput(item) {
             <div class="multi-select-container">
                 <div class="selected-tags \${selectedValues.length === 0 ? 'empty' : ''}" id="selected-tags">
                     \${selectedValues.map(val => \`
-                        <div class="selected-tag" draggable="true" data-value="\${val}">
-                            <span class="tag-text">\${val}</span>
+                        <div class="selected-tag" draggable="true" data-value="\${escapeHtml(String(val))}">
+                            <span class="tag-text">\${escapeHtml(String(val))}</span>
                             <button type="button" class="remove-btn" onclick="removeSelectedTag(this)">×</button>
                         </div>
                     \`).join('')}
@@ -893,7 +893,7 @@ function renderValueInput(item) {
                     \${options.map(opt => {
                         return \`
                             <div class="available-tag"
-                                 data-value="\${opt}" onclick="addSelectedTag(this)">
+                                 data-value="\${escapeHtml(String(opt))}" onclick="addSelectedTag(this)">
                                 \${opt}
                             </div>
                         \`;
@@ -990,7 +990,7 @@ function renderValueInput(item) {
                     <div class="spacer"></div>
                     <button type="button" class="btn btn-primary btn-sm" onclick="resetColorPool()">恢复默认</button>
                 </div>
-                <textarea id="text-value" style="display: none;">\${value}</textarea>
+                <textarea id="text-value" style="display: none;">\${escapeHtml(value || '')}</textarea>
             \`;
             setTimeout(initColorWheel, 0);
         } else if (isDanmuOffset) {
@@ -998,7 +998,7 @@ function renderValueInput(item) {
             const rows = value && value.length > 50 ? Math.min(Math.max(Math.ceil(value.length / 50), 3), 10) : 3;
             container.innerHTML = \`
                 <label>变量值</label>
-                <textarea id="text-value" placeholder="格式：剧名:秒 或 剧名/S01:秒 或 剧名@来源:秒 或 剧名/S01/E01@来源%:秒" rows="\${rows}" class="text-monospace">\${value}</textarea>
+                <textarea id="text-value" placeholder="格式：剧名:秒 或 剧名/S01:秒 或 剧名@来源:秒 或 剧名/S01/E01@来源%:秒" rows="\${rows}" class="text-monospace">\${escapeHtml(value || '')}</textarea>
                 <div style="margin-top: 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px;">
                     <button type="button" class="btn btn-primary btn-sm" id="offset-rule-toggle" onclick="toggleOffsetRulePanel()">
                         \${uiIcon('plus')} 添加规则
@@ -1055,7 +1055,7 @@ function renderValueInput(item) {
             container.innerHTML = \`
                 <div class="ai-apikey-editor">
                     <label>API Key 值</label>
-                    <textarea class="form-group" id="text-value" placeholder="请输入 AI API Key" rows="3">\${value}</textarea>
+                    <textarea class="form-group" id="text-value" placeholder="请输入 AI API Key" rows="3">\${escapeHtml(value || '')}</textarea>
                     <div class="form-help">支持 OpenAI 兼容的 API，需配合 AI_BASE_URL 和 AI_MODEL 配置使用</div>
 
                     <div class="ai-apikey-status" id="ai-apikey-status">
@@ -1074,7 +1074,7 @@ function renderValueInput(item) {
             container.innerHTML = \`
                 <div class="dandanplay-editor">
                     <label>弹弹play密码</label>
-                    <textarea class="form-group" id="text-value" placeholder="请输入弹弹play密码" rows="3">\${value}</textarea>
+                    <textarea class="form-group" id="text-value" placeholder="请输入弹弹play密码" rows="3">\${escapeHtml(value || '')}</textarea>
                     <div class="form-help">账号在 DANDANPLAY_ACCOUNT 中配置，两者同时填写后 dandan 源经 NipaPlay 中转弹弹play服务端获取弹幕</div>
 
                     <div class="dandanplay-status" id="dandanplay-status">
@@ -1105,7 +1105,7 @@ function renderValueInput(item) {
                     </div>
                     
                     <label>Cookie 值</label>
-                    <textarea class="form-group" id="text-value" placeholder="SESSDATA=xxx; bili_jct=xxx; DedeUserID=xxx;" rows="\${rows}">\${value}</textarea>
+                    <textarea class="form-group" id="text-value" placeholder="SESSDATA=xxx; bili_jct=xxx; DedeUserID=xxx;" rows="\${rows}">\${escapeHtml(value || '')}</textarea>
                     <div class="form-help">推荐使用扫码登录自动获取，或手动粘贴包含 SESSDATA 和 bili_jct 的完整 Cookie</div>
                 </div>
             \`;
@@ -1130,7 +1130,7 @@ function renderValueInput(item) {
             const rows = value && value.length > 50 ? Math.min(Math.max(Math.ceil(value.length / 50), 3), 10) : 3;
             container.innerHTML = \`
                 <label>变量值</label>
-                <textarea id="text-value" placeholder="格式：副源 -> 主源 | 路由规则 或 副源 × 主源" rows="\${rows}" class="text-monospace">\${value || ''}</textarea>
+                <textarea id="text-value" placeholder="格式：副源 -> 主源 | 路由规则 或 副源 × 主源" rows="\${rows}" class="text-monospace">\${escapeHtml(value || '')}</textarea>
                 <div style="margin-top: 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px;">
                     <button type="button" class="btn btn-primary btn-sm" id="merge-rule-toggle" onclick="toggleMergeRulePanel()">
                         \${uiIcon('plus')} 添加规则
@@ -1190,13 +1190,13 @@ function renderValueInput(item) {
             const rows = Math.min(Math.max(Math.ceil(value.length / 50), 3), 10);
             container.innerHTML = \`
                 <label>变量值 *</label>
-                <textarea id="text-value" placeholder="例如: localhost" rows="\${rows}" class="text-monospace">\${value}</textarea>
+                <textarea id="text-value" placeholder="例如: localhost" rows="\${rows}" class="text-monospace">\${escapeHtml(value || '')}</textarea>
                 \${recentDataBlock}
             \`;
         } else {
             container.innerHTML = \`
                 <label>变量值 *</label>
-                <input type="text" id="text-value" placeholder="例如: localhost" value="\${value}" required>
+                <input type="text" id="text-value" placeholder="例如: localhost" value="\${escapeHtml(value || '')}" required>
                 \${recentDataBlock}
             \`; 
         }
@@ -1647,7 +1647,7 @@ function updateTagOptions() {
     const container = document.getElementById('tag-selector');
 
     container.innerHTML = options.map(opt => \`
-        <div class="tag-option" data-value="\${opt}" onclick="selectTag(this)">
+        <div class="tag-option" data-value="\${escapeHtml(String(opt))}" onclick="selectTag(this)">
             \${opt}
         </div>
     \`).join('');
@@ -1745,7 +1745,7 @@ function addSelectedTag(element) {
     tag.draggable = true;
     tag.dataset.value = value;
     tag.innerHTML = \`
-        <span class="tag-text">\${value}</span>
+        <span class="tag-text">\${escapeHtml(String(value))}</span>
         <button type="button" class="remove-btn" onclick="removeSelectedTag(this)">×</button>
     \`;
 
@@ -1777,7 +1777,7 @@ function updateMultiOptions() {
     container.innerHTML = options.map(opt => {
         return \`
             <div class="available-tag"
-                 data-value="\${opt}" onclick="addSelectedTag(this)">
+                 data-value="\${escapeHtml(String(opt))}" onclick="addSelectedTag(this)">
                 \${opt}
             </div>
         \`;

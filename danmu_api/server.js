@@ -3,9 +3,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import http from 'http';
-import https from 'https';
 import zlib from 'zlib';
-import { HttpsProxyAgent } from 'https-proxy-agent';
 import dotenv from 'dotenv';
 import { Request as NodeFetchRequest } from 'node-fetch';
 import { handleRequestWithTrace } from './worker.js';
@@ -16,6 +14,7 @@ import { judgeRedisValid, initializePersistentCaches } from './utils/redis-util.
 import { persistFavorites, refreshFavoriteByKeyword } from './apis/favorite-api.js';
 import { startFavoriteScheduler, stopFavoriteScheduler } from './utils/favorite-schedule-util.js';
 import { formatHostForUrl, listenOnAllInterfaces } from './utils/server-listen-util.js';
+import { createProxyServer } from './utils/proxy-server-util.js';
 import { ensureRemoteTitleMapping } from './utils/remote-title-mapping-util.js';
 import { ensureRemoteAutoMatchMapping } from './utils/auto-match-mapping-url-util.js';
 
@@ -412,102 +411,6 @@ function createServer() {
 }
 
 /**
- * 创建代理服务器 (端口 5321)
- * 处理通用代理请求，支持配置正向代理和请求熔断
- */
-function createProxyServer() {
-  return http.createServer((req, res) => {
-    // 使用 new URL 解析参数，逻辑与 url.parse 保持一致
-    const reqUrlObj = new URL(req.url, `http://${req.headers.host}`);
-    const queryObject = Object.fromEntries(reqUrlObj.searchParams);
-
-    if (queryObject.url) {
-      // 解析 PROXY_URL 配置（统一处理代理和反向代理）
-      const proxyConfig = process.env.PROXY_URL || '';
-      let forwardProxy = null;      // 正向代理（传统代理）
-
-      if (proxyConfig) {
-        // 支持多个配置，用逗号分隔
-        const proxyConfigs = proxyConfig.split(',').map(s => s.trim()).filter(s => s);
-        
-        for (const config of proxyConfigs) {
-          // 通用忽略逻辑：忽略所有专用反代和万能反代规则
-          if (/^@/.test(config) || /^[\w-]+@http/i.test(config)) {
-            continue;
-          }
-          // 正向代理：http://proxy.com:port 或 https://proxy.com:port
-          forwardProxy = config.trim();
-          console.log('[Proxy Server] Forward proxy detected');
-          // 找到第一个有效代理就停止，避免逻辑混乱
-          break; 
-        }
-      }
-      const targetUrl = queryObject.url;
-      console.log('[Proxy Server] Target URL:', targetUrl);
-      
-      const originalUrlObj = new URL(targetUrl);
-      let options = {
-        hostname: originalUrlObj.hostname,
-        port: originalUrlObj.port || (originalUrlObj.protocol === 'https:' ? 443 : 80),
-        path: originalUrlObj.pathname + originalUrlObj.search,
-        method: req.method,
-        headers: { ...req.headers } // 传递原始请求头
-      };
-      
-      // Host 头必须被移除，以便 protocol.request 根据 options.hostname 设置正确的值
-      delete options.headers.host; 
-      
-      let protocol = originalUrlObj.protocol === 'https:' ? https : http;
-
-      // 处理正向代理逻辑
-      if (forwardProxy) {
-        // 正向代理模式：使用 HttpsProxyAgent
-        console.log('[Proxy Server] Using forward proxy agent');
-        options.agent = new HttpsProxyAgent(forwardProxy);
-      } else {
-        // 直连模式
-        console.log('[Proxy Server] No proxy configured, direct connection');
-      }
-
-      const proxyReq = protocol.request(options, (proxyRes) => {
-        res.writeHead(proxyRes.statusCode, proxyRes.headers);
-        proxyRes.pipe(res, { end: true });
-      });
-
-      // 客户端响应连接断开时中断上游；请求体读完也会触发 req.close，不能据此取消 POST。
-      res.on('close', () => {
-        if (!res.writableEnded) {
-          console.log('[Proxy Server] Client disconnected prematurely. Destroying upstream request.');
-          proxyReq.destroy();
-        }
-      });
-
-      proxyReq.on('error', (err) => {
-        // 仅忽略客户端主动断开，正常请求的上游错误仍需返回响应。
-        if (res.destroyed || req.aborted) {
-            // 只有当响应还没结束时，才打印一条 Info 级别的日志，证明熔断成功
-            if (!res.writableEnded) {
-                console.log('[Proxy Server] Upstream connection closed (expected behavior due to client interrupt).');
-            }
-            return;
-        }
-
-        console.error('Proxy request error:', err);
-        if (!res.headersSent) {
-            res.statusCode = 500;
-            res.end('Proxy Error: ' + err.message);
-        }
-      });
-
-      req.pipe(proxyReq);
-    } else {
-      res.statusCode = 400;
-      res.end('Bad Request: Missing URL parameter');
-    }
-  });
-}
-
-/**
  * 启动服务器
  * 启动主业务服务器和代理服务器
  */
@@ -538,10 +441,14 @@ async function startServer() {
     });
   }
 
-  // 启动5321端口的代理服务
+  // 启动5321端口的代理服务（仅监听回环地址：调用方为 makeProxyUrl 生成的 127.0.0.1 地址）
   proxyServer = createProxyServer();
-  const proxyBinding = await listenOnAllInterfaces(proxyServer, 5321, {
-    serviceName: 'proxy server'
+  const proxyBinding = await new Promise((resolve, reject) => {
+    proxyServer.once('error', reject);
+    proxyServer.listen(5321, '127.0.0.1', () => {
+      proxyServer.off('error', reject);
+      resolve(proxyServer.address());
+    });
   });
   console.log(`Proxy server running on http://${formatHostForUrl(proxyBinding.address)}:${proxyBinding.port}`);
 

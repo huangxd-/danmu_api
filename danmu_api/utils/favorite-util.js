@@ -3,6 +3,10 @@ import { log } from './log-util.js';
 import { normalizeFavoriteSchedule } from './favorite-schedule-util.js';
 import { extractYear } from './common-util.js';
 
+// =====================
+// 永久收藏缓存工具：条目归一化、序列化恢复、标题索引匹配与增删刷新
+// =====================
+
 function normalizeEntry(entry) {
   if (!entry || typeof entry !== 'object') return null;
   const timestamp = Number(entry.timestamp) || Date.now();
@@ -46,6 +50,7 @@ function toFavoriteMap(value) {
 // 从持久化快照恢复收藏。serverless 环境可不调用，继续使用实例内存。
 export function loadFavorites(value = {}) {
   globals.favoriteCache = toFavoriteMap(value);
+  markFavoriteCacheChanged();
   log('info', `[system] [favorite] Restored ${globals.favoriteCache.size} favorite entries`);
   return globals.favoriteCache;
 }
@@ -106,6 +111,42 @@ function getEntryTitles(keyword, entry) {
   return [...titles].filter(title => title.length >= 2);
 }
 
+// 标题反查索引：以标题为键定位收藏，收藏表大时避免每次搜索全表扫描；
+// 以版本号让索引在任意写操作后失效，读路径惰性重建
+let favoriteTitleIndex = null;
+let favoriteTitleIndexVersion = 0;
+let favoriteCacheVersion = 0;
+
+function markFavoriteCacheChanged() {
+  favoriteCacheVersion++;
+}
+
+// 同一标题可能挂在多个收藏上（年份等约束各不相同），索引值保留全部候选关键字，
+// 消费方按收藏表迭代顺序过滤，与线性扫描的首个命中语义一致
+function getFavoriteTitleIndex() {
+  if (favoriteTitleIndex && favoriteTitleIndexVersion === favoriteCacheVersion) {
+    return favoriteTitleIndex;
+  }
+  const index = new Map();
+  if (globals.favoriteCache instanceof Map) {
+    for (const [favoriteKeyword, entry] of globals.favoriteCache.entries()) {
+      // 收藏键去季后缀的精确标题不受最短长度限制（与精确相等匹配分支一致）；
+      // results 中的标题沿用 getEntryTitles 的最短长度过滤，避免短关键词误复用
+      const titles = new Set(getEntryTitles(favoriteKeyword, entry));
+      const exactTitle = stripSeasonSuffix(favoriteKeyword);
+      if (exactTitle) titles.add(exactTitle);
+      for (const title of titles) {
+        const keywords = index.get(title);
+        if (keywords) keywords.push(favoriteKeyword);
+        else index.set(title, [favoriteKeyword]);
+      }
+    }
+  }
+  favoriteTitleIndex = index;
+  favoriteTitleIndexVersion = favoriteCacheVersion;
+  return index;
+}
+
 // 搜索只能用完整标题命中收藏，避免短关键词误复用更长标题的收藏结果。
 // 季度缓存键和收藏结果中的完整标题仍视为同一部剧。
 export function resolveFavoriteForSearchKeyword(keyword, year = null) {
@@ -121,9 +162,9 @@ export function resolveFavoriteForSearchKeyword(keyword, year = null) {
   const queryTitle = stripSeasonSuffix(key);
   if (!queryTitle) return null;
 
-  for (const [favoriteKeyword, entry] of globals.favoriteCache.entries()) {
-    if (!accepts(favoriteKeyword, entry)) continue;
-    if (stripSeasonSuffix(favoriteKeyword) === queryTitle || getEntryTitles(favoriteKeyword, entry).includes(queryTitle)) {
+  for (const favoriteKeyword of getFavoriteTitleIndex().get(queryTitle) || []) {
+    const entry = globals.favoriteCache.get(favoriteKeyword);
+    if (entry && accepts(favoriteKeyword, entry)) {
       return { keyword: favoriteKeyword, entry };
     }
   }
@@ -159,6 +200,7 @@ export function addFavorite(keyword, results, details = []) {
   const now = Date.now();
   const entry = normalizeEntry({ results, details, timestamp: now, lastRefreshAt: now });
   globals.favoriteCache.set(key, entry);
+  markFavoriteCacheChanged();
   log('info', `[system] [favorite] Added favorite "${key}" with ${entry.results.length} results`);
   return entry;
 }
@@ -168,6 +210,7 @@ export function removeFavorite(keyword) {
   if (!resolved) return false;
 
   globals.favoriteCache.delete(resolved.keyword);
+  markFavoriteCacheChanged();
   log('info', `[system] [favorite] Removed favorite "${resolved.keyword}"`);
   return true;
 }
@@ -189,6 +232,7 @@ export function refreshFavorite(keyword, results, details = []) {
   });
   if (!(globals.favoriteCache instanceof Map)) globals.favoriteCache = new Map();
   globals.favoriteCache.set(key, entry);
+  markFavoriteCacheChanged();
   log('info', `[system] [favorite] Refreshed favorite "${key}" with ${entry.results.length} results`);
   return entry;
 }
