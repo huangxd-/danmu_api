@@ -14,6 +14,7 @@ import { logviewJsContent } from '../../ui/js/logview.js';
 import { mainJsContent } from '../../ui/js/main.js';
 import { getAllSourceMetas } from '../../sources/registry.js';
 import { toLogSourceName } from '../../utils/http-util.js';
+import { mockPublicDns } from '../helpers/context.js';
 
 // 临时接管 console 以收集真实输出，结束后恢复，避免污染测试输出
 function captureConsole(levels, fn) {
@@ -420,6 +421,7 @@ test('comment probe observations are isolated across concurrent calls and retrie
         if (url.includes('failed')) throw new Error('offline');
         return probeResponse([]);
     });
+    mockPublicDns(context);
     const { httpGet, httpPost } = await import('../../utils/http-util.js');
     const statuses = await Promise.all(['success', 'failed', 'post'].map(name => probeCommentResponse(async () => {
         try {

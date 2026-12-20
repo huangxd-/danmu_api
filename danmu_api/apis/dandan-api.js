@@ -4222,6 +4222,24 @@ async function fetchMergedComments(url, animeTitle, commentId, cacheKey = null) 
   return convertToDanmakuJson(mergedList, sourceTag);
 }
 
+// 合并串片段与缓存链接按公网目标校验：裸 http(s) 链接与 source:realId 中可按 http(s) 解析的 realId
+// 都须指向公网主机；纯 ID 型片段是内部路由标识（ID 拼入各源固定 API 基址），不做地址校验
+function findUnsafeCommentTarget(targetUrl) {
+  if (!targetUrl || typeof targetUrl !== 'string') return null;
+  const parts = targetUrl.split(MERGE_DELIMITER).map(part => part.trim()).filter(Boolean);
+  for (const part of parts) {
+    if (isHttpUrl(part)) {
+      if (!isPublicHttpUrl(part)) return part;
+      continue;
+    }
+    const colonIndex = part.indexOf(':');
+    if (colonIndex === -1) continue;
+    const realId = stripLinkOffset(part.slice(colonIndex + 1)).cleanUrl;
+    if (isHttpUrl(realId) && !isPublicHttpUrl(realId)) return realId;
+  }
+  return null;
+}
+
 // Extracted function for GET /api/v2/comment/:commentId
 export async function getComment(path, queryFormat, segmentFlag, clientIp, includeDuration = false, probeOnly = false) {
   const phase = createPhaseTimer();
@@ -4291,6 +4309,20 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
   if (!url) {
     log("error", `[system] [LogVar-API] Comment with ID ${commentId} not found`);
     return jsonResponse({ count: 0, comments: [] }, 404);
+  }
+  const unsafeCommentTarget = findUnsafeCommentTarget(url);
+  if (unsafeCommentTarget) {
+    log("error", "[system] [LogVar-API] URL rejected: private or non-public network target is not allowed");
+    phase('弹幕·资源定位', {
+      status: 'fail',
+      reason: '链接指向环回/内网等非公网地址，已拒绝',
+      inputs: { commentId },
+      outputs: { url: maskCredentialParams(unsafeCommentTarget) },
+    });
+    return jsonResponse(
+      { errorCode: 400, success: false, errorMessage: "URL must point to a public host", count: 0, comments: [] },
+      400
+    );
   }
   log("info", `[system] [LogVar-API] Fetched comment ID: ${commentId}`);
 
@@ -4624,10 +4656,8 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
     }
 
     // SSRF 防护：合并串中可按 http(s) 访问的片段（含无 // 或反斜杠写法，按 URL 解析归一后判定）会被直接访问，必须指向公网主机；
-    // 带 source:id 前缀的片段是内部路由标识（ID 仅作为参数拼入各源固定 API 基址），不做地址校验
-    const mergedLinks = videoUrl.split(MERGE_DELIMITER).map(s => s.trim()).filter(Boolean);
-    const bareLinks = mergedLinks.filter(link => isHttpUrl(link));
-    if (bareLinks.some(link => !isPublicHttpUrl(link))) {
+    // 带 source:id 前缀的片段按 realId 是否为 http(s) 目标同样校验，纯 ID 型内部路由标识放行
+    if (findUnsafeCommentTarget(videoUrl)) {
       log("error", "[system] [LogVar-API] URL rejected: private or non-public network target is not allowed");
       phase('弹幕·地址解析', {
         status: 'fail',
@@ -4827,7 +4857,7 @@ export async function getSegmentComment(segment, queryFormat) {
 
     // SSRF 防护：可按 http(s) 访问的分段地址（含无 // 或反斜杠写法）必须指向公网主机；
     // custom/other/local/dandan 源的 segment.url 是纯 ID（由源处理器拼入固定 API 基址），保持原行为放行
-    if (isHttpUrl(url) && !isPublicHttpUrl(url)) {
+    if (findUnsafeCommentTarget(url)) {
       log("error", "[system] [segmentcomment] URL rejected: private or non-public network target is not allowed");
       phase('分段弹幕·请求解析', {
         status: 'fail',

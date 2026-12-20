@@ -9,9 +9,10 @@ import assert from 'node:assert';
 import {
   httpGet, httpPatch, httpPut, httpDelete, jsonResponse, xmlResponse, binResponse, buildQueryString,
   sortedQueryString, updateQueryString, getPathname, toLogSourceName, runWithHttpCache,
-  getPageTitle, httpGetWithStreamCheck, sourceLogContext, httpCacheContext, isHttpUrl, isPublicHttpUrl,
+  getPageTitle, httpGetWithStreamCheck, sourceLogContext, httpCacheContext, httpPost, isHttpUrl, isPublicHttpUrl,
+  resolvePublicHttpTarget,
 } from '../../utils/http-util.js';
-import { mockJsonResponse, withMockFetch } from '../helpers/context.js';
+import { mockJsonResponse, withMockFetch, withMockDns } from '../helpers/context.js';
 
 test('httpPatch 的 allow_redirects 与 GET/POST 行为一致', async () => {
   let seenOptions = null;
@@ -359,4 +360,146 @@ test('httpGet 公网重定向取消响应体流而不是完整读取 body', asyn
   assert.strictEqual(res.status, 200);
   assert.strictEqual(cancelled, true, '重定向响应体应被 cancel 丢弃');
   assert.ok(pulled < chunks.length, `重定向响应体不应被完整读取（pulled=${pulled}）`);
+});
+test('resolvePublicHttpTarget 解析 DNS 并拒绝非公网解析结果', async () => {
+  const publicTarget = await withMockDns(
+    async () => [
+      { address: '93.184.216.34', family: 4 },
+      { address: '2606:2800:220:1:248:1893:25c8:1946', family: 6 },
+    ],
+    () => resolvePublicHttpTarget('https://cdn.example.com/a')
+  );
+  assert.strictEqual(publicTarget.host, 'cdn.example.com');
+  assert.deepStrictEqual(
+    publicTarget.addresses,
+    ['93.184.216.34', '2606:2800:220:1:248:1893:25c8:1946'],
+    '返回全部已校验地址供连接固定'
+  );
+
+  const literal = await resolvePublicHttpTarget('http://8.8.8.8/a');
+  assert.strictEqual(literal.addresses, null, '字面 IP 无需 DNS 固定');
+
+  for (const records of [
+    [{ address: '127.0.0.1', family: 4 }],
+    [{ address: '93.184.216.34', family: 4 }, { address: '10.0.0.8', family: 4 }],
+    [{ address: '::1', family: 6 }],
+  ]) {
+    await assert.rejects(
+      withMockDns(async () => records, () => resolvePublicHttpTarget('http://rebind.example.com/x')),
+      /resolves to a non-public address/,
+      `${JSON.stringify(records)} 应被拒绝`
+    );
+  }
+
+  await assert.rejects(
+    withMockDns(
+      async () => { throw Object.assign(new Error('not found'), { code: 'ENOTFOUND' }); },
+      () => resolvePublicHttpTarget('http://missing.example.com/x')
+    ),
+    /DNS resolution failed/
+  );
+  await assert.rejects(
+    withMockDns(async () => [], () => resolvePublicHttpTarget('http://empty.example.com/x')),
+    /DNS resolution returned no address/
+  );
+
+  let lookups = 0;
+  await assert.rejects(
+    withMockDns(async () => { lookups += 1; return []; }, () => resolvePublicHttpTarget('http://intranet/x')),
+    /URL is not a public http\(s\) host/
+  );
+  assert.strictEqual(lookups, 0, '主机字符串校验不通过时不触发 DNS 查询');
+});
+
+test('httpGet 解析 DNS 校验全部地址并固定连接，解析到内网时不发请求', async () => {
+  const seen = [];
+  const mockFetch = async (url, init) => {
+    seen.push({ url, init });
+    return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+
+  let lookupArgs = null;
+  const ok = await withMockFetch(mockFetch, () => httpGet('http://cdn.example.com/a'), {
+    dnsLookup: async (host, options) => {
+      lookupArgs = { host, options };
+      return [{ address: '93.184.216.34', family: 4 }];
+    },
+  });
+  assert.strictEqual(ok.status, 200);
+  assert.strictEqual(lookupArgs.host, 'cdn.example.com');
+  assert.deepStrictEqual(lookupArgs.options, { all: true, verbatim: true }, '解析全部 A/AAAA 并保持返回顺序');
+  assert.ok(seen[0].init.dispatcher, '原生 fetch 分支使用按已校验 IP 建连的 dispatcher');
+
+  let calls = 0;
+  await assert.rejects(
+    withMockFetch(
+      async () => { calls += 1; return new Response('{}', { status: 200 }); },
+      () => httpGet('http://127.0.0.1.nip.io:9321/x?.qq.com'),
+      { dnsLookup: async () => [{ address: '127.0.0.1', family: 4 }] }
+    ),
+    /resolves to a non-public address/
+  );
+  assert.strictEqual(calls, 0, 'DNS 解析到内网时不应发出请求');
+
+  const manual = [];
+  const manualResponse = await withMockFetch(
+    async (url, init) => {
+      manual.push({ url, redirect: init?.redirect });
+      return new Response(null, { status: 302, headers: { location: 'http://127.0.0.1:9321/internal' } });
+    },
+    () => httpGet('http://rebind.example.com/redirect', { allow_redirects: false, validStatusCodes: [302] }),
+    { dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }] }
+  );
+  assert.strictEqual(manualResponse.status, 302, 'allow_redirects=false 时返回首个 3xx 响应');
+  assert.deepStrictEqual(manual.map(item => item.url), ['http://rebind.example.com/redirect'], '不跟随重定向目标');
+  assert.strictEqual(manual[0].redirect, 'manual');
+});
+
+test('httpPost 与 GET 共用逐跳校验：307 保留方法与请求体，301 改 GET，跨源去凭据', async () => {
+  const calls = [];
+  const mock = async (url, init) => {
+    calls.push({ url, method: init?.method, body: init?.body, headers: init?.headers || {} });
+    if (url === 'https://origin.example.com/submit') {
+      return new Response(null, { status: 307, headers: { location: 'https://other.example.com/next' } });
+    }
+    return new Response('{"ok":true}', { status: 200 });
+  };
+  const result = await withMockFetch(mock, () => httpPost('https://origin.example.com/submit', '{"secret":1}', {
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token', Cookie: 'sid=1', 'X-Trace': 'keep' },
+  }));
+  assert.strictEqual(result.status, 200);
+  assert.strictEqual(calls[1].method, 'POST', '307 保留方法');
+  assert.strictEqual(calls[1].body, '{"secret":1}', '307 保留请求体');
+  assert.strictEqual(calls[1].headers['Content-Type'], 'application/json');
+  assert.strictEqual(calls[1].headers.Authorization, undefined, '跨源跳转移除 Authorization');
+  assert.strictEqual(calls[1].headers.Cookie, undefined, '跨源跳转移除 Cookie');
+  assert.strictEqual(calls[1].headers['X-Trace'], 'keep', '非凭据请求头保留');
+
+  const blocked = [];
+  await assert.rejects(
+    withMockFetch(async (url) => {
+      blocked.push(url);
+      if (url === 'https://origin.example.com/submit') {
+        return new Response(null, { status: 307, headers: { location: 'http://127.0.0.1:9321/internal' } });
+      }
+      return new Response('{}', { status: 200 });
+    }, () => httpPost('https://origin.example.com/submit', '{"secret":1}')),
+    /Redirect target is not a public http\(s\) host/
+  );
+  assert.deepStrictEqual(blocked, ['https://origin.example.com/submit'], 'POST 请求体与凭据不应转发到内网');
+
+  const converted = [];
+  await withMockFetch(async (url, init) => {
+    converted.push({ url, method: init?.method, body: init?.body, headers: init?.headers || {} });
+    if (url === 'https://origin.example.com/old') {
+      return new Response(null, { status: 301, headers: { location: '/new' } });
+    }
+    return new Response('{"ok":true}', { status: 200 });
+  }, () => httpPost('https://origin.example.com/old', '{"secret":1}', {
+    headers: { 'Content-Type': 'application/json', 'Content-Length': '13' },
+  }));
+  assert.strictEqual(converted[1].method, 'GET', '301 的 POST 改 GET');
+  assert.strictEqual(converted[1].body, undefined, '改 GET 后丢弃请求体');
+  assert.strictEqual(converted[1].headers['Content-Type'], undefined, '改 GET 后移除请求体相关头');
+  assert.strictEqual(converted[1].headers['Content-Length'], undefined);
 });
