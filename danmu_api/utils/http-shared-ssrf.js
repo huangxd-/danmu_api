@@ -17,6 +17,12 @@ function isPrivateIPv4(host) {
     || a >= 224;
 }
 
+// 判断主机是否属于 IP 字面量形态（IPv6、点分 IPv4 或纯数字 IPv4 写法）
+export function isIpLiteralHost(host) {
+  const normalized = String(host || '').replace(/^\[|\]$/g, '');
+  return normalized.includes(':') || /^\d+$/.test(normalized) || /^(\d{1,3}\.)+\d{1,3}$/.test(normalized);
+}
+
 // 判断 IP 字面量是否可路由到公网（IPv4 按保留网段表，IPv6 仅放行 2000::/3 全球单播）
 export function isPublicIpAddress(address) {
   const host = String(address || '').replace(/^\[|\]$/g, '');
@@ -56,7 +62,7 @@ export function isPublicHttpUrl(rawUrl) {
   const host = parsed.hostname.replace(/^\[|\]$/g, '');
   if (!host) return false;
   // IPv6 与点分/纯数字 IP 字面量按保留网段与 2000::/3 规则判断
-  if (host.includes(':') || /^\d+$/.test(host) || /^(\d{1,3}\.)+\d{1,3}$/.test(host)) {
+  if (isIpLiteralHost(host)) {
     return isPublicIpAddress(host);
   }
   // 环回与本地解析域名族固定拦截，避免依赖本机 hosts 指向内网；

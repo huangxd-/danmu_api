@@ -4,6 +4,8 @@ import { HttpsProxyAgent } from 'https-proxy-agent';
 import { maskCredentialParams } from './pipeline-trace.js';
 import {
   resolvePublicHttpTarget,
+  createPinnedLookup,
+  shouldSwitchRedirectToGet,
   MAX_REDIRECT_HOPS,
   REDIRECT_STATUS_CODES,
   CROSS_ORIGIN_REDIRECT_STRIPPED_HEADERS,
@@ -27,15 +29,6 @@ export function createProxyServer() {
       }
     });
   });
-}
-
-// 将上游 socket 连接固定到已校验公网 IP
-function createPinnedLookup(addresses) {
-  const records = addresses.map(address => ({ address, family: address.includes(':') ? 6 : 4 }));
-  return (hostname, options, callback) => {
-    if (options?.all) callback(null, records);
-    else callback(null, records[0].address, records[0].family);
-  };
 }
 
 async function handleProxyRequest(req, res) {
@@ -90,7 +83,7 @@ async function handleProxyRequest(req, res) {
 
   console.log('[Proxy Server] Target URL:', maskCredentialParams(targetUrl));
 
-  // 读取请求体（301/302/307/308 跟随重定向时按规则重放或丢弃）
+  // 读取请求体（3xx 跟随重定向时按状态码规则重放或丢弃）
   let currentMethod = req.method;
   let currentHeaders = { ...req.headers };
   delete currentHeaders.host;
@@ -180,7 +173,7 @@ async function handleProxyRequest(req, res) {
       currentHeaders = Object.fromEntries(Object.entries(currentHeaders).filter(([key]) =>
         !CROSS_ORIGIN_REDIRECT_STRIPPED_HEADERS.has(key.toLowerCase())));
     }
-    if (statusCode === 303 || ((statusCode === 301 || statusCode === 302) && currentMethod === 'POST')) {
+    if (shouldSwitchRedirectToGet(statusCode, currentMethod)) {
       currentMethod = 'GET';
       currentBody = null;
       currentHeaders = Object.fromEntries(Object.entries(currentHeaders).filter(([key]) =>

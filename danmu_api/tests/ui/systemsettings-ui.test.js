@@ -24,6 +24,13 @@ function extractFrontendFunction(source, name) {
   return match ? match[0] : null;
 }
 
+// 与前端 escapeHtml 保持一致的测试转义实现
+function escapeHtmlForTest(value) {
+  return String(value)
+    .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+}
+
 test('ASS dropdowns, content-type parsing and export guard', async () => {
   assert.equal((apitestJsContent.match(/options: \['json', 'xml', 'ass'\]/g) || []).length, 2);
   assert.match(apitestJsContent, /<option value="ass">ASS 字幕<\/option>/);
@@ -295,12 +302,10 @@ test('系统设置页按声明顺序把环境变量归入分类', () => {
   assert.strictEqual(extra.system[0].key, 'UNKNOWN_KEY', '未登记的变量归入系统分类');
   assert.strictEqual(extra.system[0].description, '未分类配置项', '未登记变量使用默认说明');
 });
+
 test('系统设置选择类控件对标签正文进行 HTML 转义', () => {
   const payload = '<img src=x onerror=alert(1)>';
   const container = {};
-  const escape = value => String(value)
-    .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
   const context = vm.createContext({
     document: {
       body: { dataset: {} }, addEventListener() {},
@@ -308,7 +313,7 @@ test('系统设置选择类控件对标签正文进行 HTML 转义', () => {
       querySelectorAll: () => [],
     },
     window: { addEventListener() {} }, editingCategory: 'api', setTimeout() {},
-    uiIcon: () => '', escapeHtml: escape,
+    uiIcon: () => '', escapeHtml: escapeHtmlForTest,
     previewState: { categorizedVars: {} },
   });
   vm.runInContext(systemSettingsJsContent, context);
@@ -326,9 +331,6 @@ test('系统设置选项编辑后重新渲染的标签正文同样转义', () =>
   const payload = '<img src=x onerror=alert(1)>';
   const tagSelector = {};
   const availableTags = {};
-  const escape = value => String(value)
-    .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
   const context = vm.createContext({
     document: {
       body: { dataset: {} }, addEventListener() {},
@@ -339,7 +341,7 @@ test('系统设置选项编辑后重新渲染的标签正文同样转义', () =>
         : id === 'env-form' ? { addEventListener() {} } : null,
       querySelectorAll: () => [],
     },
-    window: { addEventListener() {} }, editingKeyName: '', escapeHtml: escape,
+    window: { addEventListener() {} }, editingKeyName: '', escapeHtml: escapeHtmlForTest,
   });
   vm.runInContext(systemSettingsJsContent, context);
 
@@ -351,6 +353,7 @@ test('系统设置选项编辑后重新渲染的标签正文同样转义', () =>
   assert.doesNotMatch(availableTags.innerHTML, /<img\b/, '更新多选项后不得注入标签');
   assert.match(availableTags.innerHTML, /&lt;img src=x onerror=alert\(1\)&gt;/);
 });
+
 test('系统设置合并暂存区渲染同样转义标签正文', () => {
   const payload = '<img src=x onerror=alert(1)>';
   const confirmBtn = { disabled: false };
@@ -372,9 +375,7 @@ test('系统设置合并暂存区渲染同样转义标签正文', () => {
     },
     window: { addEventListener() {} }, editingKeyName: '', setTimeout() {},
     uiIcon: () => '',
-    escapeHtml: value => String(value)
-      .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-      .replaceAll('"', '&quot;').replaceAll("'", '&#39;'),
+    escapeHtml: escapeHtmlForTest,
   });
   vm.runInContext(systemSettingsJsContent, context);
   vm.runInContext(`stagingTags = [${JSON.stringify(payload)}];`, context);

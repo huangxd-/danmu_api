@@ -10,7 +10,7 @@ import {
   httpGet, httpPatch, httpPut, httpDelete, jsonResponse, xmlResponse, binResponse, buildQueryString,
   sortedQueryString, updateQueryString, getPathname, toLogSourceName, runWithHttpCache,
   getPageTitle, httpGetWithStreamCheck, sourceLogContext, httpCacheContext, httpPost, isHttpUrl, isPublicHttpUrl,
-  resolvePublicHttpTarget,
+  resolvePublicHttpTarget, createPinnedLookup, shouldSwitchRedirectToGet,
 } from '../../utils/http-util.js';
 import { mockJsonResponse, withMockFetch, withMockDns } from '../helpers/context.js';
 
@@ -177,6 +177,21 @@ test('http-util httpGetWithStreamCheck 流式读取、嗅探回调与错误处�
     () => httpGetWithStreamCheck('http://example.com/e'),
   );
   assert.strictEqual(serverError, null, '非 2xx 由内部捕获并返回 null（调用方以 null 表示本次无数据）');
+});
+
+test('httpGetWithStreamCheck 对公网重定向逐跳校验并拒绝内网目标', async () => {
+  const requested = [];
+  const mock = async (url, init) => {
+    requested.push({ url, redirect: init?.redirect });
+    if (url === 'https://origin.example.com/stream') {
+      return new Response(null, { status: 302, headers: { location: 'http://127.0.0.1:9321/internal' } });
+    }
+    return new Response('{"ok":true}', { status: 200 });
+  };
+  const result = await withMockFetch(mock, () => httpGetWithStreamCheck('https://origin.example.com/stream'));
+  assert.strictEqual(result, null, '指向内网的重定向目标被拒绝且函数按失败返回 null');
+  assert.deepStrictEqual(requested.map(item => item.url), ['https://origin.example.com/stream']);
+  assert.strictEqual(requested[0].redirect, 'manual', '公网流式请求使用逐跳校验的 manual 重定向模式');
 });
 
 test('isPublicHttpUrl 放行公网 http(s) 链接', () => {
@@ -361,6 +376,7 @@ test('httpGet 公网重定向取消响应体流而不是完整读取 body', asyn
   assert.strictEqual(cancelled, true, '重定向响应体应被 cancel 丢弃');
   assert.ok(pulled < chunks.length, `重定向响应体不应被完整读取（pulled=${pulled}）`);
 });
+
 test('resolvePublicHttpTarget 解析 DNS 并拒绝非公网解析结果', async () => {
   const publicTarget = await withMockDns(
     async () => [
@@ -399,9 +415,25 @@ test('resolvePublicHttpTarget 解析 DNS 并拒绝非公网解析结果', async 
     /DNS resolution failed/
   );
   await assert.rejects(
+    withMockDns(
+      async () => { throw Object.assign(new Error('system failure'), { code: 'EAI_SYSTEM' }); },
+      () => resolvePublicHttpTarget('http://lookup-fail.example.com/x')
+    ),
+    /DNS resolution failed/,
+    '带错误码的 DNS 解析失败必须拒绝而不是退回未固定连接'
+  );
+  await assert.rejects(
     withMockDns(async () => [], () => resolvePublicHttpTarget('http://empty.example.com/x')),
     /DNS resolution returned no address/
   );
+
+  for (const [label, dnsLookup] of [
+    ['无错误码', async () => { throw new Error('dns module unavailable'); }],
+    ['未实现错误码', async () => { throw Object.assign(new Error('not implemented'), { code: 'ERR_NOT_IMPLEMENTED' }); }],
+  ]) {
+    const degraded = await withMockDns(dnsLookup, () => resolvePublicHttpTarget('https://runtime-fallback.example.com/x'));
+    assert.strictEqual(degraded.addresses, null, `${label}时退化为仅主机字符串校验`);
+  }
 
   let lookups = 0;
   await assert.rejects(
@@ -440,6 +472,17 @@ test('httpGet 解析 DNS 校验全部地址并固定连接，解析到内网时�
     /resolves to a non-public address/
   );
   assert.strictEqual(calls, 0, 'DNS 解析到内网时不应发出请求');
+
+  let lookupFailFetches = 0;
+  await assert.rejects(
+    withMockFetch(
+      async () => { lookupFailFetches += 1; return new Response('{}', { status: 200 }); },
+      () => httpGet('http://lookup-fail.example.com/x'),
+      { dnsLookup: async () => { throw Object.assign(new Error('system failure'), { code: 'EAI_SYSTEM' }); } }
+    ),
+    /DNS resolution failed/
+  );
+  assert.strictEqual(lookupFailFetches, 0, 'DNS 解析失败时不应退回未固定连接的请求');
 
   const manual = [];
   const manualResponse = await withMockFetch(
@@ -496,10 +539,36 @@ test('httpPost 与 GET 共用逐跳校验：307 保留方法与请求体，301 �
     }
     return new Response('{"ok":true}', { status: 200 });
   }, () => httpPost('https://origin.example.com/old', '{"secret":1}', {
-    headers: { 'Content-Type': 'application/json', 'Content-Length': '13' },
+    headers: { 'Content-Type': 'application/json', 'Content-Length': '13', 'Transfer-Encoding': 'chunked' },
   }));
   assert.strictEqual(converted[1].method, 'GET', '301 的 POST 改 GET');
   assert.strictEqual(converted[1].body, undefined, '改 GET 后丢弃请求体');
   assert.strictEqual(converted[1].headers['Content-Type'], undefined, '改 GET 后移除请求体相关头');
   assert.strictEqual(converted[1].headers['Content-Length'], undefined);
+  assert.strictEqual(converted[1].headers['Transfer-Encoding'], undefined, '改 GET 后移除分块传输头');
+});
+
+test('createPinnedLookup 按 options.all 返回 IPv4/IPv6 地址记录', () => {
+  const lookup = createPinnedLookup(['93.184.216.34', '2606:2800:220:1:248:1893:25c8:1946']);
+  const calls = [];
+  lookup('cdn.example.com', { all: false }, (...args) => calls.push(args));
+  assert.deepStrictEqual(calls[0], [null, '93.184.216.34', 4], '单地址模式返回首个 IPv4 地址与 family');
+  lookup('cdn.example.com', { all: true }, (...args) => calls.push(args));
+  assert.deepStrictEqual(calls[1], [null, [
+    { address: '93.184.216.34', family: 4 },
+    { address: '2606:2800:220:1:248:1893:25c8:1946', family: 6 },
+  ]], 'all 模式返回全部已校验地址记录');
+});
+
+test('shouldSwitchRedirectToGet 按状态码与方法决定是否改写为 GET', () => {
+  assert.equal(shouldSwitchRedirectToGet(303, 'POST'), true);
+  assert.equal(shouldSwitchRedirectToGet(303, 'PUT'), true);
+  assert.equal(shouldSwitchRedirectToGet(303, 'GET'), false, '303 的 GET 保持 GET');
+  assert.equal(shouldSwitchRedirectToGet(303, 'HEAD'), false, '303 的 HEAD 保持 HEAD');
+  assert.equal(shouldSwitchRedirectToGet(301, 'POST'), true);
+  assert.equal(shouldSwitchRedirectToGet(302, 'POST'), true);
+  assert.equal(shouldSwitchRedirectToGet(301, 'GET'), false);
+  assert.equal(shouldSwitchRedirectToGet(302, 'HEAD'), false);
+  assert.equal(shouldSwitchRedirectToGet(307, 'POST'), false, '307 保留 POST 方法');
+  assert.equal(shouldSwitchRedirectToGet(308, 'POST'), false, '308 保留 POST 方法');
 });
