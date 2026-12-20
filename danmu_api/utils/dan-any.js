@@ -1,5 +1,6 @@
 import { adapterCatalog } from '@dan-uni/dan-any/adapters/catalog';
 import { log } from './log-util.js';
+import { isPrintableUtf8, utf8BytesToText } from './codec-util.js';
 
 const DDPLAY_ADAPTER_ID = 'dan_any.adapter.ddplay-json';
 const BILI_XML_ADAPTER_ID = 'dan_any.adapter.bili-xml';
@@ -266,7 +267,12 @@ function extractRecordText(content) {
       .map(block => (block?.block?.case === 'text' ? String(block.block.value ?? '') : ''))
       .join('');
   }
-  if (body.case === 'native') return String(body.value ?? '');
+  // native 是平台原生高级弹幕的原始字节（如 B 站 mode 7 的 JSON），必须按 UTF-8 解码；
+  // 直接 String(Uint8Array) 只会得到 "91,34,48,..." 这类字节值文本。非文本载荷丢弃。
+  if (body.case === 'native') {
+    const bytes = body.value;
+    return isPrintableUtf8(bytes) ? utf8BytesToText(bytes) : '';
+  }
   return '';
 }
 

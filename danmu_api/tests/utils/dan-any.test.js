@@ -5,6 +5,7 @@ import {
   danAnyFormatCatalog,
   danAnyFormats,
   getDanAnyBackend,
+  importSourceDanAny,
   setDanAnyBackendForTest,
 } from '../../utils/dan-any.js';
 
@@ -314,3 +315,66 @@ test('WASM 与 pure-JS 双后端自动选择及全格式产物逐字节一致', 
     setDanAnyBackendForTest('auto');
   }
 });
+
+test('bili-pb 高级弹幕(native)按 UTF-8 解码，不再输出字节值数字弹幕', async () => {
+  const subtitles = [
+    { progress: 2500, mode: 1, content: '普通滚动弹幕' },
+    { progress: 5000, mode: 1, content: JSON.stringify(['0.05', '0.1', '1-1', '4.07', '我们从陌生到相爱', 0, 0, '0.05', '0.1', 0, 0, 1, '宋体', 0]) },
+    { progress: 8000, mode: 7, content: '{"role":"年轻韩立","voice":"配音"}' },
+    { progress: 9000, mode: 4, content: '' },
+  ];
+  const pbBytes = new Uint8Array([
+    ...encodeBiliSegItem(subtitles[0]),
+    ...encodeBiliSegItem(subtitles[1]),
+    ...encodeBiliSegItem(subtitles[2]),
+    ...encodeBiliSegItem(subtitles[3]),
+  ]);
+
+  for (const backend of ['wasm', 'js']) {
+    setDanAnyBackendForTest(backend);
+    try {
+      const parsed = await importSourceDanAny('dan_any.adapter.bili-pb', pbBytes, {
+        extractLikes: true,
+        preserveGradient: true,
+        rawRecordMapper: ({ record, positionMs, mode, text }) => ({ id: record.id, progress: positionMs, mode, content: text }),
+      });
+      assert.deepEqual(parsed.map(item => [item.progress, item.mode, item.content]), [
+        [2500, 1, '普通滚动弹幕'],
+        [5000, 1, JSON.stringify(['0.05', '0.1', '1-1', '4.07', '我们从陌生到相爱', 0, 0, '0.05', '0.1', 0, 0, 1, '宋体', 0])],
+        [8000, 1, '{"role":"年轻韩立","voice":"配音"}'],
+      ]);
+      for (const item of parsed) {
+        assert.doesNotMatch(item.content, /^\d+(,\d+)+$/, `numeric danmaku leaked from ${backend}`);
+      }
+    } finally {
+      setDanAnyBackendForTest('auto');
+    }
+  }
+});
+
+function encodeVarint(value) {
+  const bytes = [];
+  let rest = value;
+  while (rest > 0x7f) {
+    bytes.push((rest & 0x7f) | 0x80);
+    rest >>>= 7;
+  }
+  bytes.push(rest);
+  return bytes;
+}
+
+function encodeLengthDelimited(fieldNumber, payload) {
+  const bytes = payload instanceof Uint8Array ? [...payload] : [...new TextEncoder().encode(payload)];
+  return [...encodeVarint((fieldNumber << 3) | 2), ...encodeVarint(bytes.length), ...bytes];
+}
+
+// DmSegMobileReply.elems[1] -> DanmakuElem{progress:2, mode:3, content:7}
+function encodeBiliSegItem({ progress, mode, content }) {
+  const contentBytes = new TextEncoder().encode(content);
+  const elem = [
+    ...encodeVarint((2 << 3) | 0), ...encodeVarint(progress),
+    ...encodeVarint((3 << 3) | 0), ...encodeVarint(mode),
+    ...encodeVarint((7 << 3) | 2), ...encodeVarint(contentBytes.length), ...contentBytes,
+  ];
+  return [...encodeVarint((1 << 3) | 2), ...encodeVarint(elem.length), ...elem];
+}
