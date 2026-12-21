@@ -8,9 +8,12 @@ import { applyDanmuWatermarks, resolveWatermarkConfig } from './watermark-util.j
 import {
   buildFormatCacheKey,
   getCommentCacheEntry,
-  getFormattedCommentCache,
   setFormattedCommentCache,
 } from './cache-util.js';
+import {
+  getFormattedCommentCacheWithL2,
+  writePersistedFormattedCache,
+} from './comment-cache-store.js';
 
 // =====================
 // danmu处理相关函数
@@ -796,10 +799,13 @@ function scheduleFormattedCacheUpgrade(cacheKey, formatKey, format, comments, en
       'full',
     );
     if (fullConverted) {
-      setFormattedCommentCache(cacheKey, formatKey, fullConverted, {
+      const stored = setFormattedCommentCache(cacheKey, formatKey, fullConverted, {
         tier: 'full',
         expectedGeneration,
       });
+      if (stored) {
+        await writePersistedFormattedCache(cacheKey, formatKey, fullConverted);
+      }
     }
   });
 }
@@ -823,7 +829,7 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
 
   if (canUseFormatCache) {
     const formatCacheKey = buildFormatCacheKey(format, globals.envs);
-    const cached = getFormattedCommentCache(cacheKey, formatCacheKey);
+    const cached = await getFormattedCommentCacheWithL2(cacheKey, formatCacheKey);
     if (cached) {
       if (cached.tier === 'lite' && cached.commentTier === 'full' && !context.skipFormatUpgrade) {
         const entry = getCommentCacheEntry(cacheKey);

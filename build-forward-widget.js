@@ -49,6 +49,19 @@ const optionalModules = {
     export async function setLocalRedisKey() {}
     export async function updateLocalRedisCaches() {}
     export async function getLocalRedisCaches() {}
+    export async function getLocalRedisEphemeral() { return null; }
+    export async function setLocalRedisEphemeral() { return false; }
+    export async function deleteLocalRedisByPrefix() { return 0; }
+  `,
+  'danmu_api/utils/comment-cache-store.js': `
+    import { getCommentCache, getFormattedCommentCache } from './cache-util.js';
+    export async function getCommentCacheWithL2(key) { return getCommentCache(key); }
+    export async function getFormattedCommentCacheWithL2(key, fmt) { return getFormattedCommentCache(key, fmt); }
+    export async function readPersistedCommentCache() { return null; }
+    export async function writePersistedCommentCache() { return false; }
+    export async function readPersistedFormattedCache() { return null; }
+    export async function writePersistedFormattedCache() { return false; }
+    export async function clearPersistedCommentCache() {}
   `,
 };
 
@@ -65,6 +78,7 @@ const forwardRuntimeCompatPlugin = {
     build.onLoad({ filter: /.*/, namespace: 'forward-optional-modules' }, args => ({
       loader: 'js',
       contents: replacements.get(args.path),
+      resolveDir: path.dirname(args.path),
     }));
     build.onResolve({ filter: /^node:async_hooks$/ }, () => ({ path: 'async-hooks', namespace: 'forward-node-builtins' }));
     build.onLoad({ filter: /^async-hooks$/, namespace: 'forward-node-builtins' }, () => ({

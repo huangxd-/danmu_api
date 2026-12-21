@@ -147,6 +147,7 @@ test('双线全链路（JSON 源）：先轻量解析输出并写 lite 缓存，
     RATE_LIMIT_MAX_REQUESTS: '0',
     COMMENT_CACHE_MIN_COUNT: '0',
     CONVERT_COLOR: 'default',
+    LOCAL_CACHE_ENABLED: 'false',
   };
 
   const waitedPromises = [];
@@ -229,6 +230,7 @@ test('双线全链路（二进制 bili-pb 源 + 链接偏移）：前台轻量�
     RATE_LIMIT_MAX_REQUESTS: '0',
     COMMENT_CACHE_MIN_COUNT: '0',
     CONVERT_COLOR: 'default',
+    LOCAL_CACHE_ENABLED: 'false',
   };
 
   const firstRes = await handleRequestWithTrace(
@@ -277,6 +279,7 @@ test('双线格式导出：首次 XML 走轻量极速输出，后台同步升级
     RATE_LIMIT_MAX_REQUESTS: '0',
     COMMENT_CACHE_MIN_COUNT: '0',
     CONVERT_COLOR: 'default',
+    LOCAL_CACHE_ENABLED: 'false',
   };
 
   const firstXmlRes = await handleRequestWithTrace(

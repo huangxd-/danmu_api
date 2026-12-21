@@ -1,5 +1,6 @@
 import { Globals, globals } from "../configs/globals.js";
 import { getEpisodeIdFloor, queryCacheKeys } from "../utils/cache-util.js";
+import { clearPersistedCommentCache } from "../utils/comment-cache-store.js";
 import { jsonResponse } from "../utils/http-util.js";
 import { HTML_TEMPLATE } from "../ui/template.js";
 import { formatLogMessage, log } from "../utils/log-util.js";
@@ -254,6 +255,9 @@ export async function handleClearCache(req) {
     }
 
     if (effectiveItems.includes('episodeNum')) globals.episodeNum = getEpisodeIdFloor();
+    if (effectiveItems.includes('commentCache')) {
+      await clearPersistedCommentCache();
+    }
     log("info", `[system] [server] Memory cache cleared successfully`);
 
     // 显式清理仅写选中键，不携带默认收藏或未读取的其他查询数据。
