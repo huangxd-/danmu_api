@@ -743,6 +743,31 @@ test('resolveIpBlacklist 精确/CIDR/斜杠正则/字面量转义', () => {
   }
 });
 
+test('resolveSsrfFakeIpRanges 解析 IPv4/IPv6 CIDR 并跳过非法项', () => {
+  const saved = snapshotProcessEnv();
+  try {
+    initEnvs({ SSRF_FAKE_IP_RANGES: ' 28.0.0.0/8 ; fd12:3456::/32 , 1.2.3.4/33 , 2001:db8::/129 , 1.2.3.4 , 10.0.0.0/ , 10.0.0.0/8/24 ' });
+    const captured = captureWarn(() => Envs.resolveSsrfFakeIpRanges());
+    assert.deepStrictEqual(captured.value, [
+      { ip: '28.0.0.0', prefix: 8 },
+      { ip: 'fd12:3456::', prefix: 32 },
+    ]);
+    assert.strictEqual(captured.messages.length, 5);
+    assert.ok(captured.messages.every(message => /Invalid SSRF_FAKE_IP_RANGES entry: /.test(message)));
+
+    const config = Globals.init({ SSRF_FAKE_IP_RANGES: '198.18.0.0/15,fc00::/18' });
+    assert.deepStrictEqual(config.ssrfFakeIpRanges, [
+      { ip: '198.18.0.0', prefix: 15 },
+      { ip: 'fc00::', prefix: 18 },
+    ]);
+
+    initEnvs({});
+    assert.deepStrictEqual(Envs.resolveSsrfFakeIpRanges(), []);
+  } finally {
+    restoreProcessEnv(saved);
+  }
+});
+
 test('Envs.set 写入 process.env 与 accessedEnvVars（值统一转字符串）', () => {
   const saved = snapshotProcessEnv();
   try {

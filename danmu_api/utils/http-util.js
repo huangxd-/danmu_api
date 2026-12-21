@@ -4,7 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import https from 'node:https';
 import http from 'node:http';
 import { extractPageTitle } from './http-shared.js';
-import { isPublicHttpUrl, isPublicIpAddress, isIpLiteralHost } from './http-shared-ssrf.js';
+import { isPublicHttpUrl, isPublicIpAddress, isIpLiteralHost, isFakeIpAddress } from './http-shared-ssrf.js';
 export { toLogSourceName, jsonResponse, xmlResponse, binResponse, buildQueryString, sortedQueryString, updateQueryString, getPathname } from './http-shared.js';
 
 // 跨异步生命周期链路的日志上下文追踪器
@@ -160,7 +160,9 @@ async function getPublicFetchAgent() {
   return publicFetchAgent;
 }
 
-// 解析公网 http(s) 目标：主机字符串校验通过后解析全部 A/AAAA 并逐一校验为公网地址；
+// 解析公网 http(s) 目标：主机字符串校验通过后解析全部 A/AAAA 并逐一校验为公网地址
+// （本地透明代理 fake-ip 池返回的虚拟地址同样放行，连接仍固定到解析结果由本机代理按域名转发；
+// 内置池之外的 fake-ip 网段经 SSRF_FAKE_IP_RANGES 追加）；
 // 无 DNS 接口的运行时（如边缘 Worker）退化为主机字符串校验；返回已校验地址供连接固定
 export async function resolvePublicHttpTarget(rawUrl, role = 'URL') {
   const targetUrl = String(rawUrl || '').trim();
@@ -188,8 +190,9 @@ export async function resolvePublicHttpTarget(rawUrl, role = 'URL') {
   if (!Array.isArray(records) || records.length === 0) {
     throw new Error(`${role} DNS resolution returned no address: ${host}`);
   }
+  const extraFakeIpRanges = globals.ssrfFakeIpRanges;
   const addresses = records.map(record => record?.address).filter(Boolean);
-  if (addresses.length === 0 || addresses.some(address => !isPublicIpAddress(address))) {
+  if (addresses.length === 0 || addresses.some(address => !isPublicIpAddress(address) && !isFakeIpAddress(address, extraFakeIpRanges))) {
     throw new Error(`${role} resolves to a non-public address: ${host}`);
   }
   return { url: targetUrl, host, addresses };

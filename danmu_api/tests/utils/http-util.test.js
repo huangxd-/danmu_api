@@ -12,7 +12,9 @@ import {
   getPageTitle, httpGetWithStreamCheck, sourceLogContext, httpCacheContext, httpPost, isHttpUrl, isPublicHttpUrl,
   resolvePublicHttpTarget, createPinnedLookup, shouldSwitchRedirectToGet,
 } from '../../utils/http-util.js';
+import { Globals } from '../../configs/globals.js';
 import { mockJsonResponse, withMockFetch, withMockDns } from '../helpers/context.js';
+import { isFakeIpAddress } from '../../utils/http-shared-ssrf.js';
 
 test('httpPatch 的 allow_redirects 与 GET/POST 行为一致', async () => {
   let seenOptions = null;
@@ -443,6 +445,100 @@ test('resolvePublicHttpTarget 解析 DNS 并拒绝非公网解析结果', async 
   assert.strictEqual(lookups, 0, '主机字符串校验不通过时不触发 DNS 查询');
 });
 
+test('resolvePublicHttpTarget 放行本地透明代理 fake-ip 解析结果并固定该地址', async () => {
+  for (const records of [
+    [{ address: '198.18.0.0', family: 4 }],
+    [{ address: '198.18.0.48', family: 4 }],
+    [{ address: '198.18.255.255', family: 4 }],
+    [{ address: '198.19.0.0', family: 4 }],
+    [{ address: '198.19.255.255', family: 4 }],
+    [{ address: 'fc00::', family: 6 }],
+    [{ address: 'fc00::1', family: 6 }],
+    [{ address: 'fc00:3fff:ffff::1', family: 6 }],
+    [{ address: 'fdfe:dcba:9876::1', family: 6 }],
+    [{ address: 'fd00:6152::2', family: 6 }],
+  ]) {
+    const target = await withMockDns(async () => records, () => resolvePublicHttpTarget('https://api.example.com/x'));
+    assert.deepStrictEqual(
+      target.addresses,
+      records.map(record => record.address),
+      `${records[0].address} 应放行供连接固定`
+    );
+  }
+
+  const mixed = await withMockDns(
+    async () => [{ address: '198.18.0.48', family: 4 }, { address: '93.184.216.34', family: 4 }],
+    () => resolvePublicHttpTarget('https://mixed.example.com/x')
+  );
+  assert.deepStrictEqual(mixed.addresses, ['198.18.0.48', '93.184.216.34'], 'fake-ip 与公网地址的混合解析结果全部固定');
+
+  for (const records of [
+    [{ address: '198.18.0.48', family: 4 }, { address: '10.0.0.8', family: 4 }],
+    [{ address: 'fd00::1', family: 6 }],
+    [{ address: 'fc00:4000::1', family: 6 }],
+  ]) {
+    await assert.rejects(
+      withMockDns(async () => records, () => resolvePublicHttpTarget('http://deny-fakeip.example.com/x')),
+      /resolves to a non-public address/,
+      `${JSON.stringify(records)} 应被拒绝`
+    );
+  }
+
+  for (const literal of ['http://198.18.0.48/a', 'http://[fc00::1]/a', 'http://[fdfe:dcba:9876::1]/a', 'http://[fd00:6152::2]/a']) {
+    assert.strictEqual(isPublicHttpUrl(literal), false, `${literal} 字面量仍不属于公网主机`);
+    await assert.rejects(
+      resolvePublicHttpTarget(literal),
+      /URL is not a public http\(s\) host/,
+      `${literal} 按主机字符串校验直接拒绝`
+    );
+  }
+});
+
+test('resolvePublicHttpTarget 放行 SSRF_FAKE_IP_RANGES 配置的自定义 fake-ip 网段', async () => {
+  const hadRangeConfig = Object.prototype.hasOwnProperty.call(Globals.envs, 'ssrfFakeIpRanges');
+  const previousRanges = Globals.envs.ssrfFakeIpRanges;
+  Globals.envs.ssrfFakeIpRanges = [{ ip: '28.0.0.0', prefix: 8 }, { ip: 'fd12:3456::', prefix: 32 }];
+  try {
+    for (const records of [
+      [{ address: '28.1.2.3', family: 4 }],
+      [{ address: 'fd12:3456::9', family: 6 }],
+    ]) {
+      const target = await withMockDns(async () => records, () => resolvePublicHttpTarget('https://api.example.com/x'));
+      assert.deepStrictEqual(target.addresses, records.map(record => record.address));
+    }
+    await assert.rejects(
+      withMockDns(async () => [{ address: '10.1.2.3', family: 4 }], () => resolvePublicHttpTarget('http://deny.example.com/x')),
+      /resolves to a non-public address/,
+      '配置扩展 fake-ip 网段时内网地址仍拒绝'
+    );
+  } finally {
+    if (hadRangeConfig) Globals.envs.ssrfFakeIpRanges = previousRanges;
+    else delete Globals.envs.ssrfFakeIpRanges;
+  }
+});
+
+test('isFakeIpAddress 判定 fake-ip 虚拟地址池边界', () => {
+  for (const address of [
+    '198.18.0.0', '198.18.0.48', '198.18.255.255', '198.19.0.0', '198.19.255.255',
+    'fc00::', 'fc00::1', 'FC00:3FFF:FFFF::1',
+    'fdfe:dcba:9876::1', 'fdfe:dcba:9876:ffff::1', 'fd00:6152::2',
+  ]) {
+    assert.equal(isFakeIpAddress(address), true, `${address} 应属于 fake-ip 池`);
+  }
+  for (const address of [
+    '198.17.255.255', '198.20.0.1', '10.0.0.1', '127.0.0.1', '198.18.0.256', '198.18.0',
+    'fc01::1', 'fd00::1', 'fc00:4000::1', 'fc00:ffff::1', 'fdfe:dcba:9877::1', 'fdfe:dbca:9876::1', 'fd00:6153::1',
+    '::1', '2606:2800:220:1:248:1893:25c8:1946', '', null, 'not-an-ip',
+  ]) {
+    assert.equal(isFakeIpAddress(address), false, `${String(address)} 不应属于 fake-ip 池`);
+  }
+  assert.equal(isFakeIpAddress('28.1.2.3'), false, '未配置扩展网段时不放行私有地址');
+  assert.equal(isFakeIpAddress('28.1.2.3', [{ ip: '28.0.0.0', prefix: 8 }]), true, '扩展网段按 IPv4 CIDR 放行');
+  assert.equal(isFakeIpAddress('29.1.2.3', [{ ip: '28.0.0.0', prefix: 8 }]), false, '扩展网段之外仍拒绝');
+  assert.equal(isFakeIpAddress('fd12:3456::9', [{ ip: 'fd12:3456::', prefix: 32 }]), true, '扩展网段按 IPv6 CIDR 放行');
+  assert.equal(isFakeIpAddress('fd12:3457::9', [{ ip: 'fd12:3456::', prefix: 32 }]), false, '扩展网段之外 IPv6 仍拒绝');
+});
+
 test('httpGet 解析 DNS 校验全部地址并固定连接，解析到内网时不发请求', async () => {
   const seen = [];
   const mockFetch = async (url, init) => {
@@ -496,6 +592,58 @@ test('httpGet 解析 DNS 校验全部地址并固定连接，解析到内网时�
   assert.strictEqual(manualResponse.status, 302, 'allow_redirects=false 时返回首个 3xx 响应');
   assert.deepStrictEqual(manual.map(item => item.url), ['http://rebind.example.com/redirect'], '不跟随重定向目标');
   assert.strictEqual(manual[0].redirect, 'manual');
+});
+
+test('httpGet 在 fake-ip 解析下固定虚拟地址发请求，重定向到内网仍拒绝', async () => {
+  const seen = [];
+  const ok = await withMockFetch(
+    async (url, init) => {
+      seen.push({ url, init });
+      return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+    () => httpGet('https://api.example.com/x'),
+    { dnsLookup: async () => [{ address: '198.18.0.48', family: 4 }] }
+  );
+  assert.strictEqual(ok.status, 200);
+  assert.ok(seen[0].init.dispatcher, 'fake-ip 目标沿用按已校验地址固定连接的 dispatcher');
+
+  const hops = [];
+  const redirected = await withMockFetch(
+    async (url) => {
+      hops.push(url);
+      if (hops.length === 1) {
+        return new Response(null, { status: 302, headers: { location: 'https://cdn.example.com/next' } });
+      }
+      return new Response('{"ok":true}', { status: 200 });
+    },
+    () => httpGet('https://api.example.com/redirect'),
+    {
+      dnsLookup: async host => (host === 'api.example.com'
+        ? [{ address: '198.18.0.48', family: 4 }]
+        : [{ address: 'fc00::1', family: 6 }]),
+    }
+  );
+  assert.strictEqual(redirected.status, 200);
+  assert.deepStrictEqual(hops, ['https://api.example.com/redirect', 'https://cdn.example.com/next'], '首跳与重定向目标均按 fake-ip 放行');
+
+  await assert.rejects(
+    withMockFetch(
+      async (url) => {
+        if (url === 'https://api.example.com/to-private') {
+          return new Response(null, { status: 302, headers: { location: 'https://internal.example.com/x' } });
+        }
+        return new Response('{}', { status: 200 });
+      },
+      () => httpGet('https://api.example.com/to-private'),
+      {
+        dnsLookup: async host => (host === 'api.example.com'
+          ? [{ address: '198.18.0.48', family: 4 }]
+          : [{ address: '10.0.0.8', family: 4 }]),
+      }
+    ),
+    /resolves to a non-public address/,
+    '重定向目标解析到内网时仍被拒绝'
+  );
 });
 
 test('httpPost 与 GET 共用逐跳校验：307 保留方法与请求体，301 改 GET，跨源去凭据', async () => {

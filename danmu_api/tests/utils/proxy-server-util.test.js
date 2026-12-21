@@ -93,6 +93,25 @@ test('5321 代理 DNS 解析到私网地址时返回 400 且不请求上游', as
   });
 });
 
+test('5321 代理放行 fake-ip 解析结果并固定连接虚拟地址', async (t) => {
+  const base = await startProxy(t);
+  await withMockDns(async () => [{ address: '198.18.0.48', family: 4 }], async () => {
+    const calls = mockUpstreamHops(t, [
+      { statusCode: 200, headers: { 'content-type': 'text/plain' }, body: 'fake-ip-body' },
+    ]);
+    const response = await fetch(`${base}/proxy?url=${encodeURIComponent('http://api.example.com/v2/search')}`);
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), 'fake-ip-body');
+    assert.equal(calls.length, 1);
+    let pinned = null;
+    calls[0].options.lookup('api.example.com', { all: true }, (error, records) => {
+      pinned = { error, records };
+    });
+    assert.strictEqual(pinned.error, null);
+    assert.deepStrictEqual(pinned.records, [{ address: '198.18.0.48', family: 4 }], '连接固定到 fake-ip 虚拟地址');
+  });
+});
+
 test('5321 代理向公网目标转发并透传响应', async (t) => {
   const base = await startProxy(t);
   await withMockDns(publicDns, async () => {

@@ -619,6 +619,7 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 | DEPLOY_PLATFROM_TOKEN    | 【可选】部署平台token，调用部署服务API需要，配置后可使用UI界面配置服务，不同部署平台获取方式可查看 [部署平台环境变量配置指南](https://github.com/huangxd-/danmu_api/tree/main/danmu_api/ui/README.md#部署平台环境变量配置指南) ，docker部署和本地node部署并不需要配置       |
 | NODE_TLS_REJECT_UNAUTHORIZED      | 【可选】在建立 HTTPS 连接时是否验证服务器的 SSL/TLS 证书，0表示忽略，默认为1       |
 | IP_BLACKLIST    | 【可选】IP 黑名单列表，命中则拒绝请求。支持逗号/分号/换行分隔，支持 `/regex/` 或 `/regex/i` 正则，支持 IPv4/IPv6 CIDR，例如：`192.168.1.10,10.0.0.0/24,2001:db8::/64,/^203\.0\.113\./`       |
+| SSRF_FAKE_IP_RANGES    | 【可选】自定义 fake-ip 透明代理虚拟地址段（CIDR，IPv4/IPv6，逗号或分号分隔）。内置池已含 198.18.0.0/15、fc00::/18、fdfe:dcba:9876::/48、fd00:6152::/32；仅当代理 fake-ip-range 配置在这些网段之外时填写       |
 
 ```regex
 # EPISODE_TITLE_FILTER 默认值
@@ -862,9 +863,10 @@ npm run watermark:verify -- --secret '你的密钥' --resource 'comment:10001' -
 │       ├── favorite-schedule-util.js # 定时刷新的校验、时间计算与调度工具
 │       ├── favorite-util.js    # 永久收藏缓存的匹配、增删、刷新及序列化工具
 │       ├── hanjutv-util.js     # 韩剧tv加解密工具
-│       ├── http-shared-ssrf.js # 弹幕地址公网校验（Node 与 Forward 共用，拒绝环回/内网/保留网段）
+│       ├── http-shared-ssrf.js # 弹幕地址公网校验（Node 与 Forward 共用，拒绝环回/内网/保留网段，放行透明代理 fake-ip 池及 SSRF_FAKE_IP_RANGES）
 │       ├── http-util.js        # 请求工具
 │       ├── imdb-util.js        # IMDB API请求工具
+│       ├── ip-util.js          # IPv4/IPv6 解析与 CIDR 网段匹配
 │       ├── local-redis-util.js # 本地redis工具
 │       ├── log-util.js         # 日志工具
 │       ├── local-danmu-parser.js # 本地弹幕文件解析与资源键工具
