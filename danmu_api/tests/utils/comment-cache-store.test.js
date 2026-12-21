@@ -310,4 +310,17 @@ test('L2 过期或低于 COMMENT_CACHE_MIN_COUNT 时自动忽略，不回填无�
   Globals.localCacheValid = true;
 
   assert.equal(await getCommentCacheWithL2(key), null);
+
+  // 关闭 COMMENT_CACHE_PERSIST 时不读写磁盘 L2
+  Globals.init({
+    LOG_LEVEL: 'error',
+    COMMENT_CACHE_MINUTES: '5',
+    COMMENT_CACHE_MIN_COUNT: '0',
+    LOCAL_CACHE_ENABLED: 'true',
+    COMMENT_CACHE_PERSIST: 'false',
+  });
+  Globals.deployPlatform = 'node';
+  Globals.localCacheValid = true;
+  assert.equal(await getCommentCacheWithL2(key), null);
+  assert.equal(await writePersistedCommentCache('https://example.test/disabled-persist', [{ p: '1.00,1,16777215', m: '禁用持久化' }]), false);
 });

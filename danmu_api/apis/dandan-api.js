@@ -20,6 +20,7 @@ import {
   registerDualTrackFullBuilder,
   replayDirectDanAnyCalls,
   runWithDanAnyDualTrack,
+  runWithDanAnyMode,
   scheduleDanAnyBackgroundTask,
 } from "../utils/dan-any.js";
 import {
@@ -83,6 +84,18 @@ const tmdbSource = getSourceByKey('tmdb');
 // 用于聚合请求的去重Map
 const PENDING_DANMAKU_REQUESTS = new Map();
 const recoveryMatchCache = createRecoveryMatchCache();
+
+async function runCommentFetchWithConfiguredMode(fetchFn) {
+  const mode = globals.danAnyMode || 'dual';
+  if (mode === 'full') {
+    return { result: await runWithDanAnyMode('full', fetchFn), session: null, mode };
+  }
+  if (mode === 'lite') {
+    return { result: await runWithDanAnyMode('lite', fetchFn), session: null, mode };
+  }
+  const dual = await runWithDanAnyDualTrack(fetchFn);
+  return { result: dual.result, session: dual.session, mode: 'dual' };
+}
 
 function scheduleDirectFullCachePersist(cacheKey, comments) {
   if (!cacheKey || !Array.isArray(comments) || !isCommentCacheReusable(comments.length)) return;
@@ -4577,12 +4590,14 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
   };
 
   let dualTrackSession = null;
+  let fetchMode = 'full';
   if (segmentFlag) {
     danmus = await fetchEpisodeDanmus();
   } else {
-    const dual = await runWithDanAnyDualTrack(fetchEpisodeDanmus);
-    danmus = dual.result;
-    dualTrackSession = dual.session;
+    const executed = await runCommentFetchWithConfiguredMode(fetchEpisodeDanmus);
+    danmus = executed.result;
+    dualTrackSession = executed.session;
+    fetchMode = executed.mode;
   }
 
   // 本步骤内部完成了屏蔽词、同时间点去重等处理，取各配置记录中最早登记的弹幕条数作为处理前数量，
@@ -4714,9 +4729,11 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
     if (danmus && danmus.comments) danmus = danmus.comments;
     if (!Array.isArray(danmus)) danmus = [];
     if (danmus.length > 0) {
-      canUpgrade = typeof dualTrackSession?.fullBuilder === 'function'
+      canUpgrade = fetchMode === 'dual'
+        && typeof dualTrackSession?.fullBuilder === 'function'
         && isCommentCacheReusable(danmus.length);
-      cacheGeneration = setCommentCache(cacheKey, danmus, { tier: canUpgrade ? 'lite' : 'full' });
+      const cacheTier = (canUpgrade || fetchMode === 'lite') ? 'lite' : 'full';
+      cacheGeneration = setCommentCache(cacheKey, danmus, { tier: cacheTier });
     }
   }
 
@@ -4738,8 +4755,8 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
   const response = await formatDanmuResponse(responseData, queryFormat, {
     resourceKey: `comment:${commentId}`,
     cacheKey: !segmentFlag ? cacheKey : undefined,
-    danAnyMode: canUpgrade ? 'lite' : undefined,
-    skipFormatUpgrade: canUpgrade,
+    danAnyMode: fetchMode === 'full' ? 'full' : 'lite',
+    skipFormatUpgrade: canUpgrade || fetchMode === 'lite',
   });
 
   if (!segmentFlag && danmus.length > 0) {
@@ -4769,7 +4786,7 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
           return adjusted;
         },
       });
-    } else {
+    } else if (fetchMode !== 'lite') {
       scheduleDirectFullCachePersist(cacheKey, danmus);
     }
   }
@@ -4970,12 +4987,14 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
     };
 
     let dualTrackSession = null;
+    let fetchMode = 'full';
     if (segmentFlag) {
       danmus = await fetchUrlDanmus();
     } else {
-      const dual = await runWithDanAnyDualTrack(fetchUrlDanmus);
-      danmus = dual.result;
-      dualTrackSession = dual.session;
+      const executed = await runCommentFetchWithConfiguredMode(fetchUrlDanmus);
+      danmus = executed.result;
+      dualTrackSession = executed.session;
+      fetchMode = executed.mode;
     }
 
     log("info", `[system] [LogVar-API] Successfully fetched ${danmus.length} comments from URL`);
@@ -5003,9 +5022,11 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
     let canUpgrade = false;
     let cacheGeneration = null;
     if (!segmentFlag && Array.isArray(danmus) && danmus.length > 0) {
-      canUpgrade = typeof dualTrackSession?.fullBuilder === 'function'
+      canUpgrade = fetchMode === 'dual'
+        && typeof dualTrackSession?.fullBuilder === 'function'
         && isCommentCacheReusable(danmus.length);
-      cacheGeneration = setCommentCache(cacheKey, danmus, { tier: canUpgrade ? 'lite' : 'full' });
+      const cacheTier = (canUpgrade || fetchMode === 'lite') ? 'lite' : 'full';
+      cacheGeneration = setCommentCache(cacheKey, danmus, { tier: cacheTier });
     }
 
     const responseData = buildDanmuResponse({
@@ -5025,8 +5046,8 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
     const response = await formatDanmuResponse(responseData, queryFormat, {
       resourceKey: cleanUrl,
       cacheKey: !segmentFlag ? cacheKey : undefined,
-      danAnyMode: canUpgrade ? 'lite' : undefined,
-      skipFormatUpgrade: canUpgrade,
+      danAnyMode: fetchMode === 'full' ? 'full' : 'lite',
+      skipFormatUpgrade: canUpgrade || fetchMode === 'lite',
     });
 
     if (!segmentFlag && Array.isArray(danmus) && danmus.length > 0) {
@@ -5045,7 +5066,7 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
             return applyOffset(fullList, singleUrlOffset);
           },
         });
-      } else {
+      } else if (fetchMode !== 'lite') {
         scheduleDirectFullCachePersist(cacheKey, danmus);
       }
     }
@@ -5141,7 +5162,7 @@ export async function getSegmentComment(segment, queryFormat) {
     markStepActive('分段弹幕·抓取与过滤');
 
     log("info", `[system] [segmentcomment] 开始从本地请求分段弹幕... URL: ${url}`);
-    const { result: fetchedSegmentDanmus, session: dualTrackSession } = await runWithDanAnyDualTrack(async () => {
+    const { result: fetchedSegmentDanmus, session: dualTrackSession, mode: fetchMode } = await runCommentFetchWithConfiguredMode(async () => {
       // 根据平台调用相应的分段弹幕获取方法
       if (platform === "qq") {
         return sourceLogContext.run('tencent', () => tencentSource.getSegmentComments(segment));
@@ -5205,9 +5226,11 @@ export async function getSegmentComment(segment, queryFormat) {
     let canUpgrade = false;
     let cacheGeneration = null;
     if (danmus.length > 0) {
-      canUpgrade = typeof dualTrackSession?.fullBuilder === 'function'
+      canUpgrade = fetchMode === 'dual'
+        && typeof dualTrackSession?.fullBuilder === 'function'
         && isCommentCacheReusable(danmus.length);
-      cacheGeneration = setCommentCache(cacheKey, danmus, { tier: canUpgrade ? 'lite' : 'full' });
+      const cacheTier = (canUpgrade || fetchMode === 'lite') ? 'lite' : 'full';
+      cacheGeneration = setCommentCache(cacheKey, danmus, { tier: cacheTier });
     }
 
     const responseData = {
@@ -5226,8 +5249,8 @@ export async function getSegmentComment(segment, queryFormat) {
     const response = await formatDanmuResponse(responseData, queryFormat, {
       resourceKey: `${platform}:${stripLinkOffset(url).cleanUrl}`,
       cacheKey,
-      danAnyMode: canUpgrade ? 'lite' : undefined,
-      skipFormatUpgrade: canUpgrade,
+      danAnyMode: fetchMode === 'full' ? 'full' : 'lite',
+      skipFormatUpgrade: canUpgrade || fetchMode === 'lite',
     });
 
     if (danmus.length > 0) {
@@ -5238,7 +5261,7 @@ export async function getSegmentComment(segment, queryFormat) {
           fullBuilder: dualTrackSession.fullBuilder,
           queryFormat,
         });
-      } else {
+      } else if (fetchMode !== 'lite') {
         scheduleDirectFullCachePersist(cacheKey, danmus);
       }
     }

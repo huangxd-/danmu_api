@@ -407,3 +407,85 @@ test('selectDanAnyBackend 依据 benchmark 按引擎、操作类型、载体与�
     setDanAnyBackendForTest('auto');
   }
 });
+
+test('前端开放配置项 DAN_ANY_MODE / DAN_ANY_BACKEND / DAN_ANY_NATIVE_DOWNGRADE / DAN_ANY_EXPORT_EMBED / COMMENT_CACHE_PERSIST 正确生效', async context => {
+  resetSearchState();
+  clearPendingDanAnyUpgrades();
+  context.after(async () => {
+    await waitForPendingDanAnyUpgrades();
+    resetSearchState();
+  });
+
+  // 1. DAN_ANY_BACKEND=js 生效并覆盖自动选择
+  Globals.init({ LOG_LEVEL: 'error', DAN_ANY_BACKEND: 'js' });
+  assert.equal(Globals.envs.danAnyBackend, 'js');
+  assert.equal(selectDanAnyBackend({ engine: 'full', op: 'import', capability: 'wasm-gc' }), 'js');
+
+  // 2. 非法枚举回退默认值
+  Globals.init({
+    LOG_LEVEL: 'error',
+    DAN_ANY_MODE: 'invalid',
+    DAN_ANY_BACKEND: 'invalid',
+    DAN_ANY_NATIVE_DOWNGRADE: 'invalid',
+    DAN_ANY_EXPORT_EMBED: 'invalid',
+  });
+  assert.equal(Globals.envs.danAnyMode, 'dual');
+  assert.equal(Globals.envs.danAnyBackend, 'auto');
+  assert.equal(Globals.envs.danAnyNativeDowngrade, 'raw_text');
+  assert.equal(Globals.envs.danAnyExportEmbed, 'default');
+  assert.equal(Globals.envs.commentCachePersist, true);
+
+  // 3. DAN_ANY_NATIVE_DOWNGRADE=drop 与 raw_text 区别生效
+  const pbBytes = new Uint8Array([
+    ...encodeBiliSegItem({ progress: 2500, mode: 1, content: '普通滚动' }),
+    ...encodeBiliSegItem({ progress: 6500, mode: 7, content: JSON.stringify(['0.05', '0.1', '1-1', '4.07', '降级正文', 0, 0, '0.05', '0.1', 0, 0, 1, '宋体', 0]) }),
+    ...encodeBiliSegItem({ progress: 8000, mode: 7, content: '{"role":"不可解析JSON"}' }),
+  ]);
+  Globals.init({ LOG_LEVEL: 'error', DAN_ANY_NATIVE_DOWNGRADE: 'drop' });
+  const droppedParsed = await importSourceDanAny('dan_any.adapter.bili-pb', pbBytes, {
+    mode: 'full',
+    rawRecordMapper: ({ positionMs, text }) => [positionMs, text],
+  });
+  assert.deepEqual(droppedParsed, [[2500, '普通滚动'], [6500, '降级正文']]);
+
+  Globals.init({ LOG_LEVEL: 'error', DAN_ANY_NATIVE_DOWNGRADE: 'raw_text' });
+  const rawTextParsed = await importSourceDanAny('dan_any.adapter.bili-pb', pbBytes, {
+    mode: 'full',
+    rawRecordMapper: ({ positionMs, text }) => [positionMs, text],
+  });
+  assert.deepEqual(rawTextParsed, [[2500, '普通滚动'], [6500, '降级正文'], [8000, '{"role":"不可解析JSON"}']]);
+
+  // 4. DAN_ANY_EXPORT_EMBED=none 导出纯净原生格式（不带 dan_any 元数据注释）
+  const sample = { comments: [{ cid: 1, p: '1.5,1,16777215,u1', m: '纯净测试' }] };
+  const noneXml = await convertDanAny(sample, 'bili.xml', { danAnyExportEmbed: 'none' }, { mode: 'full' });
+  assert.equal(noneXml.type, 'xml');
+  assert.ok(!noneXml.data.includes('dan_any'));
+
+  // 5. DAN_ANY_MODE=lite 不触发后台升级；DAN_ANY_MODE=full 首次即返回全量缓存
+  context.mock.method(MaiduiduiSource.prototype, 'getEpisodeDanmu', async () => [
+    { uuid: 'm1', times: 6.5, color: '#00ff00', colorList: ['#00ff00', '#0000ff'], barrageUuid: 1, content: '模式测试', likeNum: 4 },
+  ]);
+
+  const liteUrl = 'https://www.mddcloud.com.cn/detail/mode-lite-1';
+  const liteRes = await handleRequestWithTrace(
+    new MockRequest(`${urlPrefix}/api/v2/comment?url=${encodeURIComponent(liteUrl)}&format=json`),
+    { LOG_LEVEL: 'error', RATE_LIMIT_MAX_REQUESTS: '0', COMMENT_CACHE_MIN_COUNT: '0', LOCAL_CACHE_ENABLED: 'false', DAN_ANY_MODE: 'lite', CONVERT_COLOR: 'default' },
+    'node',
+    'mode-ip',
+  );
+  const liteBody = await liteRes.json();
+  assert.equal(liteBody.comments[0].p, '6.50,1,65280,[maiduidui]');
+  await waitForPendingDanAnyUpgrades();
+  assert.equal(getCommentCacheEntry(resolveCommentCacheKey(liteUrl))?.tier, 'lite');
+
+  const fullUrl = 'https://www.mddcloud.com.cn/detail/mode-full-1';
+  const fullRes = await handleRequestWithTrace(
+    new MockRequest(`${urlPrefix}/api/v2/comment?url=${encodeURIComponent(fullUrl)}&format=json`),
+    { LOG_LEVEL: 'error', RATE_LIMIT_MAX_REQUESTS: '0', COMMENT_CACHE_MIN_COUNT: '0', LOCAL_CACHE_ENABLED: 'false', DAN_ANY_MODE: 'full', CONVERT_COLOR: 'default' },
+    'node',
+    'mode-ip',
+  );
+  const fullBody = await fullRes.json();
+  assert.equal(fullBody.comments[0].p, '6.00,1,65280,[maiduidui]');
+  assert.equal(getCommentCacheEntry(resolveCommentCacheKey(fullUrl))?.tier, 'full');
+});

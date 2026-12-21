@@ -438,9 +438,12 @@ export function isCommentCacheReusable(count) {
 }
 
 export function buildFormatCacheKey(format, envs = {}) {
-    if (format !== 'ass' && format !== 'generic.ass') return format;
-    const signature = ASS_FORMAT_ENV_KEYS.map(key => `${key}=${envs?.[key] ?? ''}`).join('|');
-    return `ass:${signature}`;
+    if (format === 'ass' || format === 'generic.ass') {
+        const signature = ASS_FORMAT_ENV_KEYS.map(key => `${key}=${envs?.[key] ?? ''}`).join('|');
+        return `ass:${signature}`;
+    }
+    const embedMode = envs?.danAnyExportEmbed || 'default';
+    return embedMode === 'default' ? format : `${format}:embed=${embedMode}`;
 }
 
 // 检查弹幕缓存是否有效（未过期）

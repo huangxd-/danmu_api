@@ -828,10 +828,11 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
     && Array.isArray(watermarkedData?.comments);
 
   if (canUseFormatCache) {
+    const engineSetting = globals.danAnyMode || 'dual';
     const formatCacheKey = buildFormatCacheKey(format, globals.envs);
     const cached = await getFormattedCommentCacheWithL2(cacheKey, formatCacheKey);
     if (cached) {
-      if (cached.tier === 'lite' && cached.commentTier === 'full' && !context.skipFormatUpgrade) {
+      if (engineSetting === 'dual' && cached.tier === 'lite' && cached.commentTier === 'full' && !context.skipFormatUpgrade) {
         const entry = getCommentCacheEntry(cacheKey);
         if (entry) {
           scheduleFormattedCacheUpgrade(
@@ -847,9 +848,10 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
       return buildConvertedResponse(cached.result, watermarkedData);
     }
 
+    const activeFormatMode = engineSetting === 'full' ? 'full' : 'lite';
     let converted;
     try {
-      converted = await convertFormatPayload(watermarkedData, format, globals.envs, 'lite');
+      converted = await convertFormatPayload(watermarkedData, format, globals.envs, activeFormatMode);
     } catch (error) {
       if (format === 'xml') {
         log("error", `[system] [danmu] Failed to convert to XML: ${error.message}`);
@@ -863,11 +865,16 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
     if (converted) {
       const entry = getCommentCacheEntry(cacheKey);
       if (entry) {
-        setFormattedCommentCache(cacheKey, formatCacheKey, converted, {
-          tier: 'lite',
+        const formatTier = activeFormatMode === 'full' ? 'full' : 'lite';
+        const stored = setFormattedCommentCache(cacheKey, formatCacheKey, converted, {
+          tier: formatTier,
           expectedGeneration: entry.generation,
         });
-        if (!context.skipFormatUpgrade && entry.tier === 'full') {
+        if (stored && formatTier === 'full') {
+          scheduleDanAnyBackgroundTask(`persist-fmt:${cacheKey}:${formatCacheKey}`, async () => {
+            await writePersistedFormattedCache(cacheKey, formatCacheKey, converted);
+          });
+        } else if (engineSetting === 'dual' && !context.skipFormatUpgrade && entry.tier === 'full') {
           scheduleFormattedCacheUpgrade(
             cacheKey,
             formatCacheKey,
@@ -882,7 +889,8 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
     return buildConvertedResponse(converted, watermarkedData);
   }
 
-  const mode = context.danAnyMode || (cacheKey ? 'lite' : 'full');
+  const engineSetting = globals.danAnyMode || 'dual';
+  const mode = context.danAnyMode || (engineSetting === 'lite' ? 'lite' : engineSetting === 'full' ? 'full' : (cacheKey ? 'lite' : 'full'));
   let converted;
   try {
     converted = await convertFormatPayload(watermarkedData, format, globals.envs, mode);

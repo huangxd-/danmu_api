@@ -1,4 +1,5 @@
 import { Envs } from './envs.js';
+import { configureDanAny } from '../utils/dan-any.js';
 import { describeConfigValue, recordConfigAccess, recordConfigEffect } from '../utils/pipeline-trace.js';
 
 const TRAILING_RELEASE_YEAR_PATTERN = /(?:\s*[（(]\s*(?:19|20)\d{2}\s*[)）]|\s*[\[［]\s*(?:19|20)\d{2}\s*[\]］]|\s*【\s*(?:19|20)\d{2}\s*】)\s*$/;
@@ -62,6 +63,11 @@ export const Globals = {
   init(env = {}) {
     this.env = env;
     this.envs = Envs.load(this.env);
+    configureDanAny({
+      backend: this.envs.danAnyBackend,
+      nativeDowngrade: this.envs.danAnyNativeDowngrade,
+      exportEmbed: this.envs.danAnyExportEmbed,
+    });
     this.originalEnvVars = Object.fromEntries(Envs.getOriginalEnvVars());
     this.accessedEnvVars = Object.fromEntries(Envs.getAccessedEnvVars());
     return this.getConfig();
@@ -73,6 +79,11 @@ export const Globals = {
    */
   reInit() {
     this.envs = Envs.load(this.env);
+    configureDanAny({
+      backend: this.envs.danAnyBackend,
+      nativeDowngrade: this.envs.danAnyNativeDowngrade,
+      exportEmbed: this.envs.danAnyExportEmbed,
+    });
     this.originalEnvVars = Object.fromEntries(Envs.getOriginalEnvVars());
     this.accessedEnvVars = Object.fromEntries(Envs.getAccessedEnvVars());
     return this.getConfig();

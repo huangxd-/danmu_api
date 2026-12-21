@@ -120,11 +120,35 @@ const lifecycleContextStorage = new AsyncLocalStorage();
 const pendingBackgroundTasks = new Map();
 const pendingBackgroundTimers = new Set();
 
-let preferredBackend = 'auto';
-let runtimePromise = null;
+let testBackendOverride = null;
+let configuredBackend = 'auto';
+let configuredNativeDowngrade = 'raw_text';
+let configuredExportEmbed = 'default';
+let wasmRuntimePromise = null;
+let jsRuntimePromise = null;
 let activeBackend = null;
 let jsLitePromise = null;
 let wasmLitePromise = null;
+
+function effectivePreferredBackend() {
+  return testBackendOverride ?? configuredBackend;
+}
+
+export function configureDanAny({
+  backend,
+  nativeDowngrade,
+  exportEmbed,
+} = {}) {
+  if (backend === 'auto' || backend === 'wasm' || backend === 'js') {
+    configuredBackend = backend;
+  }
+  if (nativeDowngrade === 'raw_text' || nativeDowngrade === 'drop' || nativeDowngrade === 'off') {
+    configuredNativeDowngrade = nativeDowngrade;
+  }
+  if (exportEmbed === 'default' || exportEmbed === 'embed' || exportEmbed === 'lossy' || exportEmbed === 'none') {
+    configuredExportEmbed = exportEmbed;
+  }
+}
 
 function supportsWasmGc() {
   try {
@@ -169,8 +193,9 @@ export function selectDanAnyBackend({
   isObjectInput = false,
   capability = detectRuntimeWasmCapability(),
 } = {}) {
-  if (preferredBackend === 'wasm') return 'wasm';
-  if (preferredBackend === 'js') return 'js';
+  const preferred = effectivePreferredBackend();
+  if (preferred === 'wasm') return 'wasm';
+  if (preferred === 'js') return 'js';
 
   if (engine === 'full') {
     return capability === 'wasm-gc' ? 'wasm' : 'js';
@@ -223,7 +248,7 @@ function getWasmLiteRuntime() {
 async function getLiteRuntimeForTask(task) {
   const backend = selectDanAnyBackend({ ...task, engine: 'lite' });
   if (backend === 'wasm') {
-    if (preferredBackend === 'wasm') {
+    if (testBackendOverride === 'wasm') {
       return { backend: 'wasm', lite: await getWasmLiteRuntime() };
     }
     try {
@@ -348,40 +373,59 @@ async function createJsRuntime() {
   };
 }
 
-async function initRuntime() {
-  if (preferredBackend === 'wasm') {
-    const runtime = await createWasmRuntime();
-    activeBackend = runtime.backend;
-    return runtime;
+function getWasmFullRuntime() {
+  if (!wasmRuntimePromise) {
+    wasmRuntimePromise = createWasmRuntime().catch(error => {
+      wasmRuntimePromise = null;
+      throw error;
+    });
   }
-  if (preferredBackend === 'js') {
-    const runtime = await createJsRuntime();
-    activeBackend = runtime.backend;
-    return runtime;
+  return wasmRuntimePromise;
+}
+
+function getJsFullRuntime() {
+  if (!jsRuntimePromise) {
+    jsRuntimePromise = createJsRuntime().catch(error => {
+      jsRuntimePromise = null;
+      throw error;
+    });
   }
-  if (selectDanAnyBackend({ engine: 'full', op: 'import' }) === 'wasm') {
+  return jsRuntimePromise;
+}
+
+async function getRuntime() {
+  const preferred = effectivePreferredBackend();
+  if (preferred === 'wasm') {
+    if (testBackendOverride === 'wasm') {
+      const runtime = await getWasmFullRuntime();
+      activeBackend = runtime.backend;
+      return runtime;
+    }
     try {
-      const runtime = await createWasmRuntime();
+      const runtime = await getWasmFullRuntime();
       activeBackend = runtime.backend;
       return runtime;
     } catch (error) {
       log('warn', `[system] [dan-any] WASM backend unavailable (${error?.message || error}); falling back to JS backend`);
     }
   }
-  const runtime = await createJsRuntime();
+  if (preferred === 'js') {
+    const runtime = await getJsFullRuntime();
+    activeBackend = runtime.backend;
+    return runtime;
+  }
+  if (selectDanAnyBackend({ engine: 'full', op: 'import' }) === 'wasm') {
+    try {
+      const runtime = await getWasmFullRuntime();
+      activeBackend = runtime.backend;
+      return runtime;
+    } catch (error) {
+      log('warn', `[system] [dan-any] WASM backend unavailable (${error?.message || error}); falling back to JS backend`);
+    }
+  }
+  const runtime = await getJsFullRuntime();
   activeBackend = runtime.backend;
   return runtime;
-}
-
-function getRuntime() {
-  if (!runtimePromise) {
-    runtimePromise = initRuntime().catch(error => {
-      runtimePromise = null;
-      activeBackend = null;
-      throw error;
-    });
-  }
-  return runtimePromise;
 }
 
 export function getDanAnyBackend() {
@@ -389,8 +433,7 @@ export function getDanAnyBackend() {
 }
 
 export function setDanAnyBackendForTest(mode = 'auto') {
-  preferredBackend = mode;
-  runtimePromise = null;
+  testBackendOverride = mode === 'auto' ? null : mode;
   activeBackend = null;
 }
 
@@ -541,17 +584,22 @@ function extractRecordText(content) {
   return '';
 }
 
-async function applyNativeDowngradeIfNeeded(runtime, bundleBytes) {
+async function applyNativeDowngradeIfNeeded(runtime, bundleBytes, modeOverride) {
   if (!(bundleBytes instanceof Uint8Array) || bundleBytes.length === 0) return bundleBytes;
+  const downgradeMode = modeOverride || configuredNativeDowngrade;
+  if (downgradeMode === 'off') return bundleBytes;
   const { pkg, client, nativeDowngradePb } = runtime;
   const summary = client.batchSummary(bundleBytes, { include: ['advanced'] });
   if (!summary?.advancedRecords) return bundleBytes;
   await runtime.ensurePlugin(NATIVE_DOWNGRADE_PLUGIN_ID);
+  const onUnparseable = downgradeMode === 'drop'
+    ? nativeDowngradePb.NativeDowngradeUnparseable.DROP
+    : nativeDowngradePb.NativeDowngradeUnparseable.RAW_TEXT;
   const downgradeCfg = pkg.toBinary(
     nativeDowngradePb.NativeDowngradeConfigSchema,
     pkg.create(nativeDowngradePb.NativeDowngradeConfigSchema, {
       target: nativeDowngradePb.NativeDowngradeTarget.TEXT,
-      onUnparseable: nativeDowngradePb.NativeDowngradeUnparseable.RAW_TEXT,
+      onUnparseable,
     }),
   );
   const downgradeResp = client.plugin(NATIVE_DOWNGRADE_PLUGIN_ID, 'apply', downgradeCfg, bundleBytes);
@@ -1132,17 +1180,26 @@ export async function convertDanAny(danmuData, format, envs = {}, options = {}) 
   });
   const bundle = await client.importBytes(input, DDPLAY_ADAPTER_ID);
 
-  let exportOptions;
+  const exportEmbedSetting = envs?.danAnyExportEmbed || configuredExportEmbed;
+  const exportConfigInit = {};
   if (spec.adapterId === DDPLAY_ADAPTER_ID) {
-    exportOptions = {
-      config: pkg.toBinary(
-        pkg.adapterOptions.AdapterExportOptionsSchema,
-        pkg.create(pkg.adapterOptions.AdapterExportOptionsSchema, {
-          ddplayEmitColorV2: true,
-        }),
-      ),
-    };
+    exportConfigInit.ddplayEmitColorV2 = true;
   }
+  if (exportEmbedSetting === 'embed') {
+    exportConfigInit.embedMode = pkg.adapterOptions.ExportEmbedMode.EMBED;
+  } else if (exportEmbedSetting === 'lossy') {
+    exportConfigInit.embedMode = pkg.adapterOptions.ExportEmbedMode.LOSSY;
+  } else if (exportEmbedSetting === 'none') {
+    exportConfigInit.embedMode = pkg.adapterOptions.ExportEmbedMode.NONE;
+  }
+  const exportOptions = Object.keys(exportConfigInit).length > 0
+    ? {
+        config: pkg.toBinary(
+          pkg.adapterOptions.AdapterExportOptionsSchema,
+          pkg.create(pkg.adapterOptions.AdapterExportOptionsSchema, exportConfigInit),
+        ),
+      }
+    : undefined;
   const bytes = client.export(bundle, spec.adapterId, undefined, exportOptions);
 
   if (spec.type === 'json') {

@@ -13,6 +13,7 @@ const optionalModules = {
     export const danAnyFormatCatalog = [];
     export function getDanAnyBackend() { return null; }
     export function selectDanAnyBackend() { return 'js'; }
+    export function configureDanAny() {}
     export function getActiveDanAnyMode() { return null; }
     export function getDanAnyDualTrackSession() { return null; }
     export function runWithLifecycleContext(ctx, fn) { return fn(); }

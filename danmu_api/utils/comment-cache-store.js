@@ -344,8 +344,12 @@ async function writeLayeredPayload(redisKey, diskFileName, payload) {
   return results.some(res => res.status === 'fulfilled' && res.value === true);
 }
 
+function isCommentCachePersistEnabled() {
+  return globals.commentCachePersist !== false;
+}
+
 export async function readPersistedCommentCache(cacheKey) {
-  if (!cacheKey || getCacheTtlSeconds() <= 0) return null;
+  if (!isCommentCachePersistEnabled() || !cacheKey || getCacheTtlSeconds() <= 0) return null;
   if (!canUseLocalRedisCommentCache() && !canUseDiskCommentCache() && !canUseUpstashCommentCache()) {
     return null;
   }
@@ -380,7 +384,7 @@ export async function readPersistedCommentCache(cacheKey) {
 }
 
 export async function writePersistedCommentCache(cacheKey, comments) {
-  if (!cacheKey || !Array.isArray(comments) || comments.length === 0) return false;
+  if (!isCommentCachePersistEnabled() || !cacheKey || !Array.isArray(comments) || comments.length === 0) return false;
   const hash = await sha256Hex(cacheKey);
   return writeLayeredPayload(
     `${COMMENT_KEY_PREFIX}${hash}`,
@@ -424,7 +428,7 @@ function deserializeConvertedResult(stored) {
 }
 
 export async function readPersistedFormattedCache(cacheKey, formatCacheKey) {
-  if (!cacheKey || !formatCacheKey || getCacheTtlSeconds() <= 0) return null;
+  if (!isCommentCachePersistEnabled() || !cacheKey || !formatCacheKey || getCacheTtlSeconds() <= 0) return null;
   if (!canUseLocalRedisCommentCache() && !canUseDiskCommentCache() && !canUseUpstashCommentCache()) {
     return null;
   }
@@ -439,7 +443,7 @@ export async function readPersistedFormattedCache(cacheKey, formatCacheKey) {
 }
 
 export async function writePersistedFormattedCache(cacheKey, formatCacheKey, converted) {
-  if (!cacheKey || !formatCacheKey || !converted) return false;
+  if (!isCommentCachePersistEnabled() || !cacheKey || !formatCacheKey || !converted) return false;
   const serialized = serializeConvertedResult(converted);
   if (!serialized) return false;
   const hash = await sha256Hex(`${cacheKey}\0${formatCacheKey}`);
