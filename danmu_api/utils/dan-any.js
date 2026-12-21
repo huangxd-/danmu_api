@@ -1,13 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { adapterCatalog } from '@dan-uni/dan-any/adapters/catalog';
 import { log } from './log-util.js';
-import { isPrintableUtf8, utf8BytesToText } from './codec-util.js';
 import { runWithTrace } from './pipeline-trace.js';
 
 const DDPLAY_ADAPTER_ID = 'dan_any.adapter.ddplay-json';
 const BILI_XML_ADAPTER_ID = 'dan_any.adapter.bili-xml';
 const ASS_ADAPTER_ID = 'dan_any.adapter.generic-ass';
 const AD_OFFSET_PLUGIN_ID = 'dan_any.plugin.ad-offset';
+const NATIVE_DOWNGRADE_PLUGIN_ID = 'dan_any.plugin.native-downgrade';
 const WEIGHT_FORMULA_PLUGIN_ID = 'dan_any.plugin.weight-formula';
 
 const WASM_GC_PROBE = Uint8Array.from([
@@ -16,6 +16,7 @@ const WASM_GC_PROBE = Uint8Array.from([
 
 const JS_PLUGIN_LOADERS = {
   [AD_OFFSET_PLUGIN_ID]: () => import('@dan-uni/dan-any/plugins/ad-offset'),
+  [NATIVE_DOWNGRADE_PLUGIN_ID]: () => import('@dan-uni/dan-any/plugins/native-downgrade'),
   [WEIGHT_FORMULA_PLUGIN_ID]: () => import('@dan-uni/dan-any/plugins/weight-formula'),
 };
 
@@ -235,9 +236,10 @@ async function getLiteRuntimeForTask(task) {
 }
 
 async function createWasmRuntime() {
-  const [pkg, adOffsetPb, weightFormulaPb] = await Promise.all([
+  const [pkg, adOffsetPb, nativeDowngradePb, weightFormulaPb] = await Promise.all([
     import('@ani-uni/dan-any'),
     import('@ani-uni/dan-any/gen/dan_any/v3/ad_offset_pb.js'),
+    import('@ani-uni/dan-any/gen/dan_any/v3/native_downgrade_pb.js'),
     import('@ani-uni/dan-any/gen/dan_any/v3/weight_formula_pb.js'),
   ]);
   const client = await pkg.createClient();
@@ -245,6 +247,7 @@ async function createWasmRuntime() {
     backend: 'wasm',
     pkg,
     adOffsetPb,
+    nativeDowngradePb,
     weightFormulaPb,
     client,
     async ensureAdapter() {},
@@ -255,30 +258,48 @@ async function createWasmRuntime() {
 }
 
 async function createJsRuntime() {
-  const [pkg, adOffsetPb, weightFormulaPb] = await Promise.all([
+  const [pkg, adOffsetPb, nativeDowngradePb, weightFormulaPb] = await Promise.all([
     import('@dan-uni/dan-any'),
     import('@dan-uni/dan-any/gen/dan_any/v3/ad_offset_pb.js'),
+    import('@dan-uni/dan-any/gen/dan_any/v3/native_downgrade_pb.js'),
     import('@dan-uni/dan-any/gen/dan_any/v3/weight_formula_pb.js'),
   ]);
   const client = pkg.createClient();
-  const pending = new Map();
+  const loadedModules = new Map();
+  const registeredAdapters = new Set();
   const pendingPlugins = new Map();
 
-  async function ensureAdapter(adapterId) {
-    let task = pending.get(adapterId);
+  function loadAdapterModule(adapterId) {
+    let task = loadedModules.get(adapterId);
     if (!task) {
       const loader = JS_ADAPTER_LOADERS[adapterId];
       if (!loader) throw new Error(`Unsupported dan-any adapter: ${adapterId}`);
-      task = loader().then(mod => {
-        client.use(mod.component);
+      task = loader().catch(error => {
+        loadedModules.delete(adapterId);
+        throw error;
       });
-      pending.set(adapterId, task);
+      loadedModules.set(adapterId, task);
     }
-    try {
-      await task;
-    } catch (error) {
-      pending.delete(adapterId);
-      throw error;
+    return task;
+  }
+
+  async function ensureAdapter(adapterId) {
+    if (registeredAdapters.has(adapterId)) return;
+    const mod = await loadAdapterModule(adapterId);
+    if (!registeredAdapters.has(adapterId)) {
+      client.use(mod.component);
+      registeredAdapters.add(adapterId);
+    }
+  }
+
+  async function ensureAdaptersInOrder(entries) {
+    const mods = await Promise.all(entries.map(entry => loadAdapterModule(entry.adapterId)));
+    for (let i = 0; i < entries.length; i++) {
+      const adapterId = entries[i].adapterId;
+      if (!registeredAdapters.has(adapterId)) {
+        client.use(mods[i].component);
+        registeredAdapters.add(adapterId);
+      }
     }
   }
 
@@ -306,17 +327,18 @@ async function createJsRuntime() {
       entry.extensions.some(ext => ext && clean.endsWith(ext.toLowerCase())),
     );
     const targets = matched.length > 0 ? matched : adapterCatalog;
-    await Promise.all(targets.map(entry => ensureAdapter(entry.adapterId)));
+    await ensureAdaptersInOrder(targets);
   }
 
   async function ensureAllAdapters() {
-    await Promise.all(adapterCatalog.map(entry => ensureAdapter(entry.adapterId)));
+    await ensureAdaptersInOrder(adapterCatalog);
   }
 
   return {
     backend: 'js',
     pkg,
     adOffsetPb,
+    nativeDowngradePb,
     weightFormulaPb,
     client,
     ensureAdapter,
@@ -516,13 +538,24 @@ function extractRecordText(content) {
       .map(block => (block?.block?.case === 'text' ? String(block.block.value ?? '') : ''))
       .join('');
   }
-  // native 是平台原生高级弹幕的原始字节（如 B 站 mode 7 的 JSON），必须按 UTF-8 解码；
-  // 直接 String(Uint8Array) 只会得到 "91,34,48,..." 这类字节值文本。非文本载荷丢弃。
-  if (body.case === 'native') {
-    const bytes = body.value;
-    return isPrintableUtf8(bytes) ? utf8BytesToText(bytes) : '';
-  }
   return '';
+}
+
+async function applyNativeDowngradeIfNeeded(runtime, bundleBytes) {
+  if (!(bundleBytes instanceof Uint8Array) || bundleBytes.length === 0) return bundleBytes;
+  const { pkg, client, nativeDowngradePb } = runtime;
+  const summary = client.batchSummary(bundleBytes, { include: ['advanced'] });
+  if (!summary?.advancedRecords) return bundleBytes;
+  await runtime.ensurePlugin(NATIVE_DOWNGRADE_PLUGIN_ID);
+  const downgradeCfg = pkg.toBinary(
+    nativeDowngradePb.NativeDowngradeConfigSchema,
+    pkg.create(nativeDowngradePb.NativeDowngradeConfigSchema, {
+      target: nativeDowngradePb.NativeDowngradeTarget.TEXT,
+      onUnparseable: nativeDowngradePb.NativeDowngradeUnparseable.RAW_TEXT,
+    }),
+  );
+  const downgradeResp = client.plugin(NATIVE_DOWNGRADE_PLUGIN_ID, 'apply', downgradeCfg, bundleBytes);
+  return downgradeResp?.outputBundle?.length ? downgradeResp.outputBundle : bundleBytes;
 }
 
 function placementToMode(placement) {
@@ -695,6 +728,7 @@ export async function importSourceDanAny(adapterId, input, options = {}) {
   await runtime.ensureAdapter(adapterId);
 
   let bundleBytes = await client.importBytes(payload, adapterId);
+  bundleBytes = await applyNativeDowngradeIfNeeded(runtime, bundleBytes);
 
   if (Number.isFinite(adDurationMs) && adDurationMs > 0) {
     await runtime.ensurePlugin(AD_OFFSET_PLUGIN_ID);
@@ -781,7 +815,9 @@ export async function parseDanAny(input, options = {}) {
   if (!adapterId) return null;
 
   await runtime.ensureAdapter(adapterId);
-  const bundle = await client.import(input, adapterId, detectOpts);
+  let bundleBytes = await client.importBytes(input, adapterId, detectOpts);
+  bundleBytes = await applyNativeDowngradeIfNeeded(runtime, bundleBytes);
+  const bundle = runtime.pkg.fromBinary(runtime.pkg.v3.DanmakuBundleSchema, bundleBytes);
   const comments = [];
   for (const record of bundle.records || []) {
     if (comments.length >= maxLines) break;

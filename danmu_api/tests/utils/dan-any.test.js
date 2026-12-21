@@ -327,11 +327,13 @@ test('WASM 与 pure-JS 双后端自动选择及全格式产物逐字节一致', 
   }
 });
 
-test('bili-pb 高级弹幕(native)按 UTF-8 解码，不再输出字节值数字弹幕', async () => {
+test('bili-pb 高级弹幕(native)通过 native-downgrade 插件降级提取文本，不再输出字节值数字弹幕', async () => {
   const subtitles = [
     { progress: 2500, mode: 1, content: '普通滚动弹幕' },
-    { progress: 5000, mode: 1, content: JSON.stringify(['0.05', '0.1', '1-1', '4.07', '我们从陌生到相爱', 0, 0, '0.05', '0.1', 0, 0, 1, '宋体', 0]) },
+    { progress: 5000, mode: 1, content: JSON.stringify(['0.05', '0.1', '1-1', '4.07', '普通模式JSON原文', 0, 0, '0.05', '0.1', 0, 0, 1, '宋体', 0]) },
+    { progress: 6500, mode: 7, content: JSON.stringify(['0.05', '0.1', '1-1', '4.07', '我们从陌生到相爱', 0, 0, '0.05', '0.1', 0, 0, 1, '宋体', 0]) },
     { progress: 8000, mode: 7, content: '{"role":"年轻韩立","voice":"配音"}' },
+    { progress: 8500, mode: 7, content: new Uint8Array([0x00, 0x01, 0x02]) },
     { progress: 9000, mode: 4, content: '' },
   ];
   const pbBytes = new Uint8Array([
@@ -339,6 +341,8 @@ test('bili-pb 高级弹幕(native)按 UTF-8 解码，不再输出字节值数字
     ...encodeBiliSegItem(subtitles[1]),
     ...encodeBiliSegItem(subtitles[2]),
     ...encodeBiliSegItem(subtitles[3]),
+    ...encodeBiliSegItem(subtitles[4]),
+    ...encodeBiliSegItem(subtitles[5]),
   ]);
 
   for (const backend of ['wasm', 'js']) {
@@ -351,7 +355,8 @@ test('bili-pb 高级弹幕(native)按 UTF-8 解码，不再输出字节值数字
       });
       assert.deepEqual(parsed.map(item => [item.progress, item.mode, item.content]), [
         [2500, 1, '普通滚动弹幕'],
-        [5000, 1, JSON.stringify(['0.05', '0.1', '1-1', '4.07', '我们从陌生到相爱', 0, 0, '0.05', '0.1', 0, 0, 1, '宋体', 0])],
+        [5000, 1, JSON.stringify(['0.05', '0.1', '1-1', '4.07', '普通模式JSON原文', 0, 0, '0.05', '0.1', 0, 0, 1, '宋体', 0])],
+        [6500, 1, '我们从陌生到相爱'],
         [8000, 1, '{"role":"年轻韩立","voice":"配音"}'],
       ]);
       for (const item of parsed) {
@@ -381,7 +386,7 @@ function encodeLengthDelimited(fieldNumber, payload) {
 
 // DmSegMobileReply.elems[1] -> DanmakuElem{progress:2, mode:3, content:7}
 function encodeBiliSegItem({ progress, mode, content }) {
-  const contentBytes = new TextEncoder().encode(content);
+  const contentBytes = content instanceof Uint8Array ? content : new TextEncoder().encode(content);
   const elem = [
     ...encodeVarint((2 << 3) | 0), ...encodeVarint(progress),
     ...encodeVarint((3 << 3) | 0), ...encodeVarint(mode),
