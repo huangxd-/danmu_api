@@ -4,6 +4,7 @@ import { base64ToBytes, bytesToBase64 } from './codec-util.js';
 import {
   getCommentCache,
   getCommentCacheEntry,
+  getCommentCacheEpoch,
   getCommentStaleRetentionMs,
   getFormattedCommentCache,
   getStaleCommentCache,
@@ -27,6 +28,17 @@ let nodeModulesPromise = null;
 let localRedisModulePromise = null;
 let lastDiskSweepAt = 0;
 let fileSeq = 0;
+const pendingPersistenceWrites = new Set();
+
+function trackPersistenceWrite(write) {
+  const promise = Promise.resolve().then(write);
+  pendingPersistenceWrites.add(promise);
+  promise.then(
+    () => pendingPersistenceWrites.delete(promise),
+    () => pendingPersistenceWrites.delete(promise),
+  );
+  return promise;
+}
 
 function isNodeRuntime() {
   return typeof process !== 'undefined' && Boolean(process.versions?.node);
@@ -334,7 +346,7 @@ async function readLayeredPayload(redisKey, diskFileName, { allowStale = false }
   return null;
 }
 
-async function writeLayeredPayload(redisKey, diskFileName, payload, { ttlSecondsOverride } = {}) {
+async function writeLayeredPayload(redisKey, diskFileName, payload, { ttlSecondsOverride, expectedEpoch } = {}) {
   const ttlSeconds = ttlSecondsOverride ?? getCacheTtlSeconds();
   if (ttlSeconds <= 0) return false;
   const useLocalRedis = canUseLocalRedisCommentCache();
@@ -343,6 +355,7 @@ async function writeLayeredPayload(redisKey, diskFileName, payload, { ttlSeconds
   if (!useLocalRedis && !useDisk && !useUpstash) return false;
 
   const { diskBytes, redisValue } = await encodePayload(payload);
+  if (expectedEpoch !== undefined && expectedEpoch !== getCommentCacheEpoch()) return false;
   const tasks = [];
 
   if (useLocalRedis) {
@@ -368,6 +381,7 @@ function isCommentCachePersistEnabled() {
 }
 
 export async function readPersistedCommentCacheState(cacheKey, { allowStale = false } = {}) {
+  const cacheEpoch = getCommentCacheEpoch();
   if (!isCommentCachePersistEnabled() || !cacheKey || getCacheTtlSeconds() <= 0) return null;
   if (!canUseLocalRedisCommentCache() && !canUseDiskCommentCache() && !canUseUpstashCommentCache()) {
     return null;
@@ -377,7 +391,7 @@ export async function readPersistedCommentCacheState(cacheKey, { allowStale = fa
   const redisKey = `${COMMENT_KEY_PREFIX}${hash}`;
   const diskFileName = `c-${hash}.gz`;
   const hit = await readLayeredPayload(redisKey, diskFileName, { allowStale });
-  if (!hit || !Array.isArray(hit.payload?.comments)) return null;
+  if (cacheEpoch !== getCommentCacheEpoch() || !hit || !Array.isArray(hit.payload?.comments)) return null;
 
   const comments = hit.payload.comments;
   const minCount = Math.max(0, globals.commentCacheMinCount || 0);
@@ -388,13 +402,15 @@ export async function readPersistedCommentCacheState(cacheKey, { allowStale = fa
   // Upstash 命中新鲜缓存时顺带回填更快的本地层，避免后续请求再跨公网读 Redis。
   if (hit.fresh && hit.source === 'upstash' && (canUseDiskCommentCache() || canUseLocalRedisCommentCache())) {
     const retentionSeconds = getStaleRetentionSeconds();
-    encodePayload(hit.payload).then(({ diskBytes, redisValue }) => {
-      if (canUseDiskCommentCache()) writeDiskFile(diskFileName, diskBytes).catch(() => {});
+    trackPersistenceWrite(async () => {
+      const { diskBytes, redisValue } = await encodePayload(hit.payload);
+      if (cacheEpoch !== getCommentCacheEpoch()) return;
+      const tasks = [];
+      if (canUseDiskCommentCache()) tasks.push(writeDiskFile(diskFileName, diskBytes));
       if (canUseLocalRedisCommentCache()) {
-        getLocalRedisModule()
-          .then(mod => mod?.setLocalRedisEphemeral(redisKey, redisValue, retentionSeconds))
-          .catch(() => {});
+        tasks.push(getLocalRedisModule().then(mod => mod?.setLocalRedisEphemeral(redisKey, redisValue, retentionSeconds)));
       }
+      await Promise.allSettled(tasks);
     }).catch(() => {});
   }
 
@@ -407,17 +423,18 @@ export async function readPersistedCommentCache(cacheKey) {
   return hit ? hit.comments : null;
 }
 
-export async function writePersistedCommentCache(cacheKey, comments) {
+export async function writePersistedCommentCache(cacheKey, comments, { expectedEpoch = getCommentCacheEpoch() } = {}) {
   if (!isCommentCachePersistEnabled() || !cacheKey || !Array.isArray(comments) || comments.length === 0) return false;
+  if (expectedEpoch !== getCommentCacheEpoch()) return false;
   const hash = await sha256Hex(cacheKey);
   // 弹幕本体按兜底保留窗口设置物理过期时间，逻辑过期由 payload.ts 与 COMMENT_CACHE_MINUTES 控制，
   // 以便 TTL 到期后拉取失败时仍可降级返回旧弹幕。
-  return writeLayeredPayload(
+  return trackPersistenceWrite(() => writeLayeredPayload(
     `${COMMENT_KEY_PREFIX}${hash}`,
     `c-${hash}.gz`,
     { v: 1, ts: Date.now(), comments },
-    { ttlSecondsOverride: getStaleRetentionSeconds() },
-  );
+    { ttlSecondsOverride: getStaleRetentionSeconds(), expectedEpoch },
+  ));
 }
 
 function serializeConvertedResult(converted) {
@@ -469,19 +486,22 @@ export async function readPersistedFormattedCache(cacheKey, formatCacheKey) {
   return result;
 }
 
-export async function writePersistedFormattedCache(cacheKey, formatCacheKey, converted) {
+export async function writePersistedFormattedCache(cacheKey, formatCacheKey, converted, { expectedEpoch = getCommentCacheEpoch() } = {}) {
   if (!isCommentCachePersistEnabled() || !cacheKey || !formatCacheKey || !converted) return false;
+  if (expectedEpoch !== getCommentCacheEpoch()) return false;
   const serialized = serializeConvertedResult(converted);
   if (!serialized) return false;
   const hash = await sha256Hex(`${cacheKey}\0${formatCacheKey}`);
-  return writeLayeredPayload(
+  return trackPersistenceWrite(() => writeLayeredPayload(
     `${FORMAT_KEY_PREFIX}${hash}`,
     `f-${hash}.gz`,
     { v: 1, ts: Date.now(), converted: serialized },
-  );
+    { expectedEpoch },
+  ));
 }
 
 export async function getCommentCacheStateWithL2(cacheKey) {
+  const cacheEpoch = getCommentCacheEpoch();
   const l1Fresh = getCommentCache(cacheKey);
   if (l1Fresh !== null) {
     return { comments: l1Fresh, staleComments: null };
@@ -490,7 +510,7 @@ export async function getCommentCacheStateWithL2(cacheKey) {
   const l2 = await readPersistedCommentCacheState(cacheKey, { allowStale: true });
   if (l2) {
     if (l2.fresh) {
-      setCommentCache(cacheKey, l2.comments, { tier: 'full' });
+      setCommentCache(cacheKey, l2.comments, { tier: 'full', expectedEpoch: cacheEpoch });
       return { comments: l2.comments, staleComments: null };
     }
     return { comments: null, staleComments: l1Stale || l2.comments };
@@ -523,6 +543,7 @@ export async function getFormattedCommentCacheWithL2(cacheKey, formatCacheKey) {
 }
 
 export async function clearPersistedCommentCache() {
+  await Promise.allSettled([...pendingPersistenceWrites]);
   const tasks = [];
 
   if (canUseDiskCommentCache()) {

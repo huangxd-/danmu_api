@@ -202,8 +202,9 @@ export async function setUpstashEphemeral(key, value, expirySeconds, { maxBytes 
   if (!globals.redisValid || !globals.redisUrl || !globals.redisToken) return false;
   if (typeof value !== 'string' || !value) return false;
   const ttl = Math.max(60, Math.trunc(Number(expirySeconds) || 0));
-  if (value.length > maxBytes) {
-    log('info', `[system] [redis] 跳过写入超大临时缓存 (${key}, ${value.length} bytes > ${maxBytes})`);
+  const valueBytes = new TextEncoder().encode(value).byteLength;
+  if (valueBytes > maxBytes) {
+    log('info', `[system] [redis] 跳过写入超大临时缓存 (${key}, ${valueBytes} bytes > ${maxBytes})`);
     return false;
   }
   const url = `${globals.redisUrl}/set/${encodeURIComponent(key)}?EX=${ttl}`;

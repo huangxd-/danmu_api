@@ -12,10 +12,13 @@ import {
 } from '../../utils/cache-util.js';
 import {
   clearPendingDanAnyUpgrades,
+  captureDanAnyDirectCalls,
   convertDanAny,
   danAnyFormatCatalog,
+  getHostResourceProfile,
   importSourceDanAny,
   resolveEffectiveDanAnyMode,
+  runWithDanAnyDualTrack,
   scheduleDanAnyBackgroundTask,
   selectDanAnyBackend,
   setDanAnyBackendForTest,
@@ -26,6 +29,7 @@ import {
 } from '../../utils/dan-any.js';
 import { resolveCommentCacheKey } from '../../apis/dandan-api.js';
 import MaiduiduiSource from '../../sources/maiduidui.js';
+import OtherSource from '../../sources/other.js';
 import TencentSource from '../../sources/tencent.js';
 import BilibiliSource from '../../sources/bilibili.js';
 import { MockRequest, resetSearchState, urlPrefix } from '../helpers/context.js';
@@ -119,6 +123,25 @@ test('importSourceDanAny Lite 模式支持对象直通、adDurationMs 偏移、�
       setDanAnyBackendForTest('auto');
     }
   }
+});
+
+test('并行来源分别捕获自己的 dan-any directCalls', async () => {
+  const firstPayload = [{ d: '来源 A', p: '1,1,16777215,0,0,0,u1,c1' }];
+  const secondPayload = [{ d: '来源 B', p: '2,1,16777215,0,0,0,u2,c2' }];
+  const { result } = await runWithDanAnyDualTrack(() => Promise.all([
+    captureDanAnyDirectCalls(async () => {
+      await new Promise(resolve => setTimeout(resolve, 5));
+      await importSourceDanAny('dan_any.adapter.renren-json', firstPayload);
+    }),
+    captureDanAnyDirectCalls(async () => {
+      await importSourceDanAny('dan_any.adapter.renren-json', secondPayload);
+    }),
+  ]));
+
+  assert.equal(result[0].directCalls.length, 1);
+  assert.equal(result[0].directCalls[0].input, firstPayload);
+  assert.equal(result[1].directCalls.length, 1);
+  assert.equal(result[1].directCalls[0].input, secondPayload);
 });
 
 test('双线全链路（JSON 源）：先轻量解析输出并写 lite 缓存，后台全量计算完成后自动切换缓存数据且不重复抓取', async context => {
@@ -576,4 +599,53 @@ test('低内存/低配设备自动收敛为 Lite + JS 不预热 WASM，高内存
   assert.equal(lowMemBody.comments[0].p, '6.50,1,65280,[maiduidui]');
   await waitForPendingDanAnyUpgrades();
   assert.equal(getCommentCacheEntry(resolveCommentCacheKey(lowMemUrl))?.tier, 'lite', '低内存容器默认不触发后台 Full 升级');
+});
+
+test('Node without process.getBuiltinModule uses the compatible builtin loader', () => {
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'getBuiltinModule');
+  try {
+    Object.defineProperty(process, 'getBuiltinModule', { configurable: true, value: undefined });
+    setHostResourceProfileForTest(null);
+    const profile = getHostResourceProfile();
+    assert.equal(profile.runtime, 'node');
+    assert.ok(profile.memoryLimitMB > 0);
+    assert.ok(profile.cpuCount > 0);
+  } finally {
+    if (descriptor) Object.defineProperty(process, 'getBuiltinModule', descriptor);
+    else delete process.getBuiltinModule;
+    setHostResourceProfileForTest(null);
+  }
+});
+
+test('dual 模式没有 Full 重建器时仍按 Lite 缓存', async context => {
+  resetSearchState();
+  clearPendingDanAnyUpgrades();
+  setHostResourceProfileForTest({ tier: 'high', memoryLimitMB: 8192, cpuCount: 8, runtime: 'node' });
+  context.after(async () => {
+    setHostResourceProfileForTest(null);
+    await waitForPendingDanAnyUpgrades();
+    resetSearchState();
+  });
+
+  context.mock.method(OtherSource.prototype, 'getEpisodeDanmu', async () => [
+    { p: '1,1,16777215', m: 'dual-tier-lite' },
+  ]);
+  const url = 'https://example.test/dual-lite-tier';
+  const response = await handleRequestWithTrace(
+    new MockRequest(`${urlPrefix}/api/v2/comment?url=${encodeURIComponent(url)}&format=json`),
+    {
+      LOG_LEVEL: 'error',
+      RATE_LIMIT_MAX_REQUESTS: '0',
+      COMMENT_CACHE_MIN_COUNT: '0',
+      COMMENT_CACHE_PERSIST: 'false',
+      LOCAL_CACHE_ENABLED: 'false',
+      DAN_ANY_MODE: 'auto',
+    },
+    'node',
+    'dual-lite-tier-ip',
+  );
+  assert.equal(response.status, 200);
+  assert.equal(getCommentCacheEntry(resolveCommentCacheKey(url))?.tier, 'lite');
+  await waitForPendingDanAnyUpgrades();
+  assert.equal(getCommentCacheEntry(resolveCommentCacheKey(url))?.tier, 'lite');
 });

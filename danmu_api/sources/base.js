@@ -2,9 +2,11 @@ import { log } from "../utils/log-util.js";
 import { convertToDanmakuJson } from "../utils/danmu-util.js";
 import {
   getDanAnyDualTrackSession,
+  captureDanAnyDirectCalls,
   importSourceDanAny,
   registerDualTrackFullBuilder,
   replayDirectDanAnyCalls,
+  withDanAnyDirectCaptureSuppressed,
 } from "../utils/dan-any.js";
 import { extractAnimeTitle, extractYear } from "../utils/common-util.js";
 
@@ -60,30 +62,29 @@ export default class BaseSource {
       && raw.length > 0
       && !Object.prototype.hasOwnProperty.call(this, 'formatComments')
     ) {
-      const session = getDanAnyDualTrackSession();
-      const prevSuppress = session ? session.suppressDirectCapture : false;
-      if (session) session.suppressDirectCapture = true;
       try {
-        const built = this.buildDanAnyPayload(raw, sourceName);
-        if (built) {
-          const specs = Array.isArray(built) ? built : [built];
-          const combined = [];
-          let available = true;
-          for (const spec of specs) {
-            const parsed = await importSourceDanAny(spec.adapterId, spec.payload, spec.options);
-            if (parsed === null) {
-              available = false;
-              break;
+        const normalized = await withDanAnyDirectCaptureSuppressed(async () => {
+          const built = this.buildDanAnyPayload(raw, sourceName);
+          if (built) {
+            const specs = Array.isArray(built) ? built : [built];
+            const combined = [];
+            let available = true;
+            for (const spec of specs) {
+              const parsed = await importSourceDanAny(spec.adapterId, spec.payload, spec.options);
+              if (parsed === null) {
+                available = false;
+                break;
+              }
+              const processed = typeof spec.postProcess === 'function' ? spec.postProcess(parsed) : parsed;
+              combined.push(...processed);
             }
-            const processed = typeof spec.postProcess === 'function' ? spec.postProcess(parsed) : parsed;
-            combined.push(...processed);
+            if (available) return { formatted: combined, usedDanAny: true };
           }
-          if (available) return { formatted: combined, usedDanAny: true };
-        }
+          return null;
+        });
+        if (normalized) return normalized;
       } catch (error) {
         log('warn', `[system] [dan-any] ${sourceName || this.constructor.name} 适配器解析失败，回退内置解析: ${error?.message || error}`);
-      } finally {
-        if (session) session.suppressDirectCapture = prevSuppress;
       }
     }
     return { formatted: this.formatComments(raw), usedDanAny: false };
@@ -123,9 +124,9 @@ export default class BaseSource {
     if(progressCallback) await progressCallback(5, `开始获取弹幕${sourceName}弹幕`);
     log("info", `[system] [base] 开始获取弹幕${sourceName}弹幕`);
     const session = getDanAnyDualTrackSession();
-    const callStartIndex = session ? session.directCalls.length : 0;
-    const raw = await this.getEpisodeDanmu(id);
-    const directCalls = session ? session.directCalls.slice(callStartIndex) : [];
+    const captured = await captureDanAnyDirectCalls(() => this.getEpisodeDanmu(id));
+    const raw = captured.result;
+    const directCalls = session ? captured.directCalls : [];
     if(progressCallback) await progressCallback(85,`原始弹幕 ${raw.length} 条，正在规范化`);
     log("info", `[system] [base] 原始弹幕 ${raw.length} 条，正在规范化`);
     const { formatted, usedDanAny } = await this._normalizeCommentsWithMeta(raw, sourceName);
@@ -141,9 +142,9 @@ export default class BaseSource {
     if(progressCallback) await progressCallback(5, `开始获取分片弹幕${segment.type}弹幕`);
     log("info", `[system] [base] 开始获取分片弹幕${segment.type}弹幕`);
     const session = getDanAnyDualTrackSession();
-    const callStartIndex = session ? session.directCalls.length : 0;
-    const raw = await this.getEpisodeSegmentDanmu(segment);
-    const directCalls = session ? session.directCalls.slice(callStartIndex) : [];
+    const captured = await captureDanAnyDirectCalls(() => this.getEpisodeSegmentDanmu(segment));
+    const raw = captured.result;
+    const directCalls = session ? captured.directCalls : [];
     if(progressCallback) await progressCallback(85,`原始分片弹幕 ${raw.length} 条，正在规范化`);
     log("info", `[system] [base] 原始分片弹幕 ${raw.length} 条，正在规范化`);
     const { formatted, usedDanAny } = await this._normalizeCommentsWithMeta(raw, segment.type);

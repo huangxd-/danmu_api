@@ -20,6 +20,8 @@ const optionalModules = {
     export function isMemoryUnderPressure() { return false; }
     export function getActiveDanAnyMode() { return null; }
     export function getDanAnyDualTrackSession() { return null; }
+    export async function captureDanAnyDirectCalls(fn) { return { result: await fn(), directCalls: [] }; }
+    export function withDanAnyDirectCaptureSuppressed(fn) { return fn(); }
     export function runWithLifecycleContext(ctx, fn) { return fn(); }
     export function getActiveLifecycleContext() { return null; }
     export function runWithDanAnyMode(mode, fn) { return fn(); }

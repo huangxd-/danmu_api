@@ -777,7 +777,7 @@ export class Envs {
       'LOCAL_CACHE_ENABLED': { category: 'cache', type: 'boolean', description: '通用文件缓存开关，默认开启且仍需已有 .cache 目录；关闭后不读取或写入通用文件缓存，包括收藏与定时计划；已配置 Upstash 时仍可持久化。不影响本地弹幕文件、Bangumi Data 或 Redis', accessor: 'localCacheEnabled' },
       'SEARCH_CACHE_MINUTES': { category: 'cache', type: 'number', description: '搜索结果缓存时间(分钟)，默认3', min: 1, max: 120, accessor: 'searchCacheMinutes' },
       'COMMENT_CACHE_MINUTES': { category: 'cache', type: 'number', description: '弹幕缓存时间(分钟)，默认3', min: 1, max: 120, accessor: 'commentCacheMinutes' },
-      'COMMENT_CACHE_MIN_COUNT': { category: 'cache', type: 'number', description: '弹幕缓存最少条数，低于该值时重新获取，默认100，设置0关闭', min: 0, max: 10000, accessor: 'commentCacheMinCount' },
+      'COMMENT_CACHE_MIN_COUNT': { category: 'cache', type: 'number', description: '弹幕缓存最少条数，低于该值时重新获取；旧缓存多于新结果时可回退，默认100，设置0关闭条数下限', min: 0, max: 10000, accessor: 'commentCacheMinCount' },
       'COMMENT_CACHE_PERSIST': { category: 'cache', type: 'boolean', description: '弹幕与 dan-any 全量格式二级持久化开关，默认开启；开启后在已启用 Redis 或 .cache 文件缓存时将全量结果 Gzip 压缩持久化，跨重启与多实例复用', accessor: 'commentCachePersist' },
       'BANGUMI_DATA_CACHE_DAYS': { category: 'cache', type: 'number', description: 'Bangumi Data 缓存有效期(天)，设置0则每次请求时强制异步更新，默认7天', min: 0, max: 30, accessor: 'bangumiDataCacheDays' },
       'REMEMBER_LAST_SELECT': { category: 'cache', type: 'boolean', description: '记住明确手动选择的结果；自动匹配后直接获取其返回结果不会写入偏好', accessor: 'rememberLastSelect' },
@@ -852,7 +852,7 @@ export class Envs {
       logLevel: this.get('LOG_LEVEL', 'info', 'string'), // 日志级别配置（默认 info，可选值：error, warn, info）
       searchCacheMinutes: this.get('SEARCH_CACHE_MINUTES', 3, 'number'), // 搜索结果缓存时间配置（分钟，默认 3）
       commentCacheMinutes: this.get('COMMENT_CACHE_MINUTES', 3, 'number'), // 弹幕缓存时间配置（分钟，默认 3）
-      commentCacheMinCount: this.get('COMMENT_CACHE_MIN_COUNT', 100, 'number'), // 弹幕缓存最少条数，低于该值时忽略缓存（默认 100，0 表示关闭）
+      commentCacheMinCount: this.get('COMMENT_CACHE_MIN_COUNT', 100, 'number'), // 弹幕最少条数下限（默认 100，0 表示关闭）
       commentCachePersist: this.get('COMMENT_CACHE_PERSIST', true, 'boolean'), // 弹幕与全量格式二级持久化开关（默认 true）
       hongguoMergeAllEpisodes: this.get('HONGGUO_MERGE_ALL_EPISODES', false, 'boolean'), // 红果短剧是否合并全集弹幕（默认 false）
       danAnyMode: (() => {

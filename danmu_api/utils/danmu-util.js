@@ -13,6 +13,7 @@ import { applyDanmuWatermarks, resolveWatermarkConfig } from './watermark-util.j
 import {
   buildFormatCacheKey,
   getCommentCacheEntry,
+  getCommentCacheEpoch,
   setFormattedCommentCache,
 } from './cache-util.js';
 import {
@@ -794,7 +795,7 @@ async function convertFormatPayload(danmuData, format, envs, mode) {
   return convertDanAny(danmuData, format, envs, { mode });
 }
 
-function scheduleFormattedCacheUpgrade(cacheKey, formatKey, format, comments, envsSnapshot, expectedGeneration) {
+function scheduleFormattedCacheUpgrade(cacheKey, formatKey, format, comments, envsSnapshot, expectedGeneration, expectedEpoch) {
   if (!cacheKey || !formatKey || !Array.isArray(comments)) return;
   scheduleDanAnyBackgroundTask(`format:${cacheKey}:${formatKey}`, async () => {
     const fullConverted = await convertFormatPayload(
@@ -807,9 +808,10 @@ function scheduleFormattedCacheUpgrade(cacheKey, formatKey, format, comments, en
       const stored = setFormattedCommentCache(cacheKey, formatKey, fullConverted, {
         tier: 'full',
         expectedGeneration,
+        expectedEpoch,
       });
       if (stored) {
-        await writePersistedFormattedCache(cacheKey, formatKey, fullConverted);
+        await writePersistedFormattedCache(cacheKey, formatKey, fullConverted, { expectedEpoch });
       }
     }
   });
@@ -817,6 +819,7 @@ function scheduleFormattedCacheUpgrade(cacheKey, formatKey, format, comments, en
 
 // 根据格式参数返回弹幕数据
 export async function formatDanmuResponse(danmuData, queryFormat, context = {}) {
+  const cacheEpoch = context.cacheEpoch ?? getCommentCacheEpoch();
   // 确定最终使用的格式：查询参数 > 环境变量 > 默认值
   let format = queryFormat || globals.danmuOutputFormat;
   format = format.toLowerCase();
@@ -849,6 +852,7 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
             entry.comments,
             { ...(globals.envs || {}) },
             entry.generation,
+            cacheEpoch,
           );
         }
       }
@@ -876,10 +880,11 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
         const stored = setFormattedCommentCache(cacheKey, formatCacheKey, converted, {
           tier: formatTier,
           expectedGeneration: entry.generation,
+          expectedEpoch: cacheEpoch,
         });
         if (stored && formatTier === 'full') {
           scheduleDanAnyBackgroundTask(`persist-fmt:${cacheKey}:${formatCacheKey}`, async () => {
-            await writePersistedFormattedCache(cacheKey, formatCacheKey, converted);
+            await writePersistedFormattedCache(cacheKey, formatCacheKey, converted, { expectedEpoch: cacheEpoch });
           }, { checkMemoryPressure: false });
         } else if (allowBgFormatUpgrade && !context.skipFormatUpgrade && entry.tier === 'full') {
           scheduleFormattedCacheUpgrade(
@@ -889,6 +894,7 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
             entry.comments,
             { ...(globals.envs || {}) },
             entry.generation,
+            cacheEpoch,
           );
         }
       }

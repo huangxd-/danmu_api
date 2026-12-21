@@ -414,6 +414,7 @@ export function setSearchCache(keyword, results, detailsMap = null) {
 }
 
 let commentCacheGeneration = 0;
+let commentCacheEpoch = 0;
 const MAX_FORMATTED_CACHE_ENTRIES = 8;
 
 const ASS_FORMAT_ENV_KEYS = [
@@ -481,6 +482,17 @@ export function clearStaleCommentFallback() {
     staleCommentFallbackMap.clear();
 }
 
+export function getCommentCacheEpoch() {
+    return commentCacheEpoch;
+}
+
+export function clearCommentCache() {
+    commentCacheEpoch++;
+    globals.commentCache = new Map();
+    staleCommentFallbackMap.clear();
+    return commentCacheEpoch;
+}
+
 // 检查弹幕缓存是否有效（未过期）
 export function isCommentCacheValid(videoUrl) {
     if (!globals.commentCache.has(videoUrl)) {
@@ -546,6 +558,7 @@ export function getCommentCache(videoUrl) {
 
 // 设置弹幕缓存
 export function setCommentCache(videoUrl, comments, options = {}) {
+    if (options.expectedEpoch !== undefined && options.expectedEpoch !== commentCacheEpoch) return null;
     // 写入前先清理主缓存中的过期条目（过期条目自动转入兜底池）
     const now = Date.now();
     const expireMs = globals.commentCacheMinutes * 60 * 1000;
@@ -580,6 +593,7 @@ export function setCommentCache(videoUrl, comments, options = {}) {
 
 export function upgradeCommentCache(videoUrl, comments, options = {}) {
     if (!Array.isArray(comments) || comments.length === 0) return null;
+    if (options.expectedEpoch !== undefined && options.expectedEpoch !== commentCacheEpoch) return null;
     const existing = globals.commentCache.get(videoUrl);
     if (!existing) return null;
     if (options.expectedGeneration !== undefined && existing.generation !== options.expectedGeneration) {
@@ -619,6 +633,7 @@ export function getFormattedCommentCache(videoUrl, formatKey) {
 
 export function setFormattedCommentCache(videoUrl, formatKey, result, options = {}) {
     if (!videoUrl || !formatKey || !result) return false;
+    if (options.expectedEpoch !== undefined && options.expectedEpoch !== commentCacheEpoch) return false;
     const entry = globals.commentCache.get(videoUrl);
     if (!entry) return false;
     if (options.expectedGeneration !== undefined && entry.generation !== options.expectedGeneration) {

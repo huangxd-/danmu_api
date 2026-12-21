@@ -3,7 +3,7 @@ import { jsonResponse } from './utils/http-util.js';
 import { log, formatLogMessage } from './utils/log-util.js'
 import { getFavoriteCachesFromRedis, judgeRedisValid, initializePersistentCaches } from "./utils/redis-util.js";
 import { cleanupExpiredIPs, findUrlById, judgeLocalCacheValid } from "./utils/cache-util.js";
-import { getCommentCacheWithL2 } from "./utils/comment-cache-store.js";
+import { getCommentCacheStateWithL2 } from "./utils/comment-cache-store.js";
 import { formatDanmuResponse } from "./utils/danmu-util.js";
 import { createAiVerifier } from './utils/ai-verify-util.js';
 import AIClient from './utils/ai-util.js';
@@ -533,10 +533,11 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
     // 如果有url参数，则通过URL获取弹幕
     if (videoUrl) {
       // 先检查缓存（含 L2 持久化弹幕缓存）
-      const cachedComments = await getCommentCacheWithL2(resolveCommentCacheKey(videoUrl));
-      if (cachedComments !== null) {
+      const cacheKey = resolveCommentCacheKey(videoUrl);
+      const cacheState = { ...(await getCommentCacheStateWithL2(cacheKey)), cacheKey };
+      if (cacheState.comments !== null) {
         log("info", `[system] [Rate Limit] Cache hit for URL: ${videoUrl}, skipping rate limit check`);
-        return getCommentByUrl(videoUrl, queryFormat, segmentFlag, includeDuration);
+        return getCommentByUrl(videoUrl, queryFormat, segmentFlag, includeDuration, cacheState);
       }
 
       // 缓存未命中，执行限流检查
@@ -548,7 +549,7 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
       }
 
       // 通过URL获取弹幕
-      return getCommentByUrl(videoUrl, queryFormat, segmentFlag, includeDuration);
+      return getCommentByUrl(videoUrl, queryFormat, segmentFlag, includeDuration, cacheState);
     }
 
     // 否则通过commentId获取弹幕
@@ -563,12 +564,14 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
     const commentId = parseInt(path.split("/").pop());
     let urlForComment = findUrlById(commentId);
 
+    let cacheState = null;
     if (urlForComment) {
       // 检查弹幕缓存（含 L2 持久化弹幕缓存） - 缓存命中时直接返回，不计入限流
-      const cachedComments = await getCommentCacheWithL2(resolveCommentCacheKey(urlForComment, globals.envs?.danmuOffset));
-      if (cachedComments !== null) {
+      const cacheKey = resolveCommentCacheKey(urlForComment, globals.envs?.danmuOffset);
+      cacheState = { ...(await getCommentCacheStateWithL2(cacheKey)), cacheKey };
+      if (cacheState.comments !== null) {
         log("info", `[system] [Rate Limit] Cache hit for URL: ${urlForComment}, skipping rate limit check`);
-        return getComment(path, queryFormat, segmentFlag, clientIp, includeDuration);
+        return getComment(path, queryFormat, segmentFlag, clientIp, includeDuration, false, cacheState);
       }
     }
 
@@ -580,7 +583,7 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
       );
     }
 
-    return getComment(path, queryFormat, segmentFlag, clientIp, includeDuration);
+    return getComment(path, queryFormat, segmentFlag, clientIp, includeDuration, false, cacheState);
   }
 
   // POST /api/v2/segmentcomment - 接收segment类的JSON请求体

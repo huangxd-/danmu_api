@@ -1,5 +1,5 @@
 import { Globals, globals } from "../configs/globals.js";
-import { clearStaleCommentFallback, getEpisodeIdFloor, queryCacheKeys } from "../utils/cache-util.js";
+import { clearCommentCache, clearStaleCommentFallback, getEpisodeIdFloor, queryCacheKeys } from "../utils/cache-util.js";
 import { clearPersistedCommentCache } from "../utils/comment-cache-store.js";
 import { jsonResponse } from "../utils/http-util.js";
 import { HTML_TEMPLATE } from "../ui/template.js";
@@ -211,7 +211,7 @@ export async function handleClearCache(req) {
     lastSelectMap: () => { globals.lastSelectMap = new Map(); }, // 重新创建 Map 对象
     // 清理搜索和弹幕缓存
     searchCache: () => { globals.searchCache = new Map(); },
-    commentCache: () => { globals.commentCache = new Map(); },
+    commentCache: () => { clearCommentCache(); },
     requestHistory: () => {
       globals.requestHistory = new Map();
       globals.reqRecords = []; // 清空请求记录

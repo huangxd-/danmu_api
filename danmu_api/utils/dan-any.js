@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createRequire } from 'node:module';
 import { adapterCatalog } from '@dan-uni/dan-any/adapters/catalog';
 import { log } from './log-util.js';
 import { runWithTrace } from './pipeline-trace.js';
@@ -117,6 +118,8 @@ const textDecoder = new TextDecoder();
 
 const danAnySessionStorage = new AsyncLocalStorage();
 const lifecycleContextStorage = new AsyncLocalStorage();
+const directCaptureStorage = new AsyncLocalStorage();
+const nodeRequire = createRequire(import.meta.url);
 const pendingBackgroundTasks = new Map();
 const pendingBackgroundTimers = new Set();
 const backgroundTaskQueue = [];
@@ -149,9 +152,10 @@ function effectivePreferredBackend() {
 
 function readCgroupMemoryLimitBytes() {
   const proc = globalThis.process;
-  if (typeof proc?.getBuiltinModule !== 'function') return null;
   try {
-    const fs = proc.getBuiltinModule('node:fs');
+    const fs = typeof proc?.getBuiltinModule === 'function'
+      ? proc.getBuiltinModule('node:fs')
+      : nodeRequire('node:fs');
     for (const filePath of ['/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory/memory.limit_in_bytes']) {
       if (!fs.existsSync(filePath)) continue;
       const raw = String(fs.readFileSync(filePath, 'utf8')).trim();
@@ -177,15 +181,15 @@ function detectHostResourceProfileUncached() {
 
   let totalMemBytes = null;
   let cpuCount = 1;
-  if (typeof proc.getBuiltinModule === 'function') {
-    try {
-      const os = proc.getBuiltinModule('node:os');
-      totalMemBytes = os.totalmem();
-      cpuCount = typeof os.availableParallelism === 'function'
-        ? os.availableParallelism()
-        : (Array.isArray(os.cpus?.()) ? os.cpus().length : 1);
-    } catch {}
-  }
+  try {
+    const os = typeof proc.getBuiltinModule === 'function'
+      ? proc.getBuiltinModule('node:os')
+      : nodeRequire('node:os');
+    totalMemBytes = os.totalmem();
+    cpuCount = typeof os.availableParallelism === 'function'
+      ? os.availableParallelism()
+      : (Array.isArray(os.cpus?.()) ? os.cpus().length : 1);
+  } catch {}
 
   const cgroupBytes = readCgroupMemoryLimitBytes();
   let effectiveBytes = totalMemBytes;
@@ -193,15 +197,15 @@ function detectHostResourceProfileUncached() {
     effectiveBytes = effectiveBytes !== null ? Math.min(effectiveBytes, cgroupBytes) : cgroupBytes;
   }
 
-  if (typeof proc.getBuiltinModule === 'function') {
-    try {
-      const v8 = proc.getBuiltinModule('node:v8');
-      const heapLimit = v8.getHeapStatistics?.()?.heap_size_limit;
-      if (Number.isFinite(heapLimit) && heapLimit > 0 && effectiveBytes === null) {
-        effectiveBytes = heapLimit;
-      }
-    } catch {}
-  }
+  try {
+    const v8 = typeof proc.getBuiltinModule === 'function'
+      ? proc.getBuiltinModule('node:v8')
+      : nodeRequire('node:v8');
+    const heapLimit = v8.getHeapStatistics?.()?.heap_size_limit;
+    if (Number.isFinite(heapLimit) && heapLimit > 0 && effectiveBytes === null) {
+      effectiveBytes = heapLimit;
+    }
+  } catch {}
 
   const memoryLimitMB = effectiveBytes !== null ? Math.round(effectiveBytes / MiB) : 512;
   const tier = (memoryLimitMB <= LOW_MEMORY_LIMIT_MB || cpuCount <= 1)
@@ -223,6 +227,7 @@ export function getHostResourceProfile() {
 
 export function setHostResourceProfileForTest(profile = null) {
   testHostProfileOverride = profile;
+  if (profile === null) cachedHostProfile = null;
 }
 
 export function setMemoryUsageForTest(fn = null) {
@@ -286,10 +291,6 @@ function supportsWasmGc() {
 function canLoadWasm() {
   if (typeof WebAssembly === 'undefined') return false;
   if (globalThis.navigator?.userAgent === 'Cloudflare-Workers') return false;
-  const proc = globalThis.process;
-  if (typeof proc?.versions?.node === 'string' && typeof proc.getBuiltinModule !== 'function') {
-    return false;
-  }
   return true;
 }
 
@@ -591,6 +592,17 @@ export function getDanAnyDualTrackSession() {
   return danAnySessionStorage.getStore() || null;
 }
 
+export async function captureDanAnyDirectCalls(fn) {
+  const context = { directCalls: [], suppressed: false };
+  const result = await directCaptureStorage.run(context, fn);
+  return { result, directCalls: context.directCalls };
+}
+
+export function withDanAnyDirectCaptureSuppressed(fn) {
+  const current = directCaptureStorage.getStore();
+  return directCaptureStorage.run({ ...current, suppressed: true }, fn);
+}
+
 export function runWithDanAnyMode(mode, fn) {
   return danAnySessionStorage.run({
     mode: mode === 'lite' ? 'lite' : 'full',
@@ -654,6 +666,7 @@ export function scheduleDanAnyBackgroundTask(taskKey, taskFn, options = {}) {
   while (backgroundTaskQueue.length >= MAX_BACKGROUND_QUEUE_SIZE) {
     const dropped = backgroundTaskQueue.shift();
     if (dropped) {
+      log('warn', `[system] [dan-any] 后台任务队列已满，丢弃最早任务 (${dropped.taskKey})`);
       if (pendingBackgroundTasks.get(dropped.taskKey) === dropped.promise) {
         pendingBackgroundTasks.delete(dropped.taskKey);
       }
@@ -925,13 +938,16 @@ export async function importSourceDanAny(adapterId, input, options = {}) {
 
   if (mode === 'lite') {
     const liteResults = await importSourceDanAnyLite(adapterId, input, options);
-    if (session && session.mode === 'lite' && !session.suppressDirectCapture) {
-      session.directCalls.push({
+    const capture = directCaptureStorage.getStore();
+    if (session && session.mode === 'lite' && !capture?.suppressed) {
+      const call = {
         adapterId,
         input,
         options: { ...options, mode: 'full' },
         liteResult: liteResults,
-      });
+      };
+      if (capture) capture.directCalls.push(call);
+      else if (!session.suppressDirectCapture) session.directCalls.push(call);
     }
     return liteResults;
   }
