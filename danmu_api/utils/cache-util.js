@@ -413,6 +413,36 @@ export function setSearchCache(keyword, results, detailsMap = null) {
     log("info", `[cache] Cached search results for "${keyword}" (${results.length} animes)`);
 }
 
+let commentCacheGeneration = 0;
+const MAX_FORMATTED_CACHE_ENTRIES = 8;
+
+const ASS_FORMAT_ENV_KEYS = [
+    'assResolution',
+    'assFontName',
+    'assFontSize',
+    'assOpacity',
+    'assDisplayArea',
+    'assScrollDuration',
+    'assStaticDuration',
+    'assBold',
+    'assOutline',
+    'assLineGap',
+    'assSideMargin',
+];
+
+export function isCommentCacheReusable(count) {
+    const cacheMinutes = Number(globals.commentCacheMinutes) || 0;
+    if (cacheMinutes <= 0) return false;
+    const minCount = Math.max(0, globals.commentCacheMinCount || 0);
+    return count > 0 && (minCount === 0 || count >= minCount);
+}
+
+export function buildFormatCacheKey(format, envs = {}) {
+    if (format !== 'ass' && format !== 'generic.ass') return format;
+    const signature = ASS_FORMAT_ENV_KEYS.map(key => `${key}=${envs?.[key] ?? ''}`).join('|');
+    return `ass:${signature}`;
+}
+
 // 检查弹幕缓存是否有效（未过期）
 export function isCommentCacheValid(videoUrl) {
     if (!globals.commentCache.has(videoUrl)) {
@@ -442,6 +472,16 @@ export function isCommentCacheValid(videoUrl) {
     return true;
 }
 
+export function getCommentCacheEntry(videoUrl) {
+    if (!isCommentCacheValid(videoUrl)) {
+        return null;
+    }
+    const entry = globals.commentCache.get(videoUrl);
+    if (!entry.tier) entry.tier = 'full';
+    if (!(entry.formatted instanceof Map)) entry.formatted = new Map();
+    return entry;
+}
+
 // 获取弹幕缓存
 export function getCommentCache(videoUrl) {
     if (isCommentCacheValid(videoUrl)) {
@@ -452,13 +492,18 @@ export function getCommentCache(videoUrl) {
 }
 
 // 设置弹幕缓存
-export function setCommentCache(videoUrl, comments) {
+export function setCommentCache(videoUrl, comments, options = {}) {
     // 写入前先清理所有过期条目
     sweepExpiredCache(globals.commentCache, globals.commentCacheMinutes, 'commentCache');
 
+    const tier = options.tier === 'lite' ? 'lite' : 'full';
+    const generation = ++commentCacheGeneration;
     globals.commentCache.set(videoUrl, {
         comments: comments,
-        timestamp: Date.now()
+        timestamp: Date.now(),
+        tier,
+        generation,
+        formatted: new Map(),
     });
 
     // TTL 清理后仍未降回上限，则按插入顺序移除最早条目作为安全兜底
@@ -468,7 +513,67 @@ export function setCommentCache(videoUrl, comments) {
         log("info", `[cache] commentCache TTL清理后仍达上限，已移除最早条目: ${oldestKey}`);
     }
 
-    log("info", `[cache] Cached comments for "${videoUrl}" (${comments.length} comments)`);
+    log("info", `[cache] Cached comments for "${videoUrl}" (${comments.length} comments, tier=${tier})`);
+    return generation;
+}
+
+export function upgradeCommentCache(videoUrl, comments, options = {}) {
+    if (!Array.isArray(comments) || comments.length === 0) return null;
+    const existing = globals.commentCache.get(videoUrl);
+    if (!existing) return null;
+    if (options.expectedGeneration !== undefined && existing.generation !== options.expectedGeneration) {
+        return null;
+    }
+    const cacheAgeMinutes = (Date.now() - existing.timestamp) / (1000 * 60);
+    if (cacheAgeMinutes > globals.commentCacheMinutes) {
+        globals.commentCache.delete(videoUrl);
+        return null;
+    }
+
+    const nextGeneration = ++commentCacheGeneration;
+    globals.commentCache.set(videoUrl, {
+        comments,
+        timestamp: Date.now(),
+        tier: 'full',
+        generation: nextGeneration,
+        formatted: new Map(),
+    });
+    log("info", `[cache] Upgraded comment cache for "${videoUrl}" from ${existing.tier || 'lite'} to full (${comments.length} comments)`);
+    return nextGeneration;
+}
+
+export function getFormattedCommentCache(videoUrl, formatKey) {
+    if (!videoUrl || !formatKey) return null;
+    const entry = getCommentCacheEntry(videoUrl);
+    if (!entry) return null;
+    const cached = entry.formatted.get(formatKey);
+    if (!cached) return null;
+    return {
+        result: cached.result,
+        tier: cached.tier,
+        generation: entry.generation,
+        commentTier: entry.tier,
+    };
+}
+
+export function setFormattedCommentCache(videoUrl, formatKey, result, options = {}) {
+    if (!videoUrl || !formatKey || !result) return false;
+    const entry = globals.commentCache.get(videoUrl);
+    if (!entry) return false;
+    if (options.expectedGeneration !== undefined && entry.generation !== options.expectedGeneration) {
+        return false;
+    }
+    if (!(entry.formatted instanceof Map)) entry.formatted = new Map();
+    const tier = options.tier === 'lite' ? 'lite' : 'full';
+    const current = entry.formatted.get(formatKey);
+    if (current?.tier === 'full' && tier === 'lite') return false;
+
+    if (!entry.formatted.has(formatKey) && entry.formatted.size >= MAX_FORMATTED_CACHE_ENTRIES) {
+        const oldestFormat = entry.formatted.keys().next().value;
+        entry.formatted.delete(oldestFormat);
+    }
+    entry.formatted.set(formatKey, { result, tier });
+    return true;
 }
 
 // 清理计数器时也要保留仍被索引或详情引用的 ID 上界。

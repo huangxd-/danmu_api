@@ -265,7 +265,7 @@ export function recordTitleDecision({ config = null, label, group, source, query
 // 在给定追踪对象的作用域内执行函数；活动步骤与数据变换存于该作用域，不随并发请求串扰
 export function runWithTrace(trace, fn) {
   if (!traceStorage) return fn();
-  return traceStorage.run({ trace, activeStep: null, effects: [], decisions: new Map(), stepTimings: [] }, fn);
+  return traceStorage.run(trace ? { trace, activeStep: null, effects: [], decisions: new Map(), stepTimings: [] } : null, fn);
 }
 
 // 取当前请求的追踪对象

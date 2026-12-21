@@ -6,13 +6,23 @@ import { platformKey, platformTitleKey } from '../utils/platform-util.js';
 import { setRedisKey, updateRedisCaches } from "../utils/redis-util.js";
 import { setLocalRedisKey, updateLocalRedisCaches } from "../utils/local-redis-util.js";
 import {
-    setCommentCache, addAnime, findAnimeIdByCommentId, findTitleById, findUrlById, getCommentCache, getPreferAnimeId,
+    setCommentCache, upgradeCommentCache, isCommentCacheReusable, buildFormatCacheKey, setFormattedCommentCache,
+    addAnime, findAnimeIdByCommentId, findTitleById, findUrlById, getCommentCache, getPreferAnimeId,
     getSearchCache, getExactMatchCache, matchSearchCacheKey, setMatchSearchCache, removeRelatedSearchCaches, relatedAnimeDetails, removeEarliestAnime, resolveAnimeById, resolveAnimeByIdFromDetailStore, setPreferByAnimeId, setPreferForTitle, setSearchCache, storeAnimeIdsToMap, writeCacheToFile,
     updateLocalCaches, setLastSearch, getLastSearch, findAnimeTitleById, findIndexById, hasSeasonSpecificPreference, hasLegacySeasonPreference, getAddAnimeError, mergeAddAnimeError,
     createRecoveryMatchCache
 } from "../utils/cache-util.js";
 import { resolveFavoriteForSearchKeyword, resolveFileFavorite, fileFavoriteKey } from "../utils/favorite-util.js";
 import { formatDanmuResponse, convertToDanmakuJson } from "../utils/danmu-util.js";
+import {
+  convertDanAny,
+  getDanAnyDualTrackSession,
+  registerDualTrackFullBuilder,
+  replayDirectDanAnyCalls,
+  runWithDanAnyDualTrack,
+  scheduleDanAnyBackgroundTask,
+} from "../utils/dan-any.js";
+import { resolveWatermarkConfig } from "../utils/watermark-util.js";
 import { resolveOffsetRule, applyOffset, stripLinkOffset, offsetDuration } from "../utils/offset-util.js";
 import { filterMappingQualifierCandidates, filterMappingTargetCandidates, resolveAutoMatchMapping } from "../utils/auto-match-mapping-util.js";
 import { ensureRemoteAutoMatchMapping, getEffectiveAutoMatchMappingRules } from "../utils/auto-match-mapping-url-util.js";
@@ -68,6 +78,51 @@ const tmdbSource = getSourceByKey('tmdb');
 // 用于聚合请求的去重Map
 const PENDING_DANMAKU_REQUESTS = new Map();
 const recoveryMatchCache = createRecoveryMatchCache();
+
+function scheduleCommentFullUpgrade({
+  cacheKey,
+  generation,
+  fullBuilder,
+  applyPostOffsets,
+  queryFormat,
+}) {
+  if (!cacheKey || typeof fullBuilder !== 'function' || generation == null) return false;
+  const resolvedFormat = String(queryFormat || globals.danmuOutputFormat || 'json').toLowerCase();
+  const envsSnapshot = { ...(globals.envs || {}) };
+  const watermarkEnabled = resolveWatermarkConfig(envsSnapshot).enabled;
+  const formatCacheKey = (resolvedFormat !== 'json' && !watermarkEnabled)
+    ? buildFormatCacheKey(resolvedFormat, envsSnapshot)
+    : null;
+
+  scheduleDanAnyBackgroundTask(`comment:${cacheKey}`, async () => {
+    let fullDanmus = await fullBuilder();
+    if (fullDanmus && fullDanmus.comments) fullDanmus = fullDanmus.comments;
+    if (!Array.isArray(fullDanmus) || fullDanmus.length === 0) return;
+    if (typeof applyPostOffsets === 'function') {
+      fullDanmus = applyPostOffsets(fullDanmus);
+    }
+    if (!Array.isArray(fullDanmus) || fullDanmus.length === 0) return;
+    const nextGeneration = upgradeCommentCache(cacheKey, fullDanmus, { expectedGeneration: generation });
+    if (!nextGeneration || !formatCacheKey) return;
+    try {
+      const converted = await convertDanAny(
+        { count: fullDanmus.length, comments: fullDanmus },
+        resolvedFormat,
+        envsSnapshot,
+        { mode: 'full' },
+      );
+      if (converted) {
+        setFormattedCommentCache(cacheKey, formatCacheKey, converted, {
+          tier: 'full',
+          expectedGeneration: nextGeneration,
+        });
+      }
+    } catch (error) {
+      log('warn', `[system] [dan-any] 后台全量格式转换失败 (${resolvedFormat}): ${error?.message || error}`);
+    }
+  });
+  return true;
+}
 
 // 统计源返回的原始候选数量，兼容数组与 VOD 多服务器返回结构
 function countRawCandidates(searchResult) {
@@ -4108,15 +4163,20 @@ async function fetchMergedComments(url, animeTitle, commentId, cacheKey = null) 
               resolvedId = await bilibiliSource.resolveB23Link(resolvedId);
             }
             // 获取原始数据 -> 格式化
+            const dualSession = getDanAnyDualTrackSession();
+            const callStartIndex = dualSession ? dualSession.directCalls.length : 0;
             const raw = await sourceInstance.getEpisodeDanmu(resolvedId, parts);
+            const directCalls = dualSession ? dualSession.directCalls.slice(callStartIndex) : [];
             let formatted = sourceInstance.formatComments(raw);
             log("info", `[${sourceLogName}] 获取弹幕 ${formatted.length} 条`);
             
             // 应用手动偏移值
+            let manualOffsetDuration = 0;
             if (meta.manualOffset && formatted && Array.isArray(formatted)) {
               if (meta.manualOffsetPercent) {
                 const maxTime = Math.max(...formatted.map(d => parseFloat(String(d.p).split(',')[0]) || 0), 0);
-                formatted = applyOffset(formatted, meta.manualOffset, { usePercent: true, videoDuration: maxTime || 1 });
+                manualOffsetDuration = maxTime || 1;
+                formatted = applyOffset(formatted, meta.manualOffset, { usePercent: true, videoDuration: manualOffsetDuration });
                 log("info", `[${sourceLogName}] 应用百分比偏移 ${meta.manualOffset}s (时长=${maxTime}s)`);
               } else {
                 formatted = applyOffset(formatted, meta.manualOffset);
@@ -4132,14 +4192,19 @@ async function fetchMergedComments(url, animeTitle, commentId, cacheKey = null) 
             }
 
             stats[sourceLabel] = formatted.length;
-            return formatted;
+            return {
+              list: formatted,
+              replay: directCalls.length > 0
+                ? { sourceInstance, raw, directCalls, meta, sourceLabel, manualOffsetDuration }
+                : null,
+            };
           } catch (e) {
             log("error", `[merge] 获取 ${sourceLabel} 失败: ${e.message}`);
             stats[sourceLabel] = 0;
-            return [];
+            return { list: [], replay: null };
           }
         }
-        return [];
+        return { list: [], replay: null };
     });
 
     // 将任务加入队列
@@ -4172,12 +4237,15 @@ async function fetchMergedComments(url, animeTitle, commentId, cacheKey = null) 
       return items;
     })
   );
-  const results = indexedResults.flat().sort((a, b) => a.index - b.index).map(x => x.data);
+  const orderedParts = indexedResults.flat().sort((a, b) => a.index - b.index).map(x => x.data);
+  const results = orderedParts.map(item => (Array.isArray(item) ? item : (item?.list || [])));
+  const replayParts = orderedParts.map(item => (item && !Array.isArray(item) ? item.replay : null));
   
   // 调用以dandan为基准的跨源时间轴对齐函数（仅当存在 dandan 源时执行）
   alignSourceTimelines(results, sourceNames, realIds);
 
   // 按来源分别应用弹幕时间偏移（对齐后、合并前）
+  const appliedPartOffsets = new Array(results.length).fill(null);
   if (globals.danmuOffsetRules?.length > 0 && animeTitle && commentId) {
     const [, , episodeTitle] = findAnimeIdByCommentId(commentId);
     if (episodeTitle) {
@@ -4200,6 +4268,7 @@ async function fetchMergedComments(url, animeTitle, commentId, cacheKey = null) 
         const videoDuration = offset !== 0 && offsetRule?.usePercent ? await resolveUrlDuration(realIds[idx]) : 0;
         log("info", `[merge] [offset] [${sourceName}] ${fullTitle || baseTitle} ${offsetRule ? `命中偏移规则: ${offsetRule.raw}` : '未命中偏移规则'}`);
         if (offset !== 0) {
+          appliedPartOffsets[idx] = { offset, usePercent: offsetRule?.usePercent, videoDuration };
           results[idx] = applyOffset(list, offset, {
             usePercent: offsetRule?.usePercent,
             videoDuration
@@ -4207,6 +4276,52 @@ async function fetchMergedComments(url, animeTitle, commentId, cacheKey = null) 
         }
       }
     }
+  }
+
+  if (replayParts.some(Boolean)) {
+    const baseLists = results.map(list => list);
+    registerDualTrackFullBuilder(async () => {
+      const rebuilt = [];
+      for (let idx = 0; idx < replayParts.length; idx++) {
+        const spec = replayParts[idx];
+        if (!spec) {
+          rebuilt.push(baseLists[idx]);
+          continue;
+        }
+        const fullRaw = await replayDirectDanAnyCalls(spec.raw, spec.directCalls);
+        if (!fullRaw) {
+          rebuilt.push(baseLists[idx]);
+          continue;
+        }
+        let fullFormatted = spec.sourceInstance.formatComments(fullRaw);
+        if (spec.meta.manualOffset && Array.isArray(fullFormatted)) {
+          fullFormatted = spec.meta.manualOffsetPercent
+            ? applyOffset(fullFormatted, spec.meta.manualOffset, { usePercent: true, videoDuration: spec.manualOffsetDuration })
+            : applyOffset(fullFormatted, spec.meta.manualOffset);
+        }
+        if (Array.isArray(fullFormatted)) {
+          fullFormatted.forEach(item => {
+            if (!item._sourceLabel) item._sourceLabel = spec.sourceLabel;
+          });
+        }
+        rebuilt.push(fullFormatted);
+      }
+      alignSourceTimelines(rebuilt, sourceNames, realIds);
+      for (let idx = 0; idx < rebuilt.length; idx++) {
+        const applied = appliedPartOffsets[idx];
+        if (applied) {
+          rebuilt[idx] = applyOffset(rebuilt[idx], applied.offset, {
+            usePercent: applied.usePercent,
+            videoDuration: applied.videoDuration,
+          });
+        }
+      }
+      let fullMerged = [];
+      rebuilt.forEach(list => {
+        fullMerged = mergeDanmakuList(fullMerged, list);
+      });
+      return convertToDanmakuJson(fullMerged, sourceTag);
+    });
   }
 
   // 3. 合并数据
@@ -4350,7 +4465,7 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
       status: 'hit', reason: '弹幕缓存命中，直接返回缓存内容',
       inputs: { cacheKey }, outputs: { count: cachedComments.length },
     });
-    return formatDanmuResponse(responseData, queryFormat, { resourceKey: `comment:${commentId}` });
+    return formatDanmuResponse(responseData, queryFormat, { resourceKey: `comment:${commentId}`, cacheKey });
   }
 
   recordConfigEffect('COMMENT_CACHE_MINUTES', {
@@ -4377,67 +4492,80 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
     log("info", `[system] [LogVar-API] 检测到链接${singleUrlOffsetPercent ? '百分比' : ''}偏移: ${singleUrlOffset}s`);
   }
 
-  if (url && url.includes(MERGE_DELIMITER)) {
-    danmus = await fetchMergedComments(url, animeTitle, commentId, cacheKey);
+  const fetchEpisodeDanmus = async () => {
+    let fetched = [];
+    if (url && url.includes(MERGE_DELIMITER)) {
+      fetched = await fetchMergedComments(url, animeTitle, commentId, cacheKey);
+    } else {
+      const commentUrl = cleanUrl;
+      const isHongguoUrl = isHongguoPlayerUrl(commentUrl) || isHongguoSeriesId(commentUrl);
+
+      if (url.includes('.qq.com')) {
+        fetched = await sourceLogContext.run('tencent', () => tencentSource.getComments(commentUrl, plat, segmentFlag));
+      } else if (url.includes('.iqiyi.com')) {
+        fetched = await sourceLogContext.run('iqiyi', () => iqiyiSource.getComments(commentUrl, plat, segmentFlag));
+      } else if (url.includes('.mgtv.com')) {
+        fetched = await sourceLogContext.run('mango', () => mangoSource.getComments(commentUrl, plat, segmentFlag));
+      } else if (url.includes('.bilibili.com') || url.includes('b23.tv')) {
+        // 如果是 b23.tv 短链接，先解析为完整 URL
+        let resolvedUrl = commentUrl;
+        if (resolvedUrl.includes('b23.tv')) {
+          resolvedUrl = await sourceLogContext.run('bilibili', () => bilibiliSource.resolveB23Link(resolvedUrl));
+        }
+        fetched = await sourceLogContext.run('bilibili', () => bilibiliSource.getComments(resolvedUrl, plat, segmentFlag));
+      } else if (url.includes('.youku.com')) {
+        fetched = await sourceLogContext.run('youku', () => youkuSource.getComments(commentUrl, plat, segmentFlag));
+      } else if (url.includes('.miguvideo.com')) {
+        fetched = await sourceLogContext.run('migu', () => miguSource.getComments(commentUrl, plat, segmentFlag));
+      } else if (url.includes('.sohu.com')) {
+        fetched = await sourceLogContext.run('sohu', () => sohuSource.getComments(commentUrl, plat, segmentFlag));
+      } else if (url.includes('.le.com')) {
+        fetched = await sourceLogContext.run('leshi', () => leshiSource.getComments(commentUrl, plat, segmentFlag));
+      } else if (url.includes('.douyin.com') || url.includes('.ixigua.com')) {
+        fetched = await sourceLogContext.run('xigua', () => xiguaSource.getComments(commentUrl, plat, segmentFlag));
+      } else if (url.includes('.mddcloud.com.cn')) {
+        fetched = await sourceLogContext.run('maiduidui', () => maiduiduiSource.getComments(commentUrl, plat, segmentFlag));
+      } else if (url.includes('.yfsp.tv')) {
+        fetched = await sourceLogContext.run('aiyifan', () => aiyifanSource.getComments(commentUrl, plat, segmentFlag));
+      } else if (url.includes('5dm.dev')) {
+        fetched = await sourceLogContext.run('5dm', () => fiveDmSource.getComments(commentUrl, plat, segmentFlag));
+      } else if (isHongguoUrl) {
+        fetched = await sourceLogContext.run('hongguo', () => hongguoSource.getComments(commentUrl, 'hongguo', segmentFlag));
+      } else if (/(?:bgm|bangumi)\.(?:tv|lol)\/ep\/|chii\.in\/ep\//.test(url)) {
+        const bgmMatch = commentUrl.match(/(?:bgm\.tv|bangumi\.tv|bangumi\.lol|chii\.in)\/ep\/(\d+)/);
+        fetched = await sourceLogContext.run('animeko', () => animekoSource.getComments(bgmMatch ? bgmMatch[1] : commentUrl, plat, segmentFlag));
+      } else if (url.includes('ani.gamer.com.tw')) {
+        const bahaMatch = commentUrl.match(/sn=(\d+)/);
+        fetched = await sourceLogContext.run('bahamut', () => bahamutSource.getComments(bahaMatch ? bahaMatch[1] : commentUrl, plat, segmentFlag));
+      }
+
+      // 请求其他平台弹幕
+      const urlPattern = /^(https?:\/\/)?([\w.-]+)\.([a-z]{2,})(\/.*)?$/i;
+      if (!urlPattern.test(url) && !isHongguoUrl) {
+        // 剥离单源 source:id 前缀（如 bahamut:50709 → 50709），使各源拿到真实 ID，与合并路径分割逻辑一致
+        const sourceUrl = sanitizeUrl(commentUrl);
+        // plat 值即源调度键名，直接从注册表查实例；未注册则跳过
+        const platSource = getSourceByKey(plat);
+        if (platSource) {
+          fetched = await sourceLogContext.run(plat, () => platSource.getComments(sourceUrl, plat, segmentFlag));
+        }
+      }
+
+      // 如果弹幕为空，则请求第三方弹幕服务器作为兜底
+      if ((!fetched || fetched.length === 0) && urlPattern.test(url)) {
+        fetched = await sourceLogContext.run('other', () => otherSource.getComments(url, "other_server", segmentFlag));
+      }
+    }
+    return fetched;
+  };
+
+  let dualTrackSession = null;
+  if (segmentFlag) {
+    danmus = await fetchEpisodeDanmus();
   } else {
-    const commentUrl = cleanUrl;
-    const isHongguoUrl = isHongguoPlayerUrl(commentUrl) || isHongguoSeriesId(commentUrl);
-
-    if (url.includes('.qq.com')) {
-      danmus = await sourceLogContext.run('tencent', () => tencentSource.getComments(commentUrl, plat, segmentFlag));
-    } else if (url.includes('.iqiyi.com')) {
-      danmus = await sourceLogContext.run('iqiyi', () => iqiyiSource.getComments(commentUrl, plat, segmentFlag));
-    } else if (url.includes('.mgtv.com')) {
-      danmus = await sourceLogContext.run('mango', () => mangoSource.getComments(commentUrl, plat, segmentFlag));
-    } else if (url.includes('.bilibili.com') || url.includes('b23.tv')) {
-      // 如果是 b23.tv 短链接，先解析为完整 URL
-      let resolvedUrl = commentUrl;
-      if (resolvedUrl.includes('b23.tv')) {
-        resolvedUrl = await sourceLogContext.run('bilibili', () => bilibiliSource.resolveB23Link(resolvedUrl));
-      }
-      danmus = await sourceLogContext.run('bilibili', () => bilibiliSource.getComments(resolvedUrl, plat, segmentFlag));
-    } else if (url.includes('.youku.com')) {
-      danmus = await sourceLogContext.run('youku', () => youkuSource.getComments(commentUrl, plat, segmentFlag));
-    } else if (url.includes('.miguvideo.com')) {
-      danmus = await sourceLogContext.run('migu', () => miguSource.getComments(commentUrl, plat, segmentFlag));
-    } else if (url.includes('.sohu.com')) {
-      danmus = await sourceLogContext.run('sohu', () => sohuSource.getComments(commentUrl, plat, segmentFlag));
-    } else if (url.includes('.le.com')) {
-      danmus = await sourceLogContext.run('leshi', () => leshiSource.getComments(commentUrl, plat, segmentFlag));
-    } else if (url.includes('.douyin.com') || url.includes('.ixigua.com')) {
-      danmus = await sourceLogContext.run('xigua', () => xiguaSource.getComments(commentUrl, plat, segmentFlag));
-    } else if (url.includes('.mddcloud.com.cn')) {
-      danmus = await sourceLogContext.run('maiduidui', () => maiduiduiSource.getComments(commentUrl, plat, segmentFlag));
-    } else if (url.includes('.yfsp.tv')) {
-      danmus = await sourceLogContext.run('aiyifan', () => aiyifanSource.getComments(commentUrl, plat, segmentFlag));
-    } else if (url.includes('5dm.dev')) {
-      danmus = await sourceLogContext.run('5dm', () => fiveDmSource.getComments(commentUrl, plat, segmentFlag));
-    } else if (isHongguoUrl) {
-      danmus = await sourceLogContext.run('hongguo', () => hongguoSource.getComments(commentUrl, 'hongguo', segmentFlag));
-    } else if (/(?:bgm|bangumi)\.(?:tv|lol)\/ep\/|chii\.in\/ep\//.test(url)) {
-      const bgmMatch = commentUrl.match(/(?:bgm\.tv|bangumi\.tv|bangumi\.lol|chii\.in)\/ep\/(\d+)/);
-      danmus = await sourceLogContext.run('animeko', () => animekoSource.getComments(bgmMatch ? bgmMatch[1] : commentUrl, plat, segmentFlag));
-    } else if (url.includes('ani.gamer.com.tw')) {
-      const bahaMatch = commentUrl.match(/sn=(\d+)/);
-      danmus = await sourceLogContext.run('bahamut', () => bahamutSource.getComments(bahaMatch ? bahaMatch[1] : commentUrl, plat, segmentFlag));
-    }
-
-    // 请求其他平台弹幕
-    const urlPattern = /^(https?:\/\/)?([\w.-]+)\.([a-z]{2,})(\/.*)?$/i;
-    if (!urlPattern.test(url) && !isHongguoUrl) {
-      // 剥离单源 source:id 前缀（如 bahamut:50709 → 50709），使各源拿到真实 ID，与合并路径分割逻辑一致
-      const sourceUrl = sanitizeUrl(commentUrl);
-      // plat 值即源调度键名，直接从注册表查实例；未注册则跳过
-      const platSource = getSourceByKey(plat);
-      if (platSource) {
-        danmus = await sourceLogContext.run(plat, () => platSource.getComments(sourceUrl, plat, segmentFlag));
-      }
-    }
-
-    // 如果弹幕为空，则请求第三方弹幕服务器作为兜底
-    if ((!danmus || danmus.length === 0) && urlPattern.test(url)) {
-      danmus = await sourceLogContext.run('other', () => otherSource.getComments(url, "other_server", segmentFlag));
-    }
+    const dual = await runWithDanAnyDualTrack(fetchEpisodeDanmus);
+    danmus = dual.result;
+    dualTrackSession = dual.session;
   }
 
   // 本步骤内部完成了屏蔽词、同时间点去重等处理，取各配置记录中最早登记的弹幕条数作为处理前数量，
@@ -4526,6 +4654,7 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
   // 应用弹幕时间偏移（合并源已在 fetchMergedComments 中按来源分别应用）
   let appliedRuleOffset = 0;
   let appliedRulePercent = false;
+  let appliedRuleDuration = 0;
   let offsetMatchTitle = '';
   if (animeTitle && episodeTitle && !(url && url.includes(MERGE_DELIMITER))) {
     const { ctx, rule, offset } = resolveCommentOffsetRule(animeTitle, episodeTitle, commentId, source);
@@ -4544,6 +4673,7 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
         });
         appliedRuleOffset = offset;
         appliedRulePercent = rule?.usePercent === true;
+        appliedRuleDuration = videoDuration;
       }
     }
   }
@@ -4561,11 +4691,41 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
   });
 
   // 缓存弹幕结果
+  let scheduledFullUpgrade = false;
   if (!segmentFlag) {
     if (danmus && danmus.comments) danmus = danmus.comments;
     if (!Array.isArray(danmus)) danmus = [];
     if (danmus.length > 0) {
-        setCommentCache(cacheKey, danmus);
+      const canUpgrade = typeof dualTrackSession?.fullBuilder === 'function'
+        && isCommentCacheReusable(danmus.length);
+      const generation = setCommentCache(cacheKey, danmus, { tier: canUpgrade ? 'lite' : 'full' });
+      if (canUpgrade) {
+        const isMergedUrl = Boolean(url && url.includes(MERGE_DELIMITER));
+        scheduledFullUpgrade = scheduleCommentFullUpgrade({
+          cacheKey,
+          generation,
+          fullBuilder: dualTrackSession.fullBuilder,
+          queryFormat,
+          applyPostOffsets: (fullList) => {
+            let adjusted = fullList;
+            if (!isMergedUrl && singleUrlOffset !== 0 && Array.isArray(adjusted) && adjusted.length > 0) {
+              if (singleUrlOffsetPercent) {
+                const maxTime = Math.max(...adjusted.map(d => parseFloat(String(d.p).split(',')[0]) || 0), 0);
+                adjusted = applyOffset(adjusted, singleUrlOffset, { usePercent: true, videoDuration: maxTime || 1 });
+              } else {
+                adjusted = applyOffset(adjusted, singleUrlOffset);
+              }
+            }
+            if (!isMergedUrl && appliedRuleOffset !== 0 && Array.isArray(adjusted) && adjusted.length > 0) {
+              adjusted = applyOffset(adjusted, appliedRuleOffset, {
+                usePercent: appliedRulePercent,
+                videoDuration: appliedRuleDuration,
+              });
+            }
+            return adjusted;
+          },
+        });
+      }
     }
   }
 
@@ -4584,7 +4744,12 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
     inputs: { format: queryFormat || 'json', segment: segmentFlag },
     outputs: { count: danmus.length, duration: responseDuration },
   });
-  return formatDanmuResponse(responseData, queryFormat, { resourceKey: `comment:${commentId}` });
+  return formatDanmuResponse(responseData, queryFormat, {
+    resourceKey: `comment:${commentId}`,
+    cacheKey: !segmentFlag ? cacheKey : undefined,
+    danAnyMode: scheduledFullUpgrade ? 'lite' : undefined,
+    skipFormatUpgrade: scheduledFullUpgrade,
+  });
 }
 
 // Extracted function for GET /api/v2/comment?url=xxx or /api/v2/extcomment?url=xxx
@@ -4708,6 +4873,7 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
       });
       return formatDanmuResponse(responseData, queryFormat, {
         resourceKey: stripLinkOffset(videoUrl).cleanUrl,
+        cacheKey,
       });
     }
 
@@ -4735,44 +4901,57 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
       log("info", `[system] [LogVar-API] 检测到链接${singleUrlOffsetPercent ? '百分比' : ''}偏移: ${singleUrlOffset}s`);
     }
 
-    // 根据URL域名判断平台并获取弹幕
-    if (url.includes('.qq.com')) {
-      danmus = await sourceLogContext.run('tencent', () => tencentSource.getComments(cleanUrl, "qq", segmentFlag));
-    } else if (url.includes('.iqiyi.com')) {
-      danmus = await sourceLogContext.run('iqiyi', () => iqiyiSource.getComments(cleanUrl, "qiyi", segmentFlag));
-    } else if (url.includes('.mgtv.com')) {
-      danmus = await sourceLogContext.run('mango', () => mangoSource.getComments(cleanUrl, "imgo", segmentFlag));
-    } else if (url.includes('.bilibili.com') || url.includes('b23.tv')) {
-      // 如果是 b23.tv 短链接，先解析为完整 URL
-      let resolvedUrl = cleanUrl;
-      if (resolvedUrl.includes('b23.tv')) {
-        resolvedUrl = await sourceLogContext.run('bilibili', () => bilibiliSource.resolveB23Link(resolvedUrl));
+    const fetchUrlDanmus = async () => {
+      let fetched = [];
+      // 根据URL域名判断平台并获取弹幕
+      if (url.includes('.qq.com')) {
+        fetched = await sourceLogContext.run('tencent', () => tencentSource.getComments(cleanUrl, "qq", segmentFlag));
+      } else if (url.includes('.iqiyi.com')) {
+        fetched = await sourceLogContext.run('iqiyi', () => iqiyiSource.getComments(cleanUrl, "qiyi", segmentFlag));
+      } else if (url.includes('.mgtv.com')) {
+        fetched = await sourceLogContext.run('mango', () => mangoSource.getComments(cleanUrl, "imgo", segmentFlag));
+      } else if (url.includes('.bilibili.com') || url.includes('b23.tv')) {
+        // 如果是 b23.tv 短链接，先解析为完整 URL
+        let resolvedUrl = cleanUrl;
+        if (resolvedUrl.includes('b23.tv')) {
+          resolvedUrl = await sourceLogContext.run('bilibili', () => bilibiliSource.resolveB23Link(resolvedUrl));
+        }
+        fetched = await sourceLogContext.run('bilibili', () => bilibiliSource.getComments(resolvedUrl, "bilibili1", segmentFlag));
+      } else if (url.includes('.youku.com')) {
+        fetched = await sourceLogContext.run('youku', () => youkuSource.getComments(cleanUrl, "youku", segmentFlag));
+      } else if (url.includes('.miguvideo.com')) {
+        fetched = await sourceLogContext.run('migu', () => miguSource.getComments(cleanUrl, "migu", segmentFlag));
+      } else if (url.includes('.sohu.com')) {
+        fetched = await sourceLogContext.run('sohu', () => sohuSource.getComments(cleanUrl, "sohu", segmentFlag));
+      } else if (url.includes('.le.com')) {
+        fetched = await sourceLogContext.run('leshi', () => leshiSource.getComments(cleanUrl, "leshi", segmentFlag));
+      } else if (url.includes('.douyin.com') || url.includes('.ixigua.com')) {
+        fetched = await sourceLogContext.run('xigua', () => xiguaSource.getComments(cleanUrl, "xigua", segmentFlag));
+      } else if (url.includes('.mddcloud.com.cn')) {
+        fetched = await sourceLogContext.run('maiduidui', () => maiduiduiSource.getComments(cleanUrl, "maiduidui", segmentFlag));
+      } else if (url.includes('.yfsp.tv')) {
+        fetched = await sourceLogContext.run('aiyifan', () => aiyifanSource.getComments(cleanUrl, "aiyifan", segmentFlag));
+      } else if (url.includes('5dm.dev')) {
+        fetched = await sourceLogContext.run('5dm', () => fiveDmSource.getComments(cleanUrl, "5dm", segmentFlag));
+      } else if (isHongguoPlayerUrl(cleanUrl)) {
+        fetched = await sourceLogContext.run('hongguo', () => hongguoSource.getComments(cleanUrl, "hongguo", segmentFlag));
+      } else {
+        // 如果不是已知平台，尝试第三方弹幕服务器
+        const urlPattern = /^(https?:\/\/)?([\w.-]+)\.([a-z]{2,})(\/.*)?$/i;
+        if (urlPattern.test(cleanUrl)) {
+          fetched = await sourceLogContext.run('other', () => otherSource.getComments(cleanUrl, "other_server", segmentFlag));
+        }
       }
-      danmus = await sourceLogContext.run('bilibili', () => bilibiliSource.getComments(resolvedUrl, "bilibili1", segmentFlag));
-    } else if (url.includes('.youku.com')) {
-      danmus = await sourceLogContext.run('youku', () => youkuSource.getComments(cleanUrl, "youku", segmentFlag));
-    } else if (url.includes('.miguvideo.com')) {
-      danmus = await sourceLogContext.run('migu', () => miguSource.getComments(cleanUrl, "migu", segmentFlag));
-    } else if (url.includes('.sohu.com')) {
-      danmus = await sourceLogContext.run('sohu', () => sohuSource.getComments(cleanUrl, "sohu", segmentFlag));
-    } else if (url.includes('.le.com')) {
-      danmus = await sourceLogContext.run('leshi', () => leshiSource.getComments(cleanUrl, "leshi", segmentFlag));
-    } else if (url.includes('.douyin.com') || url.includes('.ixigua.com')) {
-      danmus = await sourceLogContext.run('xigua', () => xiguaSource.getComments(cleanUrl, "xigua", segmentFlag));
-    } else if (url.includes('.mddcloud.com.cn')) {
-      danmus = await sourceLogContext.run('maiduidui', () => maiduiduiSource.getComments(cleanUrl, "maiduidui", segmentFlag));
-    } else if (url.includes('.yfsp.tv')) {
-      danmus = await sourceLogContext.run('aiyifan', () => aiyifanSource.getComments(cleanUrl, "aiyifan", segmentFlag));
-    } else if (url.includes('5dm.dev')) {
-      danmus = await sourceLogContext.run('5dm', () => fiveDmSource.getComments(cleanUrl, "5dm", segmentFlag));
-    } else if (isHongguoPlayerUrl(cleanUrl)) {
-      danmus = await sourceLogContext.run('hongguo', () => hongguoSource.getComments(cleanUrl, "hongguo", segmentFlag));
+      return fetched;
+    };
+
+    let dualTrackSession = null;
+    if (segmentFlag) {
+      danmus = await fetchUrlDanmus();
     } else {
-      // 如果不是已知平台，尝试第三方弹幕服务器
-      const urlPattern = /^(https?:\/\/)?([\w.-]+)\.([a-z]{2,})(\/.*)?$/i;
-      if (urlPattern.test(cleanUrl)) {
-        danmus = await sourceLogContext.run('other', () => otherSource.getComments(cleanUrl, "other_server", segmentFlag));
-      }
+      const dual = await runWithDanAnyDualTrack(fetchUrlDanmus);
+      danmus = dual.result;
+      dualTrackSession = dual.session;
     }
 
     log("info", `[system] [LogVar-API] Successfully fetched ${danmus.length} comments from URL`);
@@ -4797,8 +4976,27 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
     }
 
     // 缓存弹幕结果
-    if (danmus.length > 0) {
-      setCommentCache(cacheKey, danmus);
+    let scheduledFullUpgrade = false;
+    if (!segmentFlag && Array.isArray(danmus) && danmus.length > 0) {
+      const canUpgrade = typeof dualTrackSession?.fullBuilder === 'function'
+        && isCommentCacheReusable(danmus.length);
+      const generation = setCommentCache(cacheKey, danmus, { tier: canUpgrade ? 'lite' : 'full' });
+      if (canUpgrade) {
+        scheduledFullUpgrade = scheduleCommentFullUpgrade({
+          cacheKey,
+          generation,
+          fullBuilder: dualTrackSession.fullBuilder,
+          queryFormat,
+          applyPostOffsets: (fullList) => {
+            if (singleUrlOffset === 0 || !Array.isArray(fullList) || fullList.length === 0) return fullList;
+            if (singleUrlOffsetPercent) {
+              const maxTime = Math.max(...fullList.map(d => parseFloat(String(d.p).split(',')[0]) || 0), 0);
+              return applyOffset(fullList, singleUrlOffset, { usePercent: true, videoDuration: maxTime || 1 });
+            }
+            return applyOffset(fullList, singleUrlOffset);
+          },
+        });
+      }
     }
 
     const responseData = buildDanmuResponse({
@@ -4815,7 +5013,12 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
       inputs: { format: queryFormat || 'json' },
       outputs: { count: danmus.length },
     });
-    return formatDanmuResponse(responseData, queryFormat, { resourceKey: cleanUrl });
+    return formatDanmuResponse(responseData, queryFormat, {
+      resourceKey: cleanUrl,
+      cacheKey: !segmentFlag ? cacheKey : undefined,
+      danAnyMode: scheduledFullUpgrade ? 'lite' : undefined,
+      skipFormatUpgrade: scheduledFullUpgrade,
+    });
   } catch (error) {
     // 处理异常
     log("error", `[system] [LogVar-API] Failed to process comment by URL request: ${error.message}`);
@@ -4896,6 +5099,7 @@ export async function getSegmentComment(segment, queryFormat) {
       });
       return formatDanmuResponse(responseData, queryFormat, {
         resourceKey: `${platform}:${stripLinkOffset(url).cleanUrl}`,
+        cacheKey,
       });
     }
 
@@ -4906,54 +5110,56 @@ export async function getSegmentComment(segment, queryFormat) {
     markStepActive('分段弹幕·抓取与过滤');
 
     log("info", `[system] [segmentcomment] 开始从本地请求分段弹幕... URL: ${url}`);
-    let danmus = [];
-
-    // 根据平台调用相应的分段弹幕获取方法
-    if (platform === "qq") {
-      danmus = await sourceLogContext.run('tencent', () => tencentSource.getSegmentComments(segment));
-    } else if (platform === "qiyi") {
-      danmus = await sourceLogContext.run('iqiyi', () => iqiyiSource.getSegmentComments(segment));
-    } else if (platform === "imgo") {
-      danmus = await sourceLogContext.run('mango', () => mangoSource.getSegmentComments(segment));
-    } else if (platform === "bilibili1") {
-      danmus = await sourceLogContext.run('bilibili', () => bilibiliSource.getSegmentComments(segment));
-    } else if (platform === "youku") {
-      danmus = await sourceLogContext.run('youku', () => youkuSource.getSegmentComments(segment));
-    } else if (platform === "migu") {
-      danmus = await sourceLogContext.run('migu', () => miguSource.getSegmentComments(segment));
-    } else if (platform === "sohu") {
-      danmus = await sourceLogContext.run('sohu', () => sohuSource.getSegmentComments(segment));
-    } else if (platform === "leshi") {
-      danmus = await sourceLogContext.run('leshi', () => leshiSource.getSegmentComments(segment));
-    } else if (platform === "xigua") {
-      danmus = await sourceLogContext.run('xigua', () => xiguaSource.getSegmentComments(segment));
-    } else if (platform === "maiduidui") {
-      danmus = await sourceLogContext.run('maiduidui', () => maiduiduiSource.getSegmentComments(segment));
-    } else if (platform === "aiyifan") {
-      danmus = await sourceLogContext.run('aiyifan', () => aiyifanSource.getSegmentComments(segment));
-    } else if (platform === "hongguo") {
-      danmus = await sourceLogContext.run('hongguo', () => hongguoSource.getSegmentComments(segment));
-    } else if (platform === "hanjutv") {
-      danmus = await sourceLogContext.run('hanjutv', () => hanjutvSource.getSegmentComments(segment));
-    } else if (platform === "bahamut") {
-      danmus = await sourceLogContext.run('bahamut', () => bahamutSource.getSegmentComments(segment));
-    } else if (platform === "renren") {
-      danmus = await sourceLogContext.run('renren', () => renrenSource.getSegmentComments(segment));
-    } else if (platform === "dandan") {
-      danmus = await sourceLogContext.run('dandan', () => dandanSource.getSegmentComments(segment));
-    } else if (platform === "animeko") {
-      danmus = await sourceLogContext.run('animeko', () => animekoSource.getSegmentComments(segment));
-    } else if (platform === "lanerc") {
-      danmus = await sourceLogContext.run('lanerc', () => lanercSource.getSegmentComments(segment));
-    } else if (platform === "5dm") {
-      danmus = await sourceLogContext.run('5dm', () => fiveDmSource.getSegmentComments(segment));
-    } else if (platform === "custom") {
-      danmus = await sourceLogContext.run('custom', () => customSource.getSegmentComments(segment));
-    } else if (platform === "local") {
-      danmus = await sourceLogContext.run('local', () => localSource.getSegmentComments(segment));
-    } else if (platform === "other_server") {
-      danmus = await sourceLogContext.run('other', () => otherSource.getSegmentComments(segment));
-    }
+    const { result: fetchedSegmentDanmus, session: dualTrackSession } = await runWithDanAnyDualTrack(async () => {
+      // 根据平台调用相应的分段弹幕获取方法
+      if (platform === "qq") {
+        return sourceLogContext.run('tencent', () => tencentSource.getSegmentComments(segment));
+      } else if (platform === "qiyi") {
+        return sourceLogContext.run('iqiyi', () => iqiyiSource.getSegmentComments(segment));
+      } else if (platform === "imgo") {
+        return sourceLogContext.run('mango', () => mangoSource.getSegmentComments(segment));
+      } else if (platform === "bilibili1") {
+        return sourceLogContext.run('bilibili', () => bilibiliSource.getSegmentComments(segment));
+      } else if (platform === "youku") {
+        return sourceLogContext.run('youku', () => youkuSource.getSegmentComments(segment));
+      } else if (platform === "migu") {
+        return sourceLogContext.run('migu', () => miguSource.getSegmentComments(segment));
+      } else if (platform === "sohu") {
+        return sourceLogContext.run('sohu', () => sohuSource.getSegmentComments(segment));
+      } else if (platform === "leshi") {
+        return sourceLogContext.run('leshi', () => leshiSource.getSegmentComments(segment));
+      } else if (platform === "xigua") {
+        return sourceLogContext.run('xigua', () => xiguaSource.getSegmentComments(segment));
+      } else if (platform === "maiduidui") {
+        return sourceLogContext.run('maiduidui', () => maiduiduiSource.getSegmentComments(segment));
+      } else if (platform === "aiyifan") {
+        return sourceLogContext.run('aiyifan', () => aiyifanSource.getSegmentComments(segment));
+      } else if (platform === "hongguo") {
+        return sourceLogContext.run('hongguo', () => hongguoSource.getSegmentComments(segment));
+      } else if (platform === "hanjutv") {
+        return sourceLogContext.run('hanjutv', () => hanjutvSource.getSegmentComments(segment));
+      } else if (platform === "bahamut") {
+        return sourceLogContext.run('bahamut', () => bahamutSource.getSegmentComments(segment));
+      } else if (platform === "renren") {
+        return sourceLogContext.run('renren', () => renrenSource.getSegmentComments(segment));
+      } else if (platform === "dandan") {
+        return sourceLogContext.run('dandan', () => dandanSource.getSegmentComments(segment));
+      } else if (platform === "animeko") {
+        return sourceLogContext.run('animeko', () => animekoSource.getSegmentComments(segment));
+      } else if (platform === "lanerc") {
+        return sourceLogContext.run('lanerc', () => lanercSource.getSegmentComments(segment));
+      } else if (platform === "5dm") {
+        return sourceLogContext.run('5dm', () => fiveDmSource.getSegmentComments(segment));
+      } else if (platform === "custom") {
+        return sourceLogContext.run('custom', () => customSource.getSegmentComments(segment));
+      } else if (platform === "local") {
+        return sourceLogContext.run('local', () => localSource.getSegmentComments(segment));
+      } else if (platform === "other_server") {
+        return sourceLogContext.run('other', () => otherSource.getSegmentComments(segment));
+      }
+      return [];
+    });
+    const danmus = Array.isArray(fetchedSegmentDanmus) ? fetchedSegmentDanmus : [];
 
     log("info", `[system] [segmentcomment] Successfully fetched ${danmus.length} segment comments from URL`);
 
@@ -4965,8 +5171,19 @@ export async function getSegmentComment(segment, queryFormat) {
     });
 
     // 缓存弹幕结果
+    let scheduledFullUpgrade = false;
     if (danmus.length > 0) {
-      setCommentCache(cacheKey, danmus);
+      const canUpgrade = typeof dualTrackSession?.fullBuilder === 'function'
+        && isCommentCacheReusable(danmus.length);
+      const generation = setCommentCache(cacheKey, danmus, { tier: canUpgrade ? 'lite' : 'full' });
+      if (canUpgrade) {
+        scheduledFullUpgrade = scheduleCommentFullUpgrade({
+          cacheKey,
+          generation,
+          fullBuilder: dualTrackSession.fullBuilder,
+          queryFormat,
+        });
+      }
     }
 
     const responseData = {
@@ -4984,6 +5201,9 @@ export async function getSegmentComment(segment, queryFormat) {
     });
     return formatDanmuResponse(responseData, queryFormat, {
       resourceKey: `${platform}:${stripLinkOffset(url).cleanUrl}`,
+      cacheKey,
+      danAnyMode: scheduledFullUpgrade ? 'lite' : undefined,
+      skipFormatUpgrade: scheduledFullUpgrade,
     });
   } catch (error) {
     // 处理异常

@@ -14,6 +14,7 @@ import { handleForwardTrace } from "./apis/forward-trace-api.js";
 import { handleSetEnv, handleAddEnv, handleDelEnv, handleAiVerify, handleDandanplayVerify } from "./apis/env-api.js";
 import { handleLocalDanmuUpload, handleLocalDanmuList, handleLocalDanmuGet, handleLocalDanmuDelete, handleLocalDanmuUpdate } from "./apis/local-danmu-api.js";
 import { extendBangumiDownloadLifecycle } from "./utils/bangumi-data-util.js";
+import { runWithLifecycleContext } from "./utils/dan-any.js";
 import { Segment } from "./models/dandan-model.js"
 import {
     handleCookieStatus,
@@ -902,7 +903,7 @@ export async function handleRequestWithTrace(req, env, deployPlatform, clientIp,
   // 接口路径由 handleRequest 写入不含凭据的路径，此处不记录 URL 中可能携带的 token
   const trace = createTrace(req.method, '', clientIp);
   let retained = false;
-  return runWithTrace(trace, async () => {
+  return runWithLifecycleContext(lifecycleContext, () => runWithTrace(trace, async () => {
     try {
       const response = await handleRequest(req, env, deployPlatform, clientIp, lifecycleContext);
       trace.statusCode = response?.status ?? null;
@@ -921,7 +922,7 @@ export async function handleRequestWithTrace(req, env, deployPlatform, clientIp,
         else await pending;
       }
     }
-  });
+  }));
 }
 
 // 详情随请求记录同批落盘；模块加载时注册一次

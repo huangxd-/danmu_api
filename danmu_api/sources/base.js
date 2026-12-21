@@ -1,6 +1,11 @@
 import { log } from "../utils/log-util.js";
 import { convertToDanmakuJson } from "../utils/danmu-util.js";
-import { importSourceDanAny } from "../utils/dan-any.js";
+import {
+  getDanAnyDualTrackSession,
+  importSourceDanAny,
+  registerDualTrackFullBuilder,
+  replayDirectDanAnyCalls,
+} from "../utils/dan-any.js";
 import { extractAnimeTitle, extractYear } from "../utils/common-util.js";
 
 // =====================
@@ -48,14 +53,16 @@ export default class BaseSource {
     throw new Error("Method 'formatComments' must be implemented");
   }
 
-  // 优先通过 dan-any 对应适配器规范化弹幕；Forward 等无 dan-any 环境或异常时回退 formatComments
-  async normalizeComments(raw, sourceName = '') {
+  async _normalizeCommentsWithMeta(raw, sourceName = '') {
     if (
       typeof this.buildDanAnyPayload === 'function'
       && Array.isArray(raw)
       && raw.length > 0
       && !Object.prototype.hasOwnProperty.call(this, 'formatComments')
     ) {
+      const session = getDanAnyDualTrackSession();
+      const prevSuppress = session ? session.suppressDirectCapture : false;
+      if (session) session.suppressDirectCapture = true;
       try {
         const built = this.buildDanAnyPayload(raw, sourceName);
         if (built) {
@@ -71,13 +78,39 @@ export default class BaseSource {
             const processed = typeof spec.postProcess === 'function' ? spec.postProcess(parsed) : parsed;
             combined.push(...processed);
           }
-          if (available) return combined;
+          if (available) return { formatted: combined, usedDanAny: true };
         }
       } catch (error) {
         log('warn', `[system] [dan-any] ${sourceName || this.constructor.name} 适配器解析失败，回退内置解析: ${error?.message || error}`);
+      } finally {
+        if (session) session.suppressDirectCapture = prevSuppress;
       }
     }
-    return this.formatComments(raw);
+    return { formatted: this.formatComments(raw), usedDanAny: false };
+  }
+
+  // 优先通过 dan-any 对应适配器规范化弹幕；Forward 等无 dan-any 环境或异常时回退 formatComments
+  async normalizeComments(raw, sourceName = '') {
+    const { formatted } = await this._normalizeCommentsWithMeta(raw, sourceName);
+    return formatted;
+  }
+
+  _registerDualTrackFullBuilder(raw, sourceName, directCalls, usedDanAnyNormalize) {
+    const session = getDanAnyDualTrackSession();
+    if (!session || session.mode !== 'lite') return;
+    if (usedDanAnyNormalize) {
+      registerDualTrackFullBuilder(async () => {
+        const fullFormatted = await this.normalizeComments(raw, sourceName);
+        return convertToDanmakuJson(fullFormatted, sourceName);
+      });
+    } else if (directCalls.length > 0) {
+      registerDualTrackFullBuilder(async () => {
+        const fullRaw = await replayDirectDanAnyCalls(raw, directCalls);
+        if (!fullRaw) return null;
+        const fullFormatted = await this.normalizeComments(fullRaw, sourceName);
+        return convertToDanmakuJson(fullFormatted, sourceName);
+      });
+    }
   }
 
   // 获取弹幕流水线方法(获取某集弹幕 -> 格式化弹幕 -> 弹幕处理，如去重/屏蔽字等)
@@ -89,26 +122,36 @@ export default class BaseSource {
     }
     if(progressCallback) await progressCallback(5, `开始获取弹幕${sourceName}弹幕`);
     log("info", `[system] [base] 开始获取弹幕${sourceName}弹幕`);
+    const session = getDanAnyDualTrackSession();
+    const callStartIndex = session ? session.directCalls.length : 0;
     const raw = await this.getEpisodeDanmu(id);
+    const directCalls = session ? session.directCalls.slice(callStartIndex) : [];
     if(progressCallback) await progressCallback(85,`原始弹幕 ${raw.length} 条，正在规范化`);
     log("info", `[system] [base] 原始弹幕 ${raw.length} 条，正在规范化`);
-    const formatted = await this.normalizeComments(raw, sourceName);
+    const { formatted, usedDanAny } = await this._normalizeCommentsWithMeta(raw, sourceName);
     if(progressCallback) await progressCallback(100,`弹幕处理完成，共 ${formatted.length} 条`);
     log("info", `[system] [base] 弹幕处理完成，共 ${formatted.length} 条`);
-    return convertToDanmakuJson(formatted, sourceName);
+    const result = convertToDanmakuJson(formatted, sourceName);
+    this._registerDualTrackFullBuilder(raw, sourceName, directCalls, usedDanAny);
+    return result;
   }
 
   // 获取分片弹幕流水线方法(获取某集分片弹幕 -> 格式化弹幕 -> 弹幕处理，如去重/屏蔽字等)
   async getSegmentComments(segment, progressCallback=null) {
     if(progressCallback) await progressCallback(5, `开始获取分片弹幕${segment.type}弹幕`);
     log("info", `[system] [base] 开始获取分片弹幕${segment.type}弹幕`);
+    const session = getDanAnyDualTrackSession();
+    const callStartIndex = session ? session.directCalls.length : 0;
     const raw = await this.getEpisodeSegmentDanmu(segment);
+    const directCalls = session ? session.directCalls.slice(callStartIndex) : [];
     if(progressCallback) await progressCallback(85,`原始分片弹幕 ${raw.length} 条，正在规范化`);
     log("info", `[system] [base] 原始分片弹幕 ${raw.length} 条，正在规范化`);
-    const formatted = await this.normalizeComments(raw, segment.type);
+    const { formatted, usedDanAny } = await this._normalizeCommentsWithMeta(raw, segment.type);
     if(progressCallback) await progressCallback(100,`分片弹幕处理完成，共 ${formatted.length} 条`);
     log("info", `[system] [base] 分片弹幕处理完成，共 ${formatted.length} 条`);
-    return convertToDanmakuJson(formatted, segment.type);
+    const result = convertToDanmakuJson(formatted, segment.type);
+    this._registerDualTrackFullBuilder(raw, segment.type, directCalls, usedDanAny);
+    return result;
   }
 
   // 按年份降序排序并添加到curAnimes

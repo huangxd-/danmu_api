@@ -1210,6 +1210,37 @@ export default class BilibiliSource extends BaseSource {
         retries: 1,
       });
 
+      // 读取 URL Hash 中注入的元数据，就地执行区间截取与无缝时间轴拼接
+      let combinePostProcess;
+      if (urlObj.hash && urlObj.hash.includes('combine_offset')) {
+        const hashParams = new URLSearchParams(urlObj.hash.substring(1));
+        const start = parseFloat(hashParams.get('combine_start')) || 0;
+        const end = parseFloat(hashParams.get('combine_end')) || 0;
+        const offset = parseFloat(hashParams.get('combine_offset')) || 0;
+        combinePostProcess = (items) => {
+          const filtered = [];
+          for (const c of items) {
+            let time = 0;
+            if (c.p && typeof c.p === 'string') time = parseFloat(c.p.split(',')[0]);
+            else if (c.t !== undefined) time = Number(c.t);
+            else if (c.progress !== undefined) time = c.progress / 1000;
+
+            if (!isNaN(time) && time >= start && time <= end) {
+              const shiftedTime = (time - start) + offset;
+              if (c.p && typeof c.p === 'string') {
+                const parts = c.p.split(',');
+                parts[0] = shiftedTime.toFixed(5);
+                c.p = parts.join(',');
+              }
+              if (c.t !== undefined) c.t = shiftedTime;
+              if (c.progress !== undefined) c.progress = Math.round(shiftedTime * 1000);
+              filtered.push(c);
+            }
+          }
+          return filtered;
+        };
+      }
+
       // 处理响应数据并返回 contents 格式的弹幕
       let contents = [];
       if (response && response.data) {
@@ -1227,41 +1258,17 @@ export default class BilibiliSource extends BaseSource {
               like_num: like ?? 0,
               ...(colorV2 ? { color_v2: colorV2 } : {}),
             }),
+            postProcess: combinePostProcess,
           });
         } catch (error) {
           log("warn", `[bilibili] dan-any bili-pb 解析失败，回退内置解析: ${error?.message || error}`);
         }
-        contents = parsed ?? parseDanmakuBase64(response.data);
-      }
-
-      // 读取 URL Hash 中注入的元数据，就地执行区间截取与无缝时间轴拼接
-      if (urlObj.hash && urlObj.hash.includes('combine_offset')) {
-        const hashParams = new URLSearchParams(urlObj.hash.substring(1));
-        const start = parseFloat(hashParams.get('combine_start')) || 0;
-        const end = parseFloat(hashParams.get('combine_end')) || 0;
-        const offset = parseFloat(hashParams.get('combine_offset')) || 0;
-
-        const filtered = [];
-
-        for (const c of contents) {
-          let time = 0;
-          if (c.p && typeof c.p === 'string') time = parseFloat(c.p.split(',')[0]);
-          else if (c.t !== undefined) time = Number(c.t);
-          else if (c.progress !== undefined) time = c.progress / 1000;
-
-          if (!isNaN(time) && time >= start && time <= end) {
-            const shiftedTime = (time - start) + offset;
-            if (c.p && typeof c.p === 'string') {
-              const parts = c.p.split(',');
-              parts[0] = shiftedTime.toFixed(5);
-              c.p = parts.join(',');
-            }
-            if (c.t !== undefined) c.t = shiftedTime;
-            if (c.progress !== undefined) c.progress = Math.round(shiftedTime * 1000);
-            filtered.push(c);
-          }
+        if (parsed !== null) {
+          contents = parsed;
+        } else {
+          const fallback = parseDanmakuBase64(response.data);
+          contents = combinePostProcess ? combinePostProcess(fallback) : fallback;
         }
-        return filtered;
       }
 
       return contents;

@@ -12,6 +12,18 @@ const optionalModules = {
     export const danAnyFormats = [];
     export const danAnyFormatCatalog = [];
     export function getDanAnyBackend() { return null; }
+    export function selectDanAnyBackend() { return 'js'; }
+    export function getActiveDanAnyMode() { return null; }
+    export function getDanAnyDualTrackSession() { return null; }
+    export function runWithLifecycleContext(ctx, fn) { return fn(); }
+    export function runWithDanAnyMode(mode, fn) { return fn(); }
+    export async function runWithDanAnyDualTrack(fn) { return { result: await fn(), session: null }; }
+    export function registerDualTrackFullBuilder() {}
+    export function scheduleDanAnyBackgroundTask() { return null; }
+    export async function waitForPendingDanAnyUpgrades() {}
+    export function clearPendingDanAnyUpgrades() {}
+    export function getPendingDanAnyUpgradeCount() { return 0; }
+    export async function replayDirectDanAnyCalls() { return null; }
     export async function parseDanAny() { return null; }
     export async function importSourceDanAny() { return null; }
     export async function convertDanAny() { return null; }

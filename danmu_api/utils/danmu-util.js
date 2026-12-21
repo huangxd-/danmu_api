@@ -3,8 +3,14 @@ import { recordConfigEffect } from './pipeline-trace.js';
 import { log } from './log-util.js'
 import { binResponse, jsonResponse, xmlResponse } from "./http-util.js";
 import { simplized, traditionalized } from './zh-util.js';
-import { convertDanAny } from './dan-any.js';
-import { applyDanmuWatermarks } from './watermark-util.js';
+import { convertDanAny, scheduleDanAnyBackgroundTask } from './dan-any.js';
+import { applyDanmuWatermarks, resolveWatermarkConfig } from './watermark-util.js';
+import {
+  buildFormatCacheKey,
+  getCommentCacheEntry,
+  getFormattedCommentCache,
+  setFormattedCommentCache,
+} from './cache-util.js';
 
 // =====================
 // danmu处理相关函数
@@ -758,34 +764,7 @@ function escapeXmlText(str) {
     .replace(/>/g, '&gt;');
 }
 
-// 根据格式参数返回弹幕数据
-export async function formatDanmuResponse(danmuData, queryFormat, context = {}) {
-  // 确定最终使用的格式：查询参数 > 环境变量 > 默认值
-  let format = queryFormat || globals.danmuOutputFormat;
-  format = format.toLowerCase();
-  const watermarkedData = applyDanmuWatermarks(danmuData, context);
-
-  log("info", `[system] [danmu] [format] Using format: ${format}`);
-
-  if (format === 'xml') {
-    try {
-      const convertedXml = await convertDanAny(watermarkedData, 'xml', globals.envs);
-      const xmlData = convertedXml?.type === 'xml' ? convertedXml.data : convertDanmuToXml(watermarkedData);
-      return xmlResponse(xmlData);
-    } catch (error) {
-      log("error", `[system] [danmu] Failed to convert to XML: ${error.message}`);
-      return jsonResponse(watermarkedData);
-    }
-  } else if (format === 'json') return jsonResponse(watermarkedData);
-
-  let converted;
-  try {
-    converted = await convertDanAny(watermarkedData, format, globals.envs);
-  } catch (error) {
-    if (format !== 'ass' && format !== 'generic.ass') throw error;
-    log('error', `[system] [danmu] Failed to convert to ASS: ${error.message}`);
-    return jsonResponse(watermarkedData);
-  }
+function buildConvertedResponse(converted, fallbackData) {
   if (converted?.type === 'ass') return new Response(converted.data, {
     headers: { 'Content-Type': 'text/x-ssa; charset=utf-8', 'Access-Control-Allow-Origin': '*' }
   });
@@ -795,7 +774,120 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
     headers: { 'Content-Type': converted.contentType || 'text/plain; charset=utf-8', 'Access-Control-Allow-Origin': '*' }
   });
   if (converted?.type === 'binary') return binResponse(converted.data, converted.filename);
+  return jsonResponse(fallbackData);
+}
 
-  // 默认返回 JSON
-  return jsonResponse(watermarkedData);
+async function convertFormatPayload(danmuData, format, envs, mode) {
+  if (format === 'xml') {
+    const convertedXml = await convertDanAny(danmuData, 'xml', envs, { mode });
+    if (convertedXml?.type === 'xml') return convertedXml;
+    return { type: 'xml', data: convertDanmuToXml(danmuData) };
+  }
+  return convertDanAny(danmuData, format, envs, { mode });
+}
+
+function scheduleFormattedCacheUpgrade(cacheKey, formatKey, format, comments, envsSnapshot, expectedGeneration) {
+  if (!cacheKey || !formatKey || !Array.isArray(comments)) return;
+  scheduleDanAnyBackgroundTask(`format:${cacheKey}:${formatKey}`, async () => {
+    const fullConverted = await convertFormatPayload(
+      { count: comments.length, comments },
+      format,
+      envsSnapshot,
+      'full',
+    );
+    if (fullConverted) {
+      setFormattedCommentCache(cacheKey, formatKey, fullConverted, {
+        tier: 'full',
+        expectedGeneration,
+      });
+    }
+  });
+}
+
+// 根据格式参数返回弹幕数据
+export async function formatDanmuResponse(danmuData, queryFormat, context = {}) {
+  // 确定最终使用的格式：查询参数 > 环境变量 > 默认值
+  let format = queryFormat || globals.danmuOutputFormat;
+  format = format.toLowerCase();
+  const watermarkEnabled = resolveWatermarkConfig(globals.envs).enabled;
+  const watermarkedData = applyDanmuWatermarks(danmuData, context);
+
+  log("info", `[system] [danmu] [format] Using format: ${format}`);
+
+  if (format === 'json') return jsonResponse(watermarkedData);
+
+  const cacheKey = context.cacheKey;
+  const canUseFormatCache = Boolean(cacheKey)
+    && !watermarkEnabled
+    && Array.isArray(watermarkedData?.comments);
+
+  if (canUseFormatCache) {
+    const formatCacheKey = buildFormatCacheKey(format, globals.envs);
+    const cached = getFormattedCommentCache(cacheKey, formatCacheKey);
+    if (cached) {
+      if (cached.tier === 'lite' && cached.commentTier === 'full' && !context.skipFormatUpgrade) {
+        const entry = getCommentCacheEntry(cacheKey);
+        if (entry) {
+          scheduleFormattedCacheUpgrade(
+            cacheKey,
+            formatCacheKey,
+            format,
+            entry.comments,
+            { ...(globals.envs || {}) },
+            entry.generation,
+          );
+        }
+      }
+      return buildConvertedResponse(cached.result, watermarkedData);
+    }
+
+    let converted;
+    try {
+      converted = await convertFormatPayload(watermarkedData, format, globals.envs, 'lite');
+    } catch (error) {
+      if (format === 'xml') {
+        log("error", `[system] [danmu] Failed to convert to XML: ${error.message}`);
+        return jsonResponse(watermarkedData);
+      }
+      if (format !== 'ass' && format !== 'generic.ass') throw error;
+      log('error', `[system] [danmu] Failed to convert to ASS: ${error.message}`);
+      return jsonResponse(watermarkedData);
+    }
+
+    if (converted) {
+      const entry = getCommentCacheEntry(cacheKey);
+      if (entry) {
+        setFormattedCommentCache(cacheKey, formatCacheKey, converted, {
+          tier: 'lite',
+          expectedGeneration: entry.generation,
+        });
+        if (!context.skipFormatUpgrade && entry.tier === 'full') {
+          scheduleFormattedCacheUpgrade(
+            cacheKey,
+            formatCacheKey,
+            format,
+            entry.comments,
+            { ...(globals.envs || {}) },
+            entry.generation,
+          );
+        }
+      }
+    }
+    return buildConvertedResponse(converted, watermarkedData);
+  }
+
+  const mode = context.danAnyMode || (cacheKey ? 'lite' : 'full');
+  let converted;
+  try {
+    converted = await convertFormatPayload(watermarkedData, format, globals.envs, mode);
+  } catch (error) {
+    if (format === 'xml') {
+      log("error", `[system] [danmu] Failed to convert to XML: ${error.message}`);
+      return jsonResponse(watermarkedData);
+    }
+    if (format !== 'ass' && format !== 'generic.ass') throw error;
+    log('error', `[system] [danmu] Failed to convert to ASS: ${error.message}`);
+    return jsonResponse(watermarkedData);
+  }
+  return buildConvertedResponse(converted, watermarkedData);
 }

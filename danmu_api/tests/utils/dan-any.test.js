@@ -17,7 +17,7 @@ const ddplayData = {
   ],
 };
 
-test('danAnyFormats 暴露全部 32 个非 ASS 的 v3.3 可导出格式且顺序稳定', () => {
+test('danAnyFormats 暴露全部 34 个非 ASS 的 v3.5 可导出格式且顺序稳定', () => {
   assert.deepEqual(danAnyFormats, [
     'aiyifan.json',
     'animeko.json',
@@ -51,6 +51,8 @@ test('danAnyFormats 暴露全部 32 个非 ASS 的 v3.3 可导出格式且顺序
     'generic.delimited',
     'lanerc.json',
     '5dm.json',
+    'jiongciyuan.json',
+    'dongmanguo.json',
   ]);
   assert.equal(danAnyFormatCatalog.length, danAnyFormats.length);
   assert.ok(!danAnyFormats.includes('ass'));
@@ -272,10 +274,19 @@ test('danuni.v2.binpb 与 danuni.v3.bundle 输出：binary 类型、文件名正
 });
 
 test('WASM 与 pure-JS 双后端自动选择及全格式产物逐字节一致', async () => {
+  const supportsWasmGc = (() => {
+    try {
+      return typeof WebAssembly !== 'undefined' && WebAssembly.validate(Uint8Array.from([
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x5f, 0x01, 0x7f, 0x00,
+      ]));
+    } catch {
+      return false;
+    }
+  })();
   try {
     setDanAnyBackendForTest('auto');
     await convertDanAny(ddplayData, 'ddplay.json');
-    assert.equal(getDanAnyBackend(), 'wasm');
+    assert.equal(getDanAnyBackend(), supportsWasmGc ? 'wasm' : 'js');
 
     const sampleFormats = [
       'xml',

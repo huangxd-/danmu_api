@@ -1,12 +1,18 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { adapterCatalog } from '@dan-uni/dan-any/adapters/catalog';
 import { log } from './log-util.js';
 import { isPrintableUtf8, utf8BytesToText } from './codec-util.js';
+import { runWithTrace } from './pipeline-trace.js';
 
 const DDPLAY_ADAPTER_ID = 'dan_any.adapter.ddplay-json';
 const BILI_XML_ADAPTER_ID = 'dan_any.adapter.bili-xml';
 const ASS_ADAPTER_ID = 'dan_any.adapter.generic-ass';
 const AD_OFFSET_PLUGIN_ID = 'dan_any.plugin.ad-offset';
 const WEIGHT_FORMULA_PLUGIN_ID = 'dan_any.plugin.weight-formula';
+
+const WASM_GC_PROBE = Uint8Array.from([
+  0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x5f, 0x01, 0x7f, 0x00,
+]);
 
 const JS_PLUGIN_LOADERS = {
   [AD_OFFSET_PLUGIN_ID]: () => import('@dan-uni/dan-any/plugins/ad-offset'),
@@ -43,6 +49,7 @@ const JS_ADAPTER_LOADERS = {
   'dan_any.adapter.danuni-v2-pb': () => import('@dan-uni/dan-any/adapters/danuni/v2-pb'),
   'dan_any.adapter.danuni-v3-bundle': () => import('@dan-uni/dan-any/adapters/danuni/v3-bundle'),
   'dan_any.adapter.ddplay-json': () => import('@dan-uni/dan-any/adapters/ddplay/json'),
+  'dan_any.adapter.dongmanguo-json': () => import('@dan-uni/dan-any/adapters/dongmanguo/json'),
   'dan_any.adapter.dplayer-json': () => import('@dan-uni/dan-any/adapters/dplayer/json'),
   'dan_any.adapter.generic-ass': () => import('@dan-uni/dan-any/adapters/generic/ass'),
   'dan_any.adapter.generic-delimited': () => import('@dan-uni/dan-any/adapters/generic/delimited'),
@@ -50,6 +57,7 @@ const JS_ADAPTER_LOADERS = {
   'dan_any.adapter.hongguo-json': () => import('@dan-uni/dan-any/adapters/hongguo/json'),
   'dan_any.adapter.iqiyi-pb': () => import('@dan-uni/dan-any/adapters/iqiyi/pb'),
   'dan_any.adapter.iqiyi-xml': () => import('@dan-uni/dan-any/adapters/iqiyi/xml'),
+  'dan_any.adapter.jiongciyuan-json': () => import('@dan-uni/dan-any/adapters/jiongciyuan/json'),
   'dan_any.adapter.lanerc-json': () => import('@dan-uni/dan-any/adapters/lanerc/json'),
   'dan_any.adapter.leshi-json': () => import('@dan-uni/dan-any/adapters/leshi/json'),
   'dan_any.adapter.maiduidui-json': () => import('@dan-uni/dan-any/adapters/maiduidui/json'),
@@ -106,11 +114,26 @@ const FORMAT_SPEC_MAP = new Map(danAnyFormatCatalog.map(item => [item.format, it
 
 const textDecoder = new TextDecoder();
 
+const danAnySessionStorage = new AsyncLocalStorage();
+const lifecycleContextStorage = new AsyncLocalStorage();
+const pendingBackgroundTasks = new Map();
+const pendingBackgroundTimers = new Set();
+
 let preferredBackend = 'auto';
 let runtimePromise = null;
 let activeBackend = null;
+let jsLitePromise = null;
+let wasmLitePromise = null;
 
-function shouldPreferWasm() {
+function supportsWasmGc() {
+  try {
+    return typeof WebAssembly !== 'undefined' && WebAssembly.validate(WASM_GC_PROBE);
+  } catch {
+    return false;
+  }
+}
+
+function canLoadWasm() {
   if (typeof WebAssembly === 'undefined') return false;
   if (globalThis.navigator?.userAgent === 'Cloudflare-Workers') return false;
   const proc = globalThis.process;
@@ -118,6 +141,97 @@ function shouldPreferWasm() {
     return false;
   }
   return true;
+}
+
+function detectRuntimeWasmCapability() {
+  if (!canLoadWasm()) return 'none';
+  return supportsWasmGc() ? 'wasm-gc' : 'wasm-linear';
+}
+
+function isBinaryAdapter(adapterId) {
+  if (!adapterId) return false;
+  const canonical = adapterId.startsWith('dan_any.adapter.')
+    ? adapterId
+    : `dan_any.adapter.${adapterId}`;
+  const entry = ADAPTER_BY_ID.get(canonical);
+  return entry ? resolveResultType(entry) === 'binary' : false;
+}
+
+function isAssAdapter(adapterId) {
+  return adapterId === ASS_ADAPTER_ID || adapterId === 'generic-ass';
+}
+
+export function selectDanAnyBackend({
+  engine = 'full',
+  op = 'import',
+  adapterId = '',
+  isObjectInput = false,
+  capability = detectRuntimeWasmCapability(),
+} = {}) {
+  if (preferredBackend === 'wasm') return 'wasm';
+  if (preferredBackend === 'js') return 'js';
+
+  if (engine === 'full') {
+    return capability === 'wasm-gc' ? 'wasm' : 'js';
+  }
+
+  if (capability === 'none') return 'js';
+
+  if (op === 'import') {
+    if (isObjectInput) return 'js';
+    return isBinaryAdapter(adapterId) ? 'wasm' : 'js';
+  }
+
+  if (op === 'export') {
+    if (isAssAdapter(adapterId) || isBinaryAdapter(adapterId)) return 'wasm';
+    return 'js';
+  }
+
+  if (op === 'transcode') {
+    return 'wasm';
+  }
+
+  return 'js';
+}
+
+function getJsLiteRuntime() {
+  if (!jsLitePromise) {
+    jsLitePromise = import('@dan-uni/dan-any/lite').catch(error => {
+      jsLitePromise = null;
+      throw error;
+    });
+  }
+  return jsLitePromise;
+}
+
+function getWasmLiteRuntime() {
+  if (!wasmLitePromise) {
+    wasmLitePromise = import('@ani-uni/dan-any/lite')
+      .then(async mod => {
+        await mod.readyLite();
+        return mod;
+      })
+      .catch(error => {
+        wasmLitePromise = null;
+        throw error;
+      });
+  }
+  return wasmLitePromise;
+}
+
+async function getLiteRuntimeForTask(task) {
+  const backend = selectDanAnyBackend({ ...task, engine: 'lite' });
+  if (backend === 'wasm') {
+    if (preferredBackend === 'wasm') {
+      return { backend: 'wasm', lite: await getWasmLiteRuntime() };
+    }
+    try {
+      return { backend: 'wasm', lite: await getWasmLiteRuntime() };
+    } catch (error) {
+      log('warn', `[system] [dan-any] Lite WASM backend unavailable (${error?.message || error}); falling back to JS lite`);
+    }
+  }
+  return { backend: 'js', lite: await getJsLiteRuntime() };
 }
 
 async function createWasmRuntime() {
@@ -223,7 +337,7 @@ async function initRuntime() {
     activeBackend = runtime.backend;
     return runtime;
   }
-  if (shouldPreferWasm()) {
+  if (selectDanAnyBackend({ engine: 'full', op: 'import' }) === 'wasm') {
     try {
       const runtime = await createWasmRuntime();
       activeBackend = runtime.backend;
@@ -258,6 +372,141 @@ export function setDanAnyBackendForTest(mode = 'auto') {
   activeBackend = null;
 }
 
+export function runWithLifecycleContext(lifecycleContext, fn) {
+  return lifecycleContextStorage.run(lifecycleContext || null, fn);
+}
+
+export function getActiveDanAnyMode() {
+  return danAnySessionStorage.getStore()?.mode || null;
+}
+
+export function getDanAnyDualTrackSession() {
+  return danAnySessionStorage.getStore() || null;
+}
+
+export function runWithDanAnyMode(mode, fn) {
+  return danAnySessionStorage.run({
+    mode: mode === 'lite' ? 'lite' : 'full',
+    directCalls: [],
+    fullBuilder: null,
+    suppressDirectCapture: false,
+  }, fn);
+}
+
+export async function runWithDanAnyDualTrack(fn) {
+  const session = {
+    mode: 'lite',
+    directCalls: [],
+    fullBuilder: null,
+    suppressDirectCapture: false,
+  };
+  const result = await danAnySessionStorage.run(session, fn);
+  return { result, session };
+}
+
+export function registerDualTrackFullBuilder(builder) {
+  const session = danAnySessionStorage.getStore();
+  if (session && session.mode === 'lite' && typeof builder === 'function') {
+    session.fullBuilder = builder;
+  }
+}
+
+export function scheduleDanAnyBackgroundTask(taskKey, taskFn) {
+  if (!taskKey || typeof taskFn !== 'function') return null;
+  const existing = pendingBackgroundTasks.get(taskKey);
+  if (existing) return existing;
+
+  const lifecycleContext = lifecycleContextStorage.getStore();
+  const promise = (async () => {
+    await new Promise(resolve => {
+      const timer = setTimeout(() => {
+        pendingBackgroundTimers.delete(timer);
+        resolve();
+      }, 0);
+      pendingBackgroundTimers.add(timer);
+    });
+    await runWithTrace(null, () => runWithDanAnyMode('full', taskFn));
+  })()
+    .catch(error => {
+      log('warn', `[system] [dan-any] 后台全量计算失败 (${taskKey}): ${error?.message || error}`);
+    })
+    .finally(() => {
+      if (pendingBackgroundTasks.get(taskKey) === promise) {
+        pendingBackgroundTasks.delete(taskKey);
+      }
+    });
+
+  pendingBackgroundTasks.set(taskKey, promise);
+  if (typeof lifecycleContext?.waitUntil === 'function') {
+    try {
+      lifecycleContext.waitUntil(promise);
+    } catch (error) {
+      log('warn', `[system] [dan-any] waitUntil 注册失败 (${taskKey}): ${error?.message || error}`);
+    }
+  }
+  return promise;
+}
+
+export async function waitForPendingDanAnyUpgrades() {
+  while (pendingBackgroundTasks.size > 0) {
+    await Promise.allSettled([...pendingBackgroundTasks.values()]);
+  }
+}
+
+export function clearPendingDanAnyUpgrades() {
+  for (const timer of pendingBackgroundTimers) {
+    clearTimeout(timer);
+  }
+  pendingBackgroundTimers.clear();
+  pendingBackgroundTasks.clear();
+}
+
+export function getPendingDanAnyUpgradeCount() {
+  return pendingBackgroundTasks.size;
+}
+
+export async function replayDirectDanAnyCalls(raw, directCalls) {
+  if (!Array.isArray(raw) || !Array.isArray(directCalls) || directCalls.length === 0) return null;
+  const itemToSlot = new Map();
+  for (const call of directCalls) {
+    for (const item of call.liteResult || []) {
+      if (item && typeof item === 'object') itemToSlot.set(item, call);
+    }
+  }
+  const hasMatchedItems = raw.some(item => item && typeof item === 'object' && itemToSlot.has(item));
+  const hasOnlyEmptySlots = directCalls.every(call => (call.liteResult || []).length === 0);
+  if (!hasMatchedItems && !hasOnlyEmptySlots) return null;
+
+  const fullResults = new Map();
+  for (const call of directCalls) {
+    const parsed = await importSourceDanAny(call.adapterId, call.input, {
+      ...call.options,
+      mode: 'full',
+    });
+    fullResults.set(call, Array.isArray(parsed) ? parsed : (call.liteResult || []));
+  }
+
+  const emitted = new Set();
+  const fullRaw = [];
+  for (const item of raw) {
+    const slot = item && typeof item === 'object' ? itemToSlot.get(item) : null;
+    if (slot) {
+      if (!emitted.has(slot)) {
+        emitted.add(slot);
+        fullRaw.push(...(fullResults.get(slot) || []));
+      }
+    } else {
+      fullRaw.push(item);
+    }
+  }
+  for (const call of directCalls) {
+    if (!emitted.has(call) && (call.liteResult || []).length === 0) {
+      fullRaw.push(...(fullResults.get(call) || []));
+    }
+  }
+  return fullRaw;
+}
+
 function extractRecordText(content) {
   const body = content?.body;
   if (!body) return '';
@@ -282,13 +531,54 @@ function placementToMode(placement) {
   return 1;
 }
 
+function litePlacementToMode(placement) {
+  if (placement === 4) return 4;
+  if (placement === 5) return 5;
+  return 1;
+}
+
 function formatGradientColorV2(gradient) {
   const stops = gradient?.stops;
   if (!Array.isArray(stops) || stops.length < 2) return undefined;
   return stops.map(stop => (stop.colorArgb >>> 0) & 0xFFFFFF).join(',');
 }
 
-export async function importSourceDanAny(adapterId, input, options = {}) {
+function mapNormalizedItem({
+  record,
+  data,
+  positionMs,
+  mode,
+  color,
+  text,
+  like,
+  colorV2,
+  index,
+  platformTag,
+  sourceLabel,
+  formatTime,
+  rawRecordMapper,
+}) {
+  const time = positionMs / 1000;
+  if (rawRecordMapper) {
+    return rawRecordMapper({ record, data, positionMs, time, mode, color, text, like, colorV2, index });
+  }
+  const numericId = Number(record.id);
+  const cid = record.id && Number.isSafeInteger(numericId) ? numericId : (record.id || `${time}-${index}`);
+  const formattedTime = formatTime ? formatTime(time) : time.toFixed(2);
+  const tag = sourceLabel || platformTag;
+  const p = tag ? `${formattedTime},${mode},${color},[${tag}]` : `${formattedTime},${mode},${color}`;
+  return {
+    cid,
+    p,
+    m: text,
+    t: time,
+    ...(like !== undefined ? { like } : {}),
+    ...(colorV2 !== undefined ? { color_v2: colorV2 } : {}),
+    ...(sourceLabel !== undefined ? { _sourceLabel: sourceLabel } : {}),
+  };
+}
+
+async function importSourceDanAnyLite(adapterId, input, options) {
   const {
     platformTag = '',
     sourceLabel,
@@ -299,9 +589,101 @@ export async function importSourceDanAny(adapterId, input, options = {}) {
     overrideMode,
     overrideColor,
     rawRecordMapper,
+    postProcess,
   } = options;
 
+  let records;
+  const isObjectInput = typeof input !== 'string' && !(input instanceof Uint8Array);
+  const { lite } = await getLiteRuntimeForTask({ op: 'import', adapterId, isObjectInput });
+  if (isObjectInput) {
+    records = typeof lite.importLiteObjectSync === 'function'
+      ? lite.importLiteObjectSync(input, adapterId)
+      : await lite.importLiteObject(input, adapterId);
+  } else {
+    records = typeof lite.importLiteSync === 'function'
+      ? lite.importLiteSync(input, adapterId)
+      : await lite.importLite(input, adapterId);
+  }
+
+  const adOffset = Number.isFinite(adDurationMs) && adDurationMs > 0 ? Math.trunc(adDurationMs) : 0;
+  const results = [];
+  for (let index = 0; index < records.length; index++) {
+    const rec = records[index];
+    if (!rec) continue;
+    let positionMs = rec.positionMs;
+    if (positionMs === undefined || positionMs === null) continue;
+    if (adOffset > 0) {
+      if (positionMs < adOffset) continue;
+      positionMs -= adOffset;
+    }
+    const text = String(rec.text ?? '');
+    if (!text.trim()) continue;
+
+    const mode = overrideMode ?? litePlacementToMode(rec.placement);
+    const defaultColor = Number.isFinite(rec.colorRgb) ? (rec.colorRgb & 0xFFFFFF) : 0xFFFFFF;
+    const color = overrideColor !== undefined ? overrideColor : defaultColor;
+    const colorV2 = preserveGradient && Number.isFinite(rec.gradEndRgb) && rec.gradEndRgb >= 0
+      ? `${defaultColor},${rec.gradEndRgb & 0xFFFFFF}`
+      : undefined;
+    const like = extractLikes && Number.isFinite(rec.likeCount) && rec.likeCount >= 0
+      ? rec.likeCount
+      : undefined;
+
+    const item = mapNormalizedItem({
+      record: rec,
+      data: null,
+      positionMs,
+      mode,
+      color,
+      text,
+      like,
+      colorV2,
+      index,
+      platformTag,
+      sourceLabel,
+      formatTime,
+      rawRecordMapper,
+    });
+    if (item) results.push(item);
+  }
+
+  return typeof postProcess === 'function' ? postProcess(results) : results;
+}
+
+export async function importSourceDanAny(adapterId, input, options = {}) {
   if (input === null || input === undefined) return [];
+  if (typeof input === 'string' && !input.trim()) return [];
+  if (input instanceof Uint8Array && input.length === 0) return [];
+
+  const session = danAnySessionStorage.getStore();
+  const mode = options.mode || session?.mode || 'full';
+
+  if (mode === 'lite') {
+    const liteResults = await importSourceDanAnyLite(adapterId, input, options);
+    if (session && session.mode === 'lite' && !session.suppressDirectCapture) {
+      session.directCalls.push({
+        adapterId,
+        input,
+        options: { ...options, mode: 'full' },
+        liteResult: liteResults,
+      });
+    }
+    return liteResults;
+  }
+
+  const {
+    platformTag = '',
+    sourceLabel,
+    adDurationMs = 0,
+    extractLikes = true,
+    preserveGradient = false,
+    formatTime,
+    overrideMode,
+    overrideColor,
+    rawRecordMapper,
+    postProcess,
+  } = options;
+
   const payload = typeof input === 'string' || input instanceof Uint8Array
     ? input
     : JSON.stringify(input);
@@ -351,37 +733,31 @@ export async function importSourceDanAny(adapterId, input, options = {}) {
     const text = extractRecordText(data?.content);
     if (!text.trim()) continue;
 
-    const time = positionMs / 1000;
-    const mode = overrideMode ?? placementToMode(data?.appearance?.placement);
+    const modeValue = overrideMode ?? placementToMode(data?.appearance?.placement);
     const colorArgb = data?.appearance?.font?.colorArgb;
     const defaultColor = colorArgb !== undefined && colorArgb !== null ? ((colorArgb >>> 0) & 0xFFFFFF) : 16777215;
     const color = overrideColor !== undefined ? overrideColor : defaultColor;
     const colorV2 = preserveGradient ? formatGradientColorV2(data?.appearance?.font?.gradient) : undefined;
     const like = likesMap.has(record.id) ? likesMap.get(record.id) : undefined;
 
-    if (rawRecordMapper) {
-      const mapped = rawRecordMapper({ record, data, positionMs, time, mode, color, text, like, colorV2, index });
-      if (mapped) results.push(mapped);
-      continue;
-    }
-
-    const numericId = Number(record.id);
-    const cid = record.id && Number.isSafeInteger(numericId) ? numericId : (record.id || `${time}-${index}`);
-    const formattedTime = formatTime ? formatTime(time) : time.toFixed(2);
-    const tag = sourceLabel || platformTag;
-    const p = tag ? `${formattedTime},${mode},${color},[${tag}]` : `${formattedTime},${mode},${color}`;
-    const item = {
-      cid,
-      p,
-      m: text,
-      t: time,
-      ...(like !== undefined ? { like } : {}),
-      ...(colorV2 !== undefined ? { color_v2: colorV2 } : {}),
-      ...(sourceLabel !== undefined ? { _sourceLabel: sourceLabel } : {}),
-    };
-    results.push(item);
+    const item = mapNormalizedItem({
+      record,
+      data,
+      positionMs,
+      mode: modeValue,
+      color,
+      text,
+      like,
+      colorV2,
+      index,
+      platformTag,
+      sourceLabel,
+      formatTime,
+      rawRecordMapper,
+    });
+    if (item) results.push(item);
   }
-  return results;
+  return typeof postProcess === 'function' ? postProcess(results) : results;
 }
 
 export async function parseDanAny(input, options = {}) {
@@ -434,8 +810,7 @@ const ASS_RESOLUTIONS = {
 const ASS_BASE_HEIGHT = 1080;
 const ASS_BOTTOM_RESERVE_PX = 60;
 
-async function convertAss(danmuData, envs) {
-  if (!Array.isArray(danmuData?.comments)) return null;
+function resolveAssParams(envs) {
   const number = (key, fallback, min, max) => {
     const raw = envs[key];
     if (raw == null || String(raw).trim() === '') return fallback;
@@ -475,6 +850,108 @@ async function convertAss(danmuData, envs) {
   const fixTimeMs = Math.round(number('assStaticDuration', 5, 1, 30) * 1000);
   const bold = boolean('assBold', false);
 
+  return {
+    playResX,
+    playResY,
+    fontName,
+    scaledFontSize,
+    outline,
+    lineGap,
+    sideMargin,
+    opacity,
+    scrollArea,
+    bottomReservePx,
+    scrollTimeMs,
+    fixTimeMs,
+    bold,
+  };
+}
+
+function commentsToLiteRecords(comments, { forAss = false } = {}) {
+  const records = [];
+  for (let i = 0; i < comments.length; i++) {
+    const comment = comments[i];
+    if (!comment || typeof comment !== 'object') continue;
+    const parts = String(comment.p ?? '').split(',');
+    const rawTime = comment.t ?? parts[0];
+    const time = Number(rawTime);
+    const rawMode = Number(parts[1]);
+    let text = String(comment.m ?? '');
+    if (forAss) {
+      text = text.replace(/[\x00-\x1F\x7F]/g, ' ');
+      if (String(rawTime).trim() === '' || !Number.isFinite(time) || time < 0 || ![1, 4, 5].includes(rawMode) || !text.trim()) {
+        continue;
+      }
+    } else if (!Number.isFinite(time) || time < 0) {
+      continue;
+    }
+
+    const placement = rawMode === 4 ? 4 : rawMode === 5 ? 5 : rawMode === 6 ? 6 : 1;
+    const color = Number(parts[2]);
+    const colorRgb = Number.isInteger(color) && color >= 0 && color <= 0xFFFFFF ? color : 0xFFFFFF;
+
+    let gradEndRgb = -1;
+    if (typeof comment.color_v2 === 'string' && comment.color_v2.includes(',')) {
+      const stops = comment.color_v2.split(',');
+      const endColor = Number(stops[stops.length - 1]);
+      if (Number.isInteger(endColor) && endColor >= 0 && endColor <= 0xFFFFFF && endColor !== colorRgb) {
+        gradEndRgb = endColor;
+      }
+    }
+
+    const rawLike = Number(comment.like);
+    const likeCount = Number.isFinite(rawLike) && rawLike >= 0 ? Math.trunc(rawLike) : -1;
+    const author = parts[3] ?? '';
+    const id = comment.cid !== undefined && comment.cid !== null ? String(comment.cid) : '';
+
+    records.push({
+      id,
+      positionMs: Math.round(time * 1000),
+      placement,
+      colorRgb,
+      gradEndRgb,
+      likeCount,
+      fontSize: forAss ? 0 : 25,
+      opacity: -1,
+      sendTime: 0,
+      author,
+      text,
+    });
+  }
+  return records;
+}
+
+async function convertAssLite(danmuData, envs) {
+  if (!Array.isArray(danmuData?.comments)) return null;
+  const params = resolveAssParams(envs);
+  const records = commentsToLiteRecords(danmuData.comments, { forAss: true });
+  const { lite } = await getLiteRuntimeForTask({ op: 'export', adapterId: ASS_ADAPTER_ID });
+  const exportOpts = {
+    assPlayResX: params.playResX,
+    assPlayResY: params.playResY,
+    assFontName: params.fontName,
+    assBaseFontSize: params.scaledFontSize,
+    assBold: params.bold,
+    assOutline: params.outline,
+    assOpacity: params.opacity,
+    assBottomReservePx: params.bottomReservePx,
+    assScrollArea: params.scrollArea,
+    assScrollTimeMs: params.scrollTimeMs,
+    assFixTimeMs: params.fixTimeMs,
+    assLineGap: params.lineGap,
+    assSideMargin: params.sideMargin,
+    assDropOverflow: true,
+  };
+  const data = typeof lite.exportLiteTextSync === 'function'
+    ? lite.exportLiteTextSync(records, ASS_ADAPTER_ID, exportOpts)
+    : await lite.exportLiteText(records, ASS_ADAPTER_ID, exportOpts);
+  return { type: 'ass', data };
+}
+
+async function convertAss(danmuData, envs) {
+  if (!Array.isArray(danmuData?.comments)) return null;
+  const params = resolveAssParams(envs);
+
   const comments = danmuData.comments.flatMap(comment => {
     const parts = String(comment?.p ?? '').split(',');
     const rawTime = comment?.t ?? parts[0];
@@ -500,22 +977,22 @@ async function convertAss(danmuData, envs) {
   const config = pkg.toBinary(
     pkg.ass.AssOptionsSchema,
     pkg.create(pkg.ass.AssOptionsSchema, {
-      playResX,
-      playResY,
-      fontName,
-      baseFontSize: scaledFontSize,
+      playResX: params.playResX,
+      playResY: params.playResY,
+      fontName: params.fontName,
+      baseFontSize: params.scaledFontSize,
       fontSizeMode: pkg.ass.AssFontSizeMode.OVERRIDE,
-      bold,
+      bold: params.bold,
       overrideBold: true,
-      outline,
-      opacity,
+      outline: params.outline,
+      opacity: params.opacity,
       overrideOpacity: true,
-      bottomReservePx,
-      scrollArea,
-      scrollTimeMs,
-      fixTimeMs,
-      lineGap,
-      sideMargin,
+      bottomReservePx: params.bottomReservePx,
+      scrollArea: params.scrollArea,
+      scrollTimeMs: params.scrollTimeMs,
+      fixTimeMs: params.fixTimeMs,
+      lineGap: params.lineGap,
+      sideMargin: params.sideMargin,
       maxDelayMs: 0,
       dropOverflow: true,
       includeRaw: false,
@@ -523,6 +1000,17 @@ async function convertAss(danmuData, envs) {
   );
   const bytes = client.export(bundle, ASS_ADAPTER_ID, undefined, { config });
   return { type: 'ass', data: textDecoder.decode(bytes) };
+}
+
+async function convertLegacyXmlLite(danmuData) {
+  if (!Array.isArray(danmuData?.comments)) return null;
+  const records = commentsToLiteRecords(danmuData.comments);
+  const { lite } = await getLiteRuntimeForTask({ op: 'export', adapterId: BILI_XML_ADAPTER_ID });
+  const exportOpts = { biliXmlLegacyP8: true };
+  const data = typeof lite.exportLiteTextSync === 'function'
+    ? lite.exportLiteTextSync(records, BILI_XML_ADAPTER_ID, exportOpts)
+    : await lite.exportLiteText(records, BILI_XML_ADAPTER_ID, exportOpts);
+  return { type: 'xml', data };
 }
 
 async function convertLegacyXml(danmuData) {
@@ -548,8 +1036,45 @@ async function convertLegacyXml(danmuData) {
   return { type: 'xml', data: textDecoder.decode(bytes) };
 }
 
-export async function convertDanAny(danmuData, format, envs = {}) {
+async function convertDanAnyLite(danmuData, format, envs = {}) {
+  if (format === 'ass' || format === 'generic.ass') return convertAssLite(danmuData, envs);
+  if (format === 'xml') return convertLegacyXmlLite(danmuData);
+
+  const canonicalFormat = FORMAT_ALIASES[format] ?? format;
+  const spec = FORMAT_SPEC_MAP.get(canonicalFormat);
+  if (!spec) return null;
+  if (!Array.isArray(danmuData?.comments)) return null;
+
+  const records = commentsToLiteRecords(danmuData.comments);
+  const { lite } = await getLiteRuntimeForTask({ op: 'export', adapterId: spec.adapterId });
+  const exportOpts = spec.adapterId === DDPLAY_ADAPTER_ID ? { ddplayEmitColorV2: true } : undefined;
+  const bytes = typeof lite.exportLiteSync === 'function'
+    ? lite.exportLiteSync(records, spec.adapterId, exportOpts)
+    : await lite.exportLite(records, spec.adapterId, exportOpts);
+
+  if (spec.type === 'json') {
+    return { type: 'json', data: JSON.parse(textDecoder.decode(bytes)) };
+  }
+  if (spec.type === 'xml') {
+    return { type: 'xml', data: textDecoder.decode(bytes) };
+  }
+  if (spec.type === 'text') {
+    return { type: 'text', data: textDecoder.decode(bytes), contentType: spec.contentType };
+  }
+  return {
+    type: 'binary',
+    data: bytes,
+    filename: format === 'danuni.binpb' ? 'danuni.binpb' : spec.filename,
+  };
+}
+
+export async function convertDanAny(danmuData, format, envs = {}, options = {}) {
   if (typeof format !== 'string' || !format) return null;
+  const mode = options.mode || getActiveDanAnyMode() || 'full';
+  if (mode === 'lite') {
+    return convertDanAnyLite(danmuData, format, envs);
+  }
+
   if (format === 'ass' || format === 'generic.ass') return convertAss(danmuData, envs);
   if (format === 'xml') return convertLegacyXml(danmuData);
 
