@@ -15,9 +15,14 @@ const WEB_SEARCH_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) A
 const WEB_SEARCH_ORIGIN = "https://www.mddcloud.com.cn";
 
 const SEARCH_RETRY_STATUS_CODES = [500, 502, 503, 504];
+// 网页搜索接口按出口 IP 限流：请求稍密就返回 HTTP 403（无 body），冷却可达一分钟以上。
+// 403 与空结果共用同一套退避等待，避免继续加压把冷却时间拉长。
+const SEARCH_RATE_LIMIT_STATUS = 403;
+// 成功响应后保持的最小请求间隔，避免连续搜索（Rex 多源/连续用例）把出口 IP 打进冷却
+const SEARCH_MIN_INTERVAL_MS = 1500;
 // 上游会在出口/时间窗内间歇性降级为 HTTP 200 + msgType=0 + 空 searchResultList，
 // 持续约数秒到十余秒后自行恢复。退避序列覆盖约 15s，兼顾首次响应速度与恢复概率。
-const SEARCH_EMPTY_RETRY_DELAYS_MS = [600, 1400, 3000, 5000, 5000];
+const SEARCH_EMPTY_RETRY_DELAYS_MS = [600, 1400, 3000, 5000, 5000, 8000, 8000];
 // 单次搜索请求超时，避免退避重试期间被某个挂起连接拖住整个链路
 const SEARCH_REQUEST_TIMEOUT_MS = 8000;
 
@@ -31,6 +36,19 @@ const APP_PRIVATE_KEY = "e1be6b4cf4021b3d181170d1879a530a9e4130b69032144d5568abf
 //   - 换成任意随机 32 位十六进制设备号，listVodSactions / vodBarrage396 立刻恢复 msgType=0
 // 进程内复用同一个随机设备号，进程重启后自动换新。
 let cachedDeviceNum = "";
+
+// 跨实例共享的“上次搜索结束时间”，同一进程内所有 maiduidui 实例串行节流
+let lastSearchFinishedAt = 0;
+// 退避等待实现：测试可替换为立即返回，避免真实 sleep 拖慢用例
+let searchSleep = (milliseconds) => new Promise(resolve => setTimeout(resolve, milliseconds));
+
+function setSearchSleep(sleepImpl) {
+  searchSleep = typeof sleepImpl === "function" ? sleepImpl : (milliseconds) => new Promise(resolve => setTimeout(resolve, milliseconds));
+}
+
+function resetSearchThrottle() {
+  lastSearchFinishedAt = 0;
+}
 
 function getDeviceNum() {
   if (cachedDeviceNum) return cachedDeviceNum;
@@ -138,44 +156,62 @@ class MaiduiduiSource extends BaseSource {
       let data;
       let requestCount = 0;
       const maxAttempts = SEARCH_EMPTY_RETRY_DELAYS_MS.length + 1;
-      for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        if (attempt > 0) await new Promise(resolve => setTimeout(resolve, SEARCH_EMPTY_RETRY_DELAYS_MS[attempt - 1]));
+      const throttleWaitMs = lastSearchFinishedAt + SEARCH_MIN_INTERVAL_MS - Date.now();
+      if (throttleWaitMs > 0) await searchSleep(throttleWaitMs);
+      try {
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          if (attempt > 0) await searchSleep(SEARCH_EMPTY_RETRY_DELAYS_MS[attempt - 1]);
 
-        requestCount = attempt + 1;
-        const response = await httpPost(searchUrl, JSON.stringify(this.getWebSearchPayload(keyword)), {
-          headers: this.getWebSearchHeaders(keyword),
-          timeout: SEARCH_REQUEST_TIMEOUT_MS
-        });
+          requestCount = attempt + 1;
+          let response;
+          try {
+            response = await httpPost(searchUrl, JSON.stringify(this.getWebSearchPayload(keyword)), {
+              headers: this.getWebSearchHeaders(keyword),
+              timeout: SEARCH_REQUEST_TIMEOUT_MS
+            });
+          } catch (error) {
+            // 403 多为 IP 冷却：继续换 UA 重发只会延长冷却，统一改走退避（冷却通常一分钟内自行解除）
+            const errorStatus = Number(error?.status ?? String(error?.message || "").match(/status:\s*(\d+)/)?.[1] ?? 0);
+            if (errorStatus !== SEARCH_RATE_LIMIT_STATUS) throw error;
+            if (attempt === maxAttempts - 1) {
+              throw new Error(`搜索 HTTP ${SEARCH_RATE_LIMIT_STATUS}: 网页搜索接口按出口 IP 限流，冷却约一分钟后再试`);
+            }
+            log("info", `[maiduidui] 网页搜索被限流 (HTTP ${SEARCH_RATE_LIMIT_STATUS})，${SEARCH_EMPTY_RETRY_DELAYS_MS[attempt]}ms 后重试（第 ${attempt + 1}/${maxAttempts} 次）`);
+            continue;
+          }
 
-        const status = Number(response?.statusCode ?? response?.status ?? 200);
-        if (attempt === 0 && SEARCH_RETRY_STATUS_CODES.includes(status)) {
-          log("warn", `[maiduidui] 搜索 HTTP ${status}，重试一次`);
-          continue;
-        }
-        if (status >= 400) throw new Error(`搜索 HTTP ${status}`);
+          const status = Number(response?.statusCode ?? response?.status ?? 200);
+          if (attempt === 0 && SEARCH_RETRY_STATUS_CODES.includes(status)) {
+            log("warn", `[maiduidui] 搜索 HTTP ${status}，重试一次`);
+            continue;
+          }
+          if (status >= 400) throw new Error(`搜索 HTTP ${status}`);
 
-        if (!response || !response.data) {
-          log("info", "[maiduidui] 搜索响应为空");
-          return [];
-        }
+          if (!response || !response.data) {
+            log("info", "[maiduidui] 搜索响应为空");
+            return [];
+          }
 
-        data = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
-        if (data?.msgType !== 0) {
-          throw new Error(`搜索失败 (msgType=${data?.msgType}): ${data?.msg || "未知错误"}`);
-        }
-        if (!Array.isArray(data?.data?.searchResultList)) {
-          throw new Error("搜索响应缺少有效的 searchResultList 数组");
-        }
-        const hasSearchItems = data.data.searchResultList.some(typeItem =>
-          Array.isArray(typeItem?.resultData) && typeItem.resultData.length > 0
-        );
-        if (hasSearchItems) break;
+          data = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
+          if (data?.msgType !== 0) {
+            throw new Error(`搜索失败 (msgType=${data?.msgType}): ${data?.msg || "未知错误"}`);
+          }
+          if (!Array.isArray(data?.data?.searchResultList)) {
+            throw new Error("搜索响应缺少有效的 searchResultList 数组");
+          }
+          const hasSearchItems = data.data.searchResultList.some(typeItem =>
+            Array.isArray(typeItem?.resultData) && typeItem.resultData.length > 0
+          );
+          if (hasSearchItems) break;
 
-        if (attempt === maxAttempts - 1) {
-          log("info", `[maiduidui] 上游搜索连续 ${maxAttempts} 次返回空 searchResultList (HTTP ${status}, msgType=0)`);
-          return [];
+          if (attempt === maxAttempts - 1) {
+            log("info", `[maiduidui] 上游搜索连续 ${maxAttempts} 次返回空 searchResultList (HTTP ${status}, msgType=0)`);
+            return [];
+          }
+          log("info", `[maiduidui] 上游搜索返回空 searchResultList（第 ${attempt + 1}/${maxAttempts} 次），${SEARCH_EMPTY_RETRY_DELAYS_MS[attempt]}ms 后重试`);
         }
-        log("info", `[maiduidui] 上游搜索返回空 searchResultList（第 ${attempt + 1}/${maxAttempts} 次），${SEARCH_EMPTY_RETRY_DELAYS_MS[attempt]}ms 后重试`);
+      } finally {
+        lastSearchFinishedAt = Date.now();
       }
 
       const animes = [];
@@ -552,4 +588,4 @@ class MaiduiduiSource extends BaseSource {
 
 export default MaiduiduiSource;
 
-export { SEARCH_EMPTY_RETRY_DELAYS_MS, SEARCH_REQUEST_TIMEOUT_MS };
+export { SEARCH_EMPTY_RETRY_DELAYS_MS, SEARCH_REQUEST_TIMEOUT_MS, SEARCH_MIN_INTERVAL_MS, setSearchSleep, resetSearchThrottle };

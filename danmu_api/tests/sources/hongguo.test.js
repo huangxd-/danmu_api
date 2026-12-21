@@ -1015,6 +1015,7 @@ test('hongguo suggest search fills candidates when app search returns no tabs', 
     if (path === '/reading/bookapi/search/tab/v') return { search_tabs: [] };
     if (path === '/reading/bookapi/search/suggest/v') {
       if (options.extraQuery.query === '持械入宋第') return { data: { query_result_v2: [] } };
+      if (options.extraQuery.query === '持械入宋：第') return { data: { query_result_v2: [] } };
       return {
         data: {
           query_result_v2: [{
@@ -1052,10 +1053,12 @@ test('hongguo suggest search fills candidates when app search returns no tabs', 
       '/reading/bookapi/search/tab/v',
       '/reading/bookapi/search/suggest/v',
       '/reading/bookapi/search/suggest/v',
+      '/reading/bookapi/search/suggest/v',
     ]);
     assert.deepEqual(calls[1].extraQuery, { query: '持械入宋' });
     assert.deepEqual(calls[2].extraQuery, { query: '持械入宋第' });
-    assert.equal(request.mock.callCount(), 3);
+    assert.deepEqual(calls[3].extraQuery, { query: '持械入宋：第' });
+    assert.equal(request.mock.callCount(), 4);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -1196,7 +1199,18 @@ test('hongguo suggest search expands missing seasons for a multi-season series',
         },
       };
     }
-    assert.equal(query, '持械入宋第');
+    assert.ok(['持械入宋第', '持械入宋：第'].includes(query), `unexpected expansion query ${query}`);
+    if (query === '持械入宋：第') {
+      return {
+        data: {
+          query_result_v2: [{
+            name: '持械入宋：第二季',
+            keyword: '7676706788724460568',
+            video_data: { content_type: 1004 },
+          }],
+        },
+      };
+    }
     return {
       data: {
         query_result_v2: [{
@@ -1226,8 +1240,9 @@ test('hongguo suggest search expands missing seasons for a multi-season series',
       '7669326837289339928',
       '7680845974494776345',
       '7697209269287914521',
+      '7676706788724460568',
     ]);
-    assert.deepEqual(queries, ['持械入宋', '持械入宋第']);
+    assert.deepEqual(queries.slice().sort(), ['持械入宋', '持械入宋第', '持械入宋：第'].sort());
   } finally {
     globalThis.fetch = originalFetch;
   }

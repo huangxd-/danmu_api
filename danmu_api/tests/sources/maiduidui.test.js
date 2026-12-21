@@ -2,12 +2,31 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { Globals } from '../../configs/globals.js';
-import MaiduiduiSource, { SEARCH_EMPTY_RETRY_DELAYS_MS } from '../../sources/maiduidui.js';
+import MaiduiduiSource, {
+  SEARCH_EMPTY_RETRY_DELAYS_MS,
+  SEARCH_MIN_INTERVAL_MS,
+  resetSearchThrottle,
+  setSearchSleep,
+} from '../../sources/maiduidui.js';
 import { mockJsonResponse, resetSearchState, withMockFetch } from '../helpers/context.js';
 
 const searchUrl = 'https://www.mddcloud.com.cn/oweApi/search/searchAllResultNew';
 const webSearchKey = '8a4af424bd714be5b2baacbe3cf5bbbe0131effeb92e99356ef1662884558f28';
 const fixedTime = 1795920308501;
+
+// 搜索退避在真实运行中需要等待十几秒到一分钟，用例只校验重试策略，统一替换为立即返回
+function useInstantSearchSleep(t) {
+  const waits = [];
+  resetSearchThrottle();
+  setSearchSleep(async milliseconds => {
+    waits.push(milliseconds);
+  });
+  t.after(() => {
+    setSearchSleep(null);
+    resetSearchThrottle();
+  });
+  return waits;
+}
 
 test('maiduidui web search payload matches the official signature fixture and preserves raw keywords', context => {
   context.mock.method(Date, 'now', () => fixedTime);
@@ -83,6 +102,7 @@ test('maiduidui searches the web endpoint and maps item vodType rather than oute
 
 test('maiduidui distinguishes empty searches from business errors and malformed responses', async context => {
   Globals.init({ LOG_LEVEL: 'error' });
+  useInstantSearchSleep(context);
   context.mock.method(console, 'error', () => {});
   const source = new MaiduiduiSource();
   const cases = [
@@ -112,6 +132,7 @@ test('maiduidui distinguishes empty searches from business errors and malformed 
 
 test('maiduidui retries transient empty searches before returning no matches', async context => {
   Globals.init({ LOG_LEVEL: 'info' });
+  useInstantSearchSleep(context);
   context.mock.method(console, 'error', () => {});
   const source = new MaiduiduiSource();
   let requests = 0;
@@ -162,6 +183,89 @@ test('maiduidui retries transient empty searches before returning no matches', a
     assert.match(emptyLogs.join('\n'), new RegExp(`上游搜索返回空 searchResultList（第 ${index + 1}/${SEARCH_EMPTY_RETRY_DELAYS_MS.length + 1} 次），${delay}ms 后重试`));
   });
   assert.match(emptyLogs.join('\n'), new RegExp(`上游搜索连续 ${SEARCH_EMPTY_RETRY_DELAYS_MS.length + 1} 次返回空 searchResultList \\(HTTP 200, msgType=0\\)`));
+});
+
+test('maiduidui backs off through IP rate limiting and recovers search results', async context => {
+  Globals.init({ LOG_LEVEL: 'info' });
+  const waits = useInstantSearchSleep(context);
+  context.mock.method(console, 'error', () => {});
+  const source = new MaiduiduiSource();
+  let requests = 0;
+  const logStart = Globals.logBuffer.length;
+
+  const results = await withMockFetch(async () => {
+    requests++;
+    if (requests <= 2) {
+      return {
+        ok: false,
+        status: 403,
+        url: searchUrl,
+        headers: new Headers({ 'content-type': 'text/html' }),
+        text: async () => '',
+      };
+    }
+    return mockJsonResponse({ msgType: 0, data: { searchResultList: [
+      { type: 3, resultData: [{ name: '寻秦记(粤)', uuid: 'series', vodType: 0 }] },
+    ] } }, searchUrl);
+  }, () => source.search('寻秦记'));
+
+  assert.equal(requests, 3);
+  assert.deepEqual(results, [
+    { name: '寻秦记(粤)', type: '剧集', year: null, img: undefined, url: 'series' },
+  ]);
+  assert.ok(waits.includes(SEARCH_EMPTY_RETRY_DELAYS_MS[0]));
+  assert.ok(waits.includes(SEARCH_EMPTY_RETRY_DELAYS_MS[1]));
+  const logs = Globals.logBuffer.slice(logStart).map(entry => entry.message).join('\n');
+  assert.match(logs, /网页搜索被限流 \(HTTP 403\)，600ms 后重试（第 1\/\d+ 次）/);
+  assert.match(logs, /搜索找到 1 个有效结果（空结果重试 2 次后恢复）/);
+});
+
+test('maiduidui reports the IP rate limit instead of degrading to an empty result', async context => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  const waits = useInstantSearchSleep(context);
+  context.mock.method(console, 'error', () => {});
+  const source = new MaiduiduiSource();
+  let requests = 0;
+
+  const results = await withMockFetch(async () => {
+    requests++;
+    return {
+      ok: false,
+      status: 403,
+      url: searchUrl,
+      headers: new Headers({ 'content-type': 'text/html' }),
+      text: async () => '',
+    };
+  }, () => source.search('寻秦记'));
+
+  assert.deepEqual(results, []);
+  assert.equal(requests, SEARCH_EMPTY_RETRY_DELAYS_MS.length + 1);
+  assert.deepEqual(waits, SEARCH_EMPTY_RETRY_DELAYS_MS);
+  const errors = Globals.logBuffer.filter(entry => entry.level === 'error').map(entry => entry.message).join('\n');
+  assert.match(errors, /403.*按出口 IP 限流/);
+});
+
+test('maiduidui throttles consecutive web searches to avoid triggering the IP rate limit', async context => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  context.mock.method(console, 'error', () => {});
+  const source = new MaiduiduiSource();
+  context.mock.method(globalThis, 'setTimeout', () => 0);
+  const waits = useInstantSearchSleep(context);
+  let now = 1_800_000_000_000;
+  context.mock.method(Date, 'now', () => now);
+
+  await withMockFetch(async url => mockJsonResponse({ msgType: 0, data: { searchResultList: [
+    { type: 3, resultData: [{ name: '寻秦记(粤)', uuid: 'series', vodType: 0 }] },
+  ] } }, url), () => source.search('寻秦记'));
+
+  // 第一次搜索结束后节流时钟被记录，立刻再搜索应等待剩余间隔
+  now += 100;
+  await withMockFetch(async url => mockJsonResponse({ msgType: 0, data: { searchResultList: [
+    { type: 3, resultData: [{ name: '寻秦记(粤)', uuid: 'series', vodType: 0 }] },
+  ] } }, url), () => source.search('寻秦记'));
+
+  const throttleWait = waits.find(ms => ms < SEARCH_MIN_INTERVAL_MS);
+  assert.equal(throttleWait, SEARCH_MIN_INTERVAL_MS - 100);
 });
 
 test('maiduidui web search feeds existing APP detail and barrage requests without changing their signatures', async context => {
