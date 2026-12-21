@@ -426,3 +426,143 @@ test('dandan 关联链接分发仅限已在 SOURCE_ORDER 开启的源', async ()
     TencentSource.prototype.formatComments = originalTencentFormat;
   }
 });
+
+
+test('dandan danmaku-anywhere 镜像请求按 PROXY_URL 代理，NipaPlay 中转不代理', async () => {
+  const mirrorDetail = mockJsonResponse({
+    bangumi: {
+      animeId: 18622,
+      titles: [],
+      episodes: [{ seasonId: null, episodeId: 186220001, episodeTitle: '第1话', episodeNumber: '1', lastWatched: null, airDate: null }],
+      relateds: [],
+      metadata: [],
+    },
+    success: true,
+  }, 'danmaku-anywhere 镜像弹弹play服务端');
+  try {
+    Globals.init({ LOG_LEVEL: 'error', PROXY_URL: 'http://127.0.0.1:7890' });
+    Globals.envs.useBangumiData = false;
+    const forwardUrls = [];
+    await withMockFetch(
+      async (url) => { forwardUrls.push(String(url)); return mirrorDetail; },
+      () => new DandanSource().getEpisodes(18622)
+    );
+    assert.strictEqual(forwardUrls.length, 1);
+    assert.ok(forwardUrls[0].startsWith('http://127.0.0.1:5321/proxy?url='), '镜像详情请求经 5321 正向代理');
+    assert.ok(
+      decodeURIComponent(forwardUrls[0].slice('http://127.0.0.1:5321/proxy?url='.length)).startsWith('https://api.danmaku.weeblify.app/ddp/v1?path=/v2/bangumi/18622'),
+      '正向代理保留原镜像详情地址'
+    );
+
+    Globals.init({ LOG_LEVEL: 'error', PROXY_URL: 'dandan@https://dandan-proxy.example/ddp' });
+    Globals.envs.useBangumiData = false;
+    const reverseUrls = [];
+    await withMockFetch(
+      async (url) => { reverseUrls.push(String(url)); return mirrorDetail; },
+      () => new DandanSource().getEpisodes(18622)
+    );
+    assert.strictEqual(
+      reverseUrls[0],
+      'https://dandan-proxy.example/ddp/ddp/v1?path=/v2/bangumi/18622',
+      'dandan 专用反代改写镜像详情地址'
+    );
+
+    Globals.init({ LOG_LEVEL: 'error', PROXY_URL: 'http://127.0.0.1:7890' });
+    Globals.envs.useBangumiData = false;
+    Globals.envs.dandanplayAccount = `proxy-probe-${Date.now()}`;
+    Globals.envs.dandanplayPassword = 'proxy-probe-password';
+    const nipaplayUrls = [];
+    const nipaplayFetch = async (url) => {
+      const target = String(url);
+      nipaplayUrls.push(target);
+      if (target.endsWith('/api/v2/login')) {
+        return mockJsonResponse({ token: 'proxy-token', tokenExpireTime: '2099-01-01T00:00:00Z' }, url);
+      }
+      if (target.endsWith('/api/v2/bangumi/18622')) {
+        return mockJsonResponse({
+          bangumi: {
+            animeId: 18622,
+            titles: [],
+            episodes: [{ seasonId: null, episodeId: 186220001, episodeTitle: '第1话', episodeNumber: '1', lastWatched: null, airDate: null }],
+            relateds: [],
+            metadata: [],
+          },
+          success: true,
+        }, url);
+      }
+      throw new Error('unexpected request: ' + target);
+    };
+    await withMockFetch(nipaplayFetch, () => fetchNipaplayBangumiDetail(18622));
+    assert.ok(nipaplayUrls.length >= 2, '完成 NipaPlay 中转登录与详情请求');
+    assert.ok(nipaplayUrls.every(target => !target.includes('127.0.0.1:5321')), 'NipaPlay 中转请求不经过 PROXY_URL 代理');
+    assert.ok(nipaplayUrls.some(target => target.includes('/dandanplay/api/v2/bangumi/18622')), 'NipaPlay 中转请求保持服务端原地址');
+  } finally {
+    Globals.init({ LOG_LEVEL: 'error' });
+  }
+});
+
+
+test('dandan 搜索与镜像弹幕请求按 PROXY_URL 代理', async () => {
+  const PROXY_PREFIX = 'http://127.0.0.1:5321/proxy?url=';
+  try {
+    Globals.init({ LOG_LEVEL: 'error', PROXY_URL: 'http://127.0.0.1:7890' });
+    Globals.envs.useBangumiData = false;
+    Globals.envs.tmdbApiKey = 'proxy-probe-tmdb';
+    const urls = [];
+    const unexpected = [];
+    const mock = async (url) => {
+      const raw = String(url);
+      const target = raw.startsWith(PROXY_PREFIX) ? decodeURIComponent(raw.slice(PROXY_PREFIX.length)) : raw;
+      urls.push({ raw, target });
+      if (target.startsWith('https://api.tmdb.org/3/search/multi')) {
+        const page = Number(new URL(target).searchParams.get('page') || '1');
+        return mockJsonResponse({
+          results: page === 1
+            ? [{ id: 99, media_type: 'tv', name: '测试关键词', original_name: '测试关键词', original_language: 'ja', genre_ids: [16] }]
+            : [],
+        }, url);
+      }
+      if (target.startsWith('https://api.tmdb.org/3/tv/99')) {
+        return mockJsonResponse({ id: 99, name: '测试关键词', original_name: 'テストキーワード' }, url);
+      }
+      if (target.startsWith('https://api.danmaku.weeblify.app/ddp/v1?path=/v2/search/anime?keyword=')) {
+        return mockJsonResponse({ animes: [] }, url);
+      }
+      if (target.startsWith('https://api.danmaku.weeblify.app/ddp/v1?path=/v2/search/episodes?anime=')) {
+        return mockJsonResponse({ animes: [] }, url);
+      }
+      unexpected.push(target);
+      return mockJsonResponse({}, url);
+    };
+    await withMockFetch(mock, () => new DandanSource().search('测试关键词'));
+    assert.deepStrictEqual(unexpected, [], '不存在未预期的搜索请求');
+    const paths = urls.map(item => item.target);
+    assert.ok(paths.some(target => target.startsWith('https://api.danmaku.weeblify.app/ddp/v1?path=/v2/search/anime?keyword=')), '原始搜索已发出');
+    assert.ok(paths.some(target => target.startsWith('https://api.danmaku.weeblify.app/ddp/v1?path=/v2/search/episodes?anime=')), 'TMDB 原名剧集搜索已发出');
+    assert.ok(
+      urls.filter(item => item.target.startsWith('https://api.danmaku.weeblify.app/'))
+        .every(item => item.raw.startsWith(PROXY_PREFIX)),
+      'danmaku-anywhere 镜像搜索请求均经 5321 正向代理'
+    );
+
+    Globals.init({ LOG_LEVEL: 'error', PROXY_URL: 'dandan@https://dandan-proxy.example/ddp' });
+    Globals.envs.useBangumiData = false;
+    Globals.envs.dandanplayAccount = '';
+    Globals.envs.dandanplayPassword = '';
+    const commentUrls = [];
+    await withMockFetch(
+      async (url) => {
+        commentUrls.push(String(url));
+        return mockJsonResponse({ comments: [{ cid: 1, p: '1.00,1,25,16777215,0', m: '弹幕' }] }, url);
+      },
+      () => new DandanSource().getEpisodeDanmu(18622)
+    );
+    assert.strictEqual(commentUrls.length, 1);
+    assert.ok(
+      commentUrls[0].startsWith('https://dandan-proxy.example/ddp/ddp/v1?path=%2Fv2%2Fcomment%2F18622'),
+      '镜像弹幕请求经 dandan 专用反代'
+    );
+  } finally {
+    Globals.init({ LOG_LEVEL: 'error' });
+  }
+});
