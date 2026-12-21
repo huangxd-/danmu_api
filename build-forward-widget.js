@@ -17,6 +17,7 @@ const optionalModules = {
     export function getActiveDanAnyMode() { return null; }
     export function getDanAnyDualTrackSession() { return null; }
     export function runWithLifecycleContext(ctx, fn) { return fn(); }
+    export function getActiveLifecycleContext() { return null; }
     export function runWithDanAnyMode(mode, fn) { return fn(); }
     export async function runWithDanAnyDualTrack(fn) { return { result: await fn(), session: null }; }
     export function registerDualTrackFullBuilder() {}
@@ -55,9 +56,14 @@ const optionalModules = {
     export async function deleteLocalRedisByPrefix() { return 0; }
   `,
   'danmu_api/utils/comment-cache-store.js': `
-    import { getCommentCache, getFormattedCommentCache } from './cache-util.js';
+    import { getCommentCache, getFormattedCommentCache, getStaleCommentCache } from './cache-util.js';
+    export async function getCommentCacheStateWithL2(key) {
+      const comments = getCommentCache(key);
+      return { comments, staleComments: comments ? null : getStaleCommentCache(key) };
+    }
     export async function getCommentCacheWithL2(key) { return getCommentCache(key); }
     export async function getFormattedCommentCacheWithL2(key, fmt) { return getFormattedCommentCache(key, fmt); }
+    export async function readPersistedCommentCacheState() { return null; }
     export async function readPersistedCommentCache() { return null; }
     export async function writePersistedCommentCache() { return false; }
     export async function readPersistedFormattedCache() { return null; }

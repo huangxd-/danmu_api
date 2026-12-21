@@ -12,6 +12,7 @@ import { Envs } from './configs/envs.js';
 import { clearBangumiDataCache, initBangumiData, syncBangumiDataLifecycleOnConfigChange } from './utils/bangumi-data-util.js';
 import { judgeRedisValid, initializePersistentCaches } from './utils/redis-util.js';
 import { persistFavorites, refreshFavoriteByKeyword } from './apis/favorite-api.js';
+import { flushPendingSearchPersistence } from './apis/dandan-api.js';
 import { startFavoriteScheduler, stopFavoriteScheduler } from './utils/favorite-schedule-util.js';
 import { formatHostForUrl, listenOnAllInterfaces } from './utils/server-listen-util.js';
 import { createProxyServer } from './utils/proxy-server-util.js';
@@ -279,6 +280,7 @@ async function setupEnvWatcher() {
  */
 function cleanupWatcher(exitCode = 0) {
   stopFavoriteScheduler();
+  flushPendingSearchPersistence().catch(() => {});
   if (envWatcher) {
     console.log('[server] Closing file watcher...');
     envWatcher.close();

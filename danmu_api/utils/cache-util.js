@@ -446,6 +446,41 @@ export function buildFormatCacheKey(format, envs = {}) {
     return embedMode === 'default' ? format : `${format}:embed=${embedMode}`;
 }
 
+const MAX_STALE_COMMENT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const MIN_STALE_COMMENT_RETENTION_MS = 24 * 60 * 60 * 1000;
+const MAX_STALE_COMMENT_ENTRIES = 200;
+const staleCommentFallbackMap = new Map();
+
+export function getCommentStaleRetentionMs() {
+    const ttlMs = Math.max(0, Number(globals.commentCacheMinutes) || 0) * 60_000;
+    if (ttlMs <= 0) return 0;
+    return Math.min(MAX_STALE_COMMENT_RETENTION_MS, Math.max(MIN_STALE_COMMENT_RETENTION_MS, ttlMs * 12));
+}
+
+function isCommentEntryStaleRetainable(entry) {
+    if (!entry || !Array.isArray(entry.comments) || entry.comments.length === 0) return false;
+    const retentionMs = getCommentStaleRetentionMs();
+    if (retentionMs <= 0) return false;
+    return (Date.now() - entry.timestamp) <= retentionMs;
+}
+
+function rememberStaleCommentEntry(videoUrl, entry) {
+    if (!videoUrl || !isCommentEntryStaleRetainable(entry)) return;
+    staleCommentFallbackMap.delete(videoUrl);
+    staleCommentFallbackMap.set(videoUrl, {
+        comments: entry.comments,
+        timestamp: entry.timestamp,
+    });
+    if (staleCommentFallbackMap.size > MAX_STALE_COMMENT_ENTRIES) {
+        const oldestKey = staleCommentFallbackMap.keys().next().value;
+        staleCommentFallbackMap.delete(oldestKey);
+    }
+}
+
+export function clearStaleCommentFallback() {
+    staleCommentFallbackMap.clear();
+}
+
 // 检查弹幕缓存是否有效（未过期）
 export function isCommentCacheValid(videoUrl) {
     if (!globals.commentCache.has(videoUrl)) {
@@ -466,13 +501,28 @@ export function isCommentCacheValid(videoUrl) {
     const cacheAgeMinutes = (now - cached.timestamp) / (1000 * 60);
 
     if (cacheAgeMinutes > globals.commentCacheMinutes) {
-        // 缓存已过期，删除它
+        // 过期条目移出主缓存（保持原有删除语义），同时暂存至兜底池供刷新失败时回退
+        rememberStaleCommentEntry(videoUrl, cached);
         globals.commentCache.delete(videoUrl);
         log("info", `[cache] Comment cache for "${videoUrl}" expired after ${cacheAgeMinutes.toFixed(2)} minutes`);
         return false;
     }
 
     return true;
+}
+
+export function getStaleCommentCache(videoUrl) {
+    if (globals.commentCache.has(videoUrl)) {
+        const cached = globals.commentCache.get(videoUrl);
+        if (isCommentEntryStaleRetainable(cached)) return cached.comments;
+    }
+    const stale = staleCommentFallbackMap.get(videoUrl);
+    if (!stale) return null;
+    if (!isCommentEntryStaleRetainable(stale)) {
+        staleCommentFallbackMap.delete(videoUrl);
+        return null;
+    }
+    return stale.comments;
 }
 
 export function getCommentCacheEntry(videoUrl) {
@@ -496,14 +546,22 @@ export function getCommentCache(videoUrl) {
 
 // 设置弹幕缓存
 export function setCommentCache(videoUrl, comments, options = {}) {
-    // 写入前先清理所有过期条目
-    sweepExpiredCache(globals.commentCache, globals.commentCacheMinutes, 'commentCache');
+    // 写入前先清理主缓存中的过期条目（过期条目自动转入兜底池）
+    const now = Date.now();
+    const expireMs = globals.commentCacheMinutes * 60 * 1000;
+    for (const [key, value] of globals.commentCache.entries()) {
+        if (value && (now - value.timestamp > expireMs)) {
+            rememberStaleCommentEntry(key, value);
+            globals.commentCache.delete(key);
+        }
+    }
 
+    staleCommentFallbackMap.delete(videoUrl);
     const tier = options.tier === 'lite' ? 'lite' : 'full';
     const generation = ++commentCacheGeneration;
     globals.commentCache.set(videoUrl, {
         comments: comments,
-        timestamp: Date.now(),
+        timestamp: now,
         tier,
         generation,
         formatted: new Map(),

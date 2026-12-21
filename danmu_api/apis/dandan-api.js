@@ -16,6 +16,7 @@ import { resolveFavoriteForSearchKeyword, resolveFileFavorite, fileFavoriteKey }
 import { formatDanmuResponse, convertToDanmakuJson } from "../utils/danmu-util.js";
 import {
   convertDanAny,
+  getActiveLifecycleContext,
   getDanAnyDualTrackSession,
   registerDualTrackFullBuilder,
   replayDirectDanAnyCalls,
@@ -24,6 +25,7 @@ import {
   scheduleDanAnyBackgroundTask,
 } from "../utils/dan-any.js";
 import {
+  getCommentCacheStateWithL2,
   getCommentCacheWithL2,
   writePersistedCommentCache,
   writePersistedFormattedCache,
@@ -83,7 +85,118 @@ const tmdbSource = getSourceByKey('tmdb');
 
 // 用于聚合请求的去重Map
 const PENDING_DANMAKU_REQUESTS = new Map();
+// 高并发下按 cacheKey 合并同一资源的在途弹幕拉取（Single-Flight），避免缓存过期瞬间击穿上游
+const IN_FLIGHT_COMMENT_FETCHES = new Map();
 const recoveryMatchCache = createRecoveryMatchCache();
+
+// Node 长驻环境下搜索持久化防抖合并，避免高并发写入 Redis/磁盘阻塞事件循环导致 504；
+// Serverless 平台则通过 waitUntil 异步延续或并行落盘保证请求结束前完成。
+let searchPersistTimer = null;
+let searchPersistPromise = null;
+let searchPersistRequested = false;
+
+async function persistSearchBackendsParallel() {
+  const tasks = [];
+  if (globals.localCacheValid) {
+    tasks.push(updateLocalCaches().catch(error => log('warn', `[cache] 后台本地文件缓存写入失败: ${error?.message || error}`)));
+  }
+  if (globals.redisValid) {
+    tasks.push(updateRedisCaches().catch(error => log('warn', `[cache] 后台 Upstash 缓存写入失败: ${error?.message || error}`)));
+  }
+  if (globals.localRedisValid) {
+    tasks.push(updateLocalRedisCaches().catch(error => log('warn', `[cache] 后台本地 Redis 缓存写入失败: ${error?.message || error}`)));
+  }
+  if (tasks.length > 0) {
+    await Promise.allSettled(tasks);
+  }
+}
+
+function startCoalescedSearchPersist() {
+  if (searchPersistPromise) return searchPersistPromise;
+  searchPersistPromise = (async () => {
+    try {
+      while (searchPersistRequested) {
+        searchPersistRequested = false;
+        await persistSearchBackendsParallel();
+      }
+    } finally {
+      searchPersistPromise = null;
+    }
+  })();
+  return searchPersistPromise;
+}
+
+async function persistSearchCachesOptimized() {
+  const hasAnyBackend = globals.localCacheValid || globals.redisValid || globals.localRedisValid;
+  if (!hasAnyBackend) return;
+
+  if (globals.deployPlatform === 'node') {
+    searchPersistRequested = true;
+    if (!searchPersistTimer && !searchPersistPromise) {
+      searchPersistTimer = setTimeout(() => {
+        searchPersistTimer = null;
+        startCoalescedSearchPersist().catch(() => {});
+      }, 250);
+      searchPersistTimer?.unref?.();
+    }
+    return;
+  }
+
+  const lifecycleContext = getActiveLifecycleContext();
+  if (typeof lifecycleContext?.waitUntil === 'function') {
+    try {
+      lifecycleContext.waitUntil(persistSearchBackendsParallel());
+      return;
+    } catch {}
+  }
+  await persistSearchBackendsParallel();
+}
+
+export async function flushPendingSearchPersistence() {
+  if (searchPersistTimer) {
+    clearTimeout(searchPersistTimer);
+    searchPersistTimer = null;
+  }
+  if (searchPersistRequested || searchPersistPromise) {
+    await startCoalescedSearchPersist();
+  }
+}
+
+function shouldFallbackToStaleComments(freshComments, staleComments) {
+  if (!Array.isArray(staleComments) || staleComments.length === 0) return false;
+  const freshCount = Array.isArray(freshComments) ? freshComments.length : 0;
+  if (freshCount === 0) return true;
+  const minCount = Math.max(0, globals.commentCacheMinCount || 0);
+  if (minCount > 0 && freshCount < minCount && staleComments.length > freshCount) {
+    return true;
+  }
+  return false;
+}
+
+async function runSingleFlightCommentFetch(flightKey, fetchFn) {
+  if (!flightKey) {
+    const result = await fetchFn();
+    return { ...result, shared: false };
+  }
+  const existing = IN_FLIGHT_COMMENT_FETCHES.get(flightKey);
+  if (existing) {
+    log('info', `[cache] 合并并发弹幕请求 (single-flight): ${flightKey}`);
+    const result = await existing;
+    return { ...result, shared: true };
+  }
+  const promise = (async () => {
+    try {
+      return await fetchFn();
+    } finally {
+      if (IN_FLIGHT_COMMENT_FETCHES.get(flightKey) === promise) {
+        IN_FLIGHT_COMMENT_FETCHES.delete(flightKey);
+      }
+    }
+  })();
+  IN_FLIGHT_COMMENT_FETCHES.set(flightKey, promise);
+  const result = await promise;
+  return { ...result, shared: false };
+}
 
 async function runCommentFetchWithConfiguredMode(fetchFn) {
   const mode = globals.danAnyMode || 'dual';
@@ -1069,9 +1182,7 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
       curAnimes.push(tmpAnime);
       addAnime(Anime.fromJson({...tmpAnime, links: links}), requestAnimeDetailsMap);
       if (globals.animes.length > globals.MAX_ANIMES) removeEarliestAnime();
-      if (globals.localCacheValid && curAnimes.length !== 0) await updateLocalCaches();
-      if (globals.redisValid && curAnimes.length !== 0) await updateRedisCaches();
-      if (globals.localRedisValid && curAnimes.length !== 0) await updateLocalRedisCaches();
+      if (curAnimes.length !== 0) await persistSearchCachesOptimized();
       const responseAnimes = curAnimes.map(({ links, ...pureAnime }) => pureAnime);
       // 链接解析类响应恒有一条合成条目，缓存写入告警放进来会变成"成功却带错误"，此处不承载。
       return jsonResponse({
@@ -1158,16 +1269,9 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
     addAnime(Anime.fromJson({...tmpAnime, links: links}), requestAnimeDetailsMap);
     if (globals.animes.length > globals.MAX_ANIMES) removeEarliestAnime();
 
-    // 如果有新的anime获取到，则更新本地缓存
-    if (globals.localCacheValid && curAnimes.length !== 0) {
-      await updateLocalCaches();
-    }
-    // 如果有新的anime获取到，则更新redis
-    if (globals.redisValid && curAnimes.length !== 0) {
-      await updateRedisCaches();
-    }
-    if (globals.localRedisValid && curAnimes.length !== 0) {
-      await updateLocalRedisCaches();
+    // 如果有新的anime获取到，异步防抖/并行更新持久化缓存，避免阻塞响应
+    if (curAnimes.length !== 0) {
+      await persistSearchCachesOptimized();
     }
 
     // 构造响应 DTO：剥离合并产生的 links，确保接口纯净
@@ -1497,16 +1601,9 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
     markStepActive('搜索·持久化与响应');
     const persistStartedAt = Date.now();
 
-    // 如果有新的anime获取到，则更新本地缓存
-    if (globals.localCacheValid && curAnimes.length !== 0) {
-      await updateLocalCaches();
-    }
-    // 如果有新的anime获取到，则更新redis
-    if (globals.redisValid && curAnimes.length !== 0) {
-      await updateRedisCaches();
-    }
-    if (globals.localRedisValid && curAnimes.length !== 0) {
-      await updateLocalRedisCaches();
+    // 如果有新的anime获取到，异步防抖/并行更新持久化缓存，避免阻塞响应
+    if (curAnimes.length !== 0) {
+      await persistSearchCachesOptimized();
     }
 
     // 构造响应 DTO：剥离合并产生的 links，确保接口纯净
@@ -4471,10 +4568,10 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
   }
   log("info", `[system] [LogVar-API] Fetched comment ID: ${commentId}`);
 
-  // 检查弹幕缓存
+  // 检查弹幕缓存（含 L2 持久化与过期兜底快照）
   markStepActive('弹幕·缓存查询');
   const cacheKey = resolveCommentCacheKey(url, globals.envs?.danmuOffset);
-  const cachedComments = await getCommentCacheWithL2(cacheKey);
+  const { comments: cachedComments, staleComments } = await getCommentCacheStateWithL2(cacheKey);
   if (cachedComments !== null) {
     let videoDuration = shouldAttachDuration ? await resolveMergedDuration(url) : null;
     if (shouldAttachDuration) {
@@ -4591,13 +4688,32 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
 
   let dualTrackSession = null;
   let fetchMode = 'full';
+  let sharedFlight = false;
+  let usedStaleFallback = false;
   if (segmentFlag) {
     danmus = await fetchEpisodeDanmus();
   } else {
-    const executed = await runCommentFetchWithConfiguredMode(fetchEpisodeDanmus);
-    danmus = executed.result;
-    dualTrackSession = executed.session;
-    fetchMode = executed.mode;
+    try {
+      const executed = await runSingleFlightCommentFetch(`comment:${cacheKey}`, () => runCommentFetchWithConfiguredMode(fetchEpisodeDanmus));
+      danmus = executed.result;
+      dualTrackSession = executed.session;
+      fetchMode = executed.mode;
+      sharedFlight = executed.shared;
+    } catch (error) {
+      if (Array.isArray(staleComments) && staleComments.length > 0) {
+        log('warn', `[cache] 刷新弹幕失败，回退旧缓存 (${cacheKey}, ${staleComments.length} 条): ${error?.message || error}`);
+        danmus = staleComments;
+        usedStaleFallback = true;
+      } else {
+        throw error;
+      }
+    }
+    const normalizedFresh = danmus && danmus.comments ? danmus.comments : danmus;
+    if (!usedStaleFallback && shouldFallbackToStaleComments(normalizedFresh, staleComments)) {
+      log('warn', `[cache] 刷新弹幕数量不足 (${Array.isArray(normalizedFresh) ? normalizedFresh.length : 0} 条)，回退旧缓存 (${cacheKey}, ${staleComments.length} 条)`);
+      danmus = staleComments;
+      usedStaleFallback = true;
+    }
   }
 
   // 本步骤内部完成了屏蔽词、同时间点去重等处理，取各配置记录中最早登记的弹幕条数作为处理前数量，
@@ -4609,8 +4725,8 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
     outputs: { rawCount: stepEffectsRawDanmuCount(), count: danmus.length },
   });
 
-  // 单链接偏移值应用（合并链接已在 fetchMergedComments 中按来源分别应用，此处仅处理单链接）
-  if (!(url && url.includes(MERGE_DELIMITER)) && singleUrlOffset !== 0 && danmus && Array.isArray(danmus) && danmus.length > 0) {
+  // 单链接偏移值应用（合并链接已在 fetchMergedComments 中按来源分别应用，兜底旧缓存已含偏移）
+  if (!usedStaleFallback && !(url && url.includes(MERGE_DELIMITER)) && singleUrlOffset !== 0 && danmus && Array.isArray(danmus) && danmus.length > 0) {
     if (singleUrlOffsetPercent) {
       const maxTime = Math.max(...danmus.map(d => parseFloat(String(d.p).split(',')[0]) || 0), 0);
       danmus = applyOffset(danmus, singleUrlOffset, { usePercent: true, videoDuration: maxTime || 1 });
@@ -4683,12 +4799,12 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
     }
   }
 
-  // 应用弹幕时间偏移（合并源已在 fetchMergedComments 中按来源分别应用）
+  // 应用弹幕时间偏移（合并源已在 fetchMergedComments 中按来源分别应用，兜底旧缓存已含偏移）
   let appliedRuleOffset = 0;
   let appliedRulePercent = false;
   let appliedRuleDuration = 0;
   let offsetMatchTitle = '';
-  if (animeTitle && episodeTitle && !(url && url.includes(MERGE_DELIMITER))) {
+  if (!usedStaleFallback && animeTitle && episodeTitle && !(url && url.includes(MERGE_DELIMITER))) {
     const { ctx, rule, offset } = resolveCommentOffsetRule(animeTitle, episodeTitle, commentId, source);
     // 记录参与匹配的剧名，未命中时用来说明规则与实际标题对不上
     if (ctx && !rule) offsetMatchTitle = ctx.fullTitle || ctx.anime || '';
@@ -4722,18 +4838,20 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
     outputs: { count: Array.isArray(danmus) ? danmus.length : 0 },
   });
 
-  // 缓存弹幕结果
+  // 缓存弹幕结果（兜底旧弹幕与合并并发的复用请求不重复覆盖缓存）
   let canUpgrade = false;
   let cacheGeneration = null;
   if (!segmentFlag) {
     if (danmus && danmus.comments) danmus = danmus.comments;
     if (!Array.isArray(danmus)) danmus = [];
-    if (danmus.length > 0) {
-      canUpgrade = fetchMode === 'dual'
-        && typeof dualTrackSession?.fullBuilder === 'function'
-        && isCommentCacheReusable(danmus.length);
-      const cacheTier = (canUpgrade || fetchMode === 'lite') ? 'lite' : 'full';
-      cacheGeneration = setCommentCache(cacheKey, danmus, { tier: cacheTier });
+    if (!usedStaleFallback && !sharedFlight && danmus.length > 0) {
+      if (isCommentCacheReusable(danmus.length) || !staleComments) {
+        canUpgrade = fetchMode === 'dual'
+          && typeof dualTrackSession?.fullBuilder === 'function'
+          && isCommentCacheReusable(danmus.length);
+        const cacheTier = (canUpgrade || fetchMode === 'lite') ? 'lite' : 'full';
+        cacheGeneration = setCommentCache(cacheKey, danmus, { tier: cacheTier });
+      }
     }
   }
 
@@ -4754,12 +4872,12 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
   });
   const response = await formatDanmuResponse(responseData, queryFormat, {
     resourceKey: `comment:${commentId}`,
-    cacheKey: !segmentFlag ? cacheKey : undefined,
-    danAnyMode: fetchMode === 'full' ? 'full' : 'lite',
-    skipFormatUpgrade: canUpgrade || fetchMode === 'lite',
+    cacheKey: (!segmentFlag && !usedStaleFallback) ? cacheKey : undefined,
+    danAnyMode: usedStaleFallback ? 'lite' : (fetchMode === 'full' ? 'full' : 'lite'),
+    skipFormatUpgrade: usedStaleFallback || sharedFlight || canUpgrade || fetchMode === 'lite',
   });
 
-  if (!segmentFlag && danmus.length > 0) {
+  if (!segmentFlag && !usedStaleFallback && !sharedFlight && danmus.length > 0) {
     if (canUpgrade) {
       const isMergedUrl = Boolean(url && url.includes(MERGE_DELIMITER));
       scheduleCommentFullUpgrade({
@@ -4891,10 +5009,10 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
       inputs: { url: maskCredentialParams(url), format: queryFormat || 'json', segment: segmentFlag },
       outputs: { 链接数: String(url || '').split(MERGE_DELIMITER).filter(Boolean).length, attachDuration: shouldAttachDuration },
     });
-    // 检查弹幕缓存
+    // 检查弹幕缓存（含 L2 持久化与过期兜底快照）
     markStepActive('弹幕·缓存查询');
     const cacheKey = resolveCommentCacheKey(url);
-    const cachedComments = await getCommentCacheWithL2(cacheKey);
+    const { comments: cachedComments, staleComments } = await getCommentCacheStateWithL2(cacheKey);
     if (cachedComments !== null) {
       const responseData = buildDanmuResponse({
         errorCode: 0,
@@ -4988,26 +5106,44 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
 
     let dualTrackSession = null;
     let fetchMode = 'full';
+    let sharedFlight = false;
+    let usedStaleFallback = false;
     if (segmentFlag) {
       danmus = await fetchUrlDanmus();
     } else {
-      const executed = await runCommentFetchWithConfiguredMode(fetchUrlDanmus);
-      danmus = executed.result;
-      dualTrackSession = executed.session;
-      fetchMode = executed.mode;
+      try {
+        const executed = await runSingleFlightCommentFetch(`url:${cacheKey}`, () => runCommentFetchWithConfiguredMode(fetchUrlDanmus));
+        danmus = executed.result;
+        dualTrackSession = executed.session;
+        fetchMode = executed.mode;
+        sharedFlight = executed.shared;
+      } catch (error) {
+        if (Array.isArray(staleComments) && staleComments.length > 0) {
+          log('warn', `[cache] 刷新弹幕失败，回退旧缓存 (${cacheKey}, ${staleComments.length} 条): ${error?.message || error}`);
+          danmus = staleComments;
+          usedStaleFallback = true;
+        } else {
+          throw error;
+        }
+      }
+      if (!usedStaleFallback && shouldFallbackToStaleComments(danmus, staleComments)) {
+        log('warn', `[cache] 刷新弹幕数量不足 (${Array.isArray(danmus) ? danmus.length : 0} 条)，回退旧缓存 (${cacheKey}, ${staleComments.length} 条)`);
+        danmus = staleComments;
+        usedStaleFallback = true;
+      }
     }
 
     log("info", `[system] [LogVar-API] Successfully fetched ${danmus.length} comments from URL`);
 
     phase('弹幕·抓取与过滤', {
       status: danmus.length === 0 ? 'empty' : 'ok',
-      reason: danmus.length === 0 ? '所有弹幕源均未返回内容' : undefined,
+      reason: usedStaleFallback ? '刷新失败或结果不足，已回退旧弹幕缓存' : (danmus.length === 0 ? '所有弹幕源均未返回内容' : undefined),
       inputs: { url: maskCredentialParams(cleanUrl), 链接数: String(url || '').split(MERGE_DELIMITER).filter(Boolean).length, segment: segmentFlag },
       outputs: { rawCount: stepEffectsRawDanmuCount(), count: danmus.length, linkOffset: singleUrlOffset, linkOffsetPercent: singleUrlOffsetPercent },
     });
 
-    // 单链接偏移值应用
-    if (singleUrlOffset !== 0 && danmus && Array.isArray(danmus) && danmus.length > 0) {
+    // 单链接偏移值应用（兜底旧缓存已含偏移）
+    if (!usedStaleFallback && singleUrlOffset !== 0 && danmus && Array.isArray(danmus) && danmus.length > 0) {
       if (singleUrlOffsetPercent) {
         const maxTime = Math.max(...danmus.map(d => parseFloat(String(d.p).split(',')[0]) || 0), 0);
         danmus = applyOffset(danmus, singleUrlOffset, { usePercent: true, videoDuration: maxTime || 1 });
@@ -5018,15 +5154,17 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
       }
     }
 
-    // 缓存弹幕结果
+    // 缓存弹幕结果（兜底旧弹幕与合并并发的复用请求不重复覆盖缓存）
     let canUpgrade = false;
     let cacheGeneration = null;
-    if (!segmentFlag && Array.isArray(danmus) && danmus.length > 0) {
-      canUpgrade = fetchMode === 'dual'
-        && typeof dualTrackSession?.fullBuilder === 'function'
-        && isCommentCacheReusable(danmus.length);
-      const cacheTier = (canUpgrade || fetchMode === 'lite') ? 'lite' : 'full';
-      cacheGeneration = setCommentCache(cacheKey, danmus, { tier: cacheTier });
+    if (!segmentFlag && !usedStaleFallback && !sharedFlight && Array.isArray(danmus) && danmus.length > 0) {
+      if (isCommentCacheReusable(danmus.length) || !staleComments) {
+        canUpgrade = fetchMode === 'dual'
+          && typeof dualTrackSession?.fullBuilder === 'function'
+          && isCommentCacheReusable(danmus.length);
+        const cacheTier = (canUpgrade || fetchMode === 'lite') ? 'lite' : 'full';
+        cacheGeneration = setCommentCache(cacheKey, danmus, { tier: cacheTier });
+      }
     }
 
     const responseData = buildDanmuResponse({
@@ -5045,12 +5183,12 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
     });
     const response = await formatDanmuResponse(responseData, queryFormat, {
       resourceKey: cleanUrl,
-      cacheKey: !segmentFlag ? cacheKey : undefined,
-      danAnyMode: fetchMode === 'full' ? 'full' : 'lite',
-      skipFormatUpgrade: canUpgrade || fetchMode === 'lite',
+      cacheKey: (!segmentFlag && !usedStaleFallback) ? cacheKey : undefined,
+      danAnyMode: usedStaleFallback ? 'lite' : (fetchMode === 'full' ? 'full' : 'lite'),
+      skipFormatUpgrade: usedStaleFallback || sharedFlight || canUpgrade || fetchMode === 'lite',
     });
 
-    if (!segmentFlag && Array.isArray(danmus) && danmus.length > 0) {
+    if (!segmentFlag && !usedStaleFallback && !sharedFlight && Array.isArray(danmus) && danmus.length > 0) {
       if (canUpgrade) {
         scheduleCommentFullUpgrade({
           cacheKey,
@@ -5133,10 +5271,10 @@ export async function getSegmentComment(segment, queryFormat) {
       outputs: { format: queryFormat || 'json' },
     });
 
-    // 检查弹幕缓存
+    // 检查弹幕缓存（含 L2 持久化与过期兜底快照）
     markStepActive('分段弹幕·缓存查询');
     const cacheKey = resolveCommentCacheKey(url);
-    const cachedComments = await getCommentCacheWithL2(cacheKey);
+    const { comments: cachedComments, staleComments } = await getCommentCacheStateWithL2(cacheKey);
     if (cachedComments !== null) {
       const responseData = {
         errorCode: 0,
@@ -5162,7 +5300,7 @@ export async function getSegmentComment(segment, queryFormat) {
     markStepActive('分段弹幕·抓取与过滤');
 
     log("info", `[system] [segmentcomment] 开始从本地请求分段弹幕... URL: ${url}`);
-    const { result: fetchedSegmentDanmus, session: dualTrackSession, mode: fetchMode } = await runCommentFetchWithConfiguredMode(async () => {
+    const fetchSegmentByPlatform = async () => {
       // 根据平台调用相应的分段弹幕获取方法
       if (platform === "qq") {
         return sourceLogContext.run('tencent', () => tencentSource.getSegmentComments(segment));
@@ -5210,14 +5348,39 @@ export async function getSegmentComment(segment, queryFormat) {
         return sourceLogContext.run('other', () => otherSource.getSegmentComments(segment));
       }
       return [];
-    });
-    const danmus = Array.isArray(fetchedSegmentDanmus) ? fetchedSegmentDanmus : [];
+    };
+
+    let danmus = [];
+    let dualTrackSession = null;
+    let fetchMode = 'full';
+    let sharedFlight = false;
+    let usedStaleFallback = false;
+    try {
+      const executed = await runSingleFlightCommentFetch(`seg:${cacheKey}`, () => runCommentFetchWithConfiguredMode(fetchSegmentByPlatform));
+      danmus = Array.isArray(executed.result) ? executed.result : [];
+      dualTrackSession = executed.session;
+      fetchMode = executed.mode;
+      sharedFlight = executed.shared;
+    } catch (error) {
+      if (Array.isArray(staleComments) && staleComments.length > 0) {
+        log('warn', `[cache] 刷新分段弹幕失败，回退旧缓存 (${cacheKey}, ${staleComments.length} 条): ${error?.message || error}`);
+        danmus = staleComments;
+        usedStaleFallback = true;
+      } else {
+        throw error;
+      }
+    }
+    if (!usedStaleFallback && shouldFallbackToStaleComments(danmus, staleComments)) {
+      log('warn', `[cache] 刷新分段弹幕数量不足 (${danmus.length} 条)，回退旧缓存 (${cacheKey}, ${staleComments.length} 条)`);
+      danmus = staleComments;
+      usedStaleFallback = true;
+    }
 
     log("info", `[system] [segmentcomment] Successfully fetched ${danmus.length} segment comments from URL`);
 
     phase('分段弹幕·抓取与过滤', {
       status: danmus.length === 0 ? 'empty' : 'ok',
-      reason: danmus.length === 0 ? '该平台未返回分段弹幕' : undefined,
+      reason: usedStaleFallback ? '刷新失败或结果不足，已回退旧弹幕缓存' : (danmus.length === 0 ? '该平台未返回分段弹幕' : undefined),
       inputs: { platform, url: maskCredentialParams(url) },
       outputs: { count: danmus.length },
     });
@@ -5225,12 +5388,14 @@ export async function getSegmentComment(segment, queryFormat) {
     // 缓存弹幕结果
     let canUpgrade = false;
     let cacheGeneration = null;
-    if (danmus.length > 0) {
-      canUpgrade = fetchMode === 'dual'
-        && typeof dualTrackSession?.fullBuilder === 'function'
-        && isCommentCacheReusable(danmus.length);
-      const cacheTier = (canUpgrade || fetchMode === 'lite') ? 'lite' : 'full';
-      cacheGeneration = setCommentCache(cacheKey, danmus, { tier: cacheTier });
+    if (!usedStaleFallback && !sharedFlight && danmus.length > 0) {
+      if (isCommentCacheReusable(danmus.length) || !staleComments) {
+        canUpgrade = fetchMode === 'dual'
+          && typeof dualTrackSession?.fullBuilder === 'function'
+          && isCommentCacheReusable(danmus.length);
+        const cacheTier = (canUpgrade || fetchMode === 'lite') ? 'lite' : 'full';
+        cacheGeneration = setCommentCache(cacheKey, danmus, { tier: cacheTier });
+      }
     }
 
     const responseData = {
@@ -5248,12 +5413,12 @@ export async function getSegmentComment(segment, queryFormat) {
     });
     const response = await formatDanmuResponse(responseData, queryFormat, {
       resourceKey: `${platform}:${stripLinkOffset(url).cleanUrl}`,
-      cacheKey,
-      danAnyMode: fetchMode === 'full' ? 'full' : 'lite',
-      skipFormatUpgrade: canUpgrade || fetchMode === 'lite',
+      cacheKey: !usedStaleFallback ? cacheKey : undefined,
+      danAnyMode: usedStaleFallback ? 'lite' : (fetchMode === 'full' ? 'full' : 'lite'),
+      skipFormatUpgrade: usedStaleFallback || sharedFlight || canUpgrade || fetchMode === 'lite',
     });
 
-    if (danmus.length > 0) {
+    if (!usedStaleFallback && !sharedFlight && danmus.length > 0) {
       if (canUpgrade) {
         scheduleCommentFullUpgrade({
           cacheKey,

@@ -441,6 +441,10 @@ export function runWithLifecycleContext(lifecycleContext, fn) {
   return lifecycleContextStorage.run(lifecycleContext || null, fn);
 }
 
+export function getActiveLifecycleContext() {
+  return lifecycleContextStorage.getStore() || null;
+}
+
 export function getActiveDanAnyMode() {
   return danAnySessionStorage.getStore()?.mode || null;
 }

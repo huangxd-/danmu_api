@@ -239,7 +239,11 @@ test('Upstash Redis L2：仅持久化 Full 级 gzip+EX 缓存，跨实例命中�
   assert.equal(danmuEntriesAfter.length, 2, 'Full 完成后应写入 1 条弹幕键 + 1 条 ASS 格式键');
   for (const [key, entry] of danmuEntriesAfter) {
     assert.ok(key.startsWith('danmu:v1:'), key);
-    assert.equal(entry.ex, 240, 'TTL 应与 COMMENT_CACHE_MINUTES=4 一致');
+    if (key.startsWith('danmu:v1:c:')) {
+      assert.ok(entry.ex >= 86400, '弹幕本体物理 TTL 应按兜底保留窗口延长（≥ 24h）');
+    } else {
+      assert.equal(entry.ex, 240, '格式缓存 TTL 应与 COMMENT_CACHE_MINUTES=4 一致');
+    }
     assert.ok(entry.value.startsWith('gz:'), '写入 Upstash 的值应启用 gzip 压缩');
   }
 
@@ -323,4 +327,193 @@ test('L2 过期或低于 COMMENT_CACHE_MIN_COUNT 时自动忽略，不回填无�
   Globals.localCacheValid = true;
   assert.equal(await getCommentCacheWithL2(key), null);
   assert.equal(await writePersistedCommentCache('https://example.test/disabled-persist', [{ p: '1.00,1,16777215', m: '禁用持久化' }]), false);
+});
+
+test('issue #420：弹幕缓存过期后先保留，上游异常/空/低条数时回退旧弹幕，恢复后正常覆盖更新', async context => {
+  const originalCwd = process.cwd();
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'danmu-stale-fallback-'));
+  await fs.mkdir(path.join(tempDir, '.cache'), { recursive: true });
+  process.chdir(tempDir);
+
+  resetSearchState();
+  clearPendingDanAnyUpgrades();
+  context.after(async () => {
+    await waitForPendingDanAnyUpgrades();
+    await clearPersistedCommentCache();
+    process.chdir(originalCwd);
+    await fs.rm(tempDir, { recursive: true, force: true });
+    resetSearchState();
+  });
+
+  let mode = 'initial';
+  let fetches = 0;
+  context.mock.method(TencentSource.prototype, 'getEpisodeDanmu', async () => {
+    fetches += 1;
+    if (mode === 'initial') {
+      return Array.from({ length: 120 }, (_, i) => ({
+        id: String(3000 + i),
+        time_offset: String(1000 + i * 200),
+        content: `旧版可靠弹幕_${i}`,
+        up_count: '2',
+        content_style: '{"color":"ffffff"}',
+      }));
+    }
+    if (mode === 'error') {
+      throw new Error('upstream timeout');
+    }
+    if (mode === 'low') {
+      return [{
+        id: '4001',
+        time_offset: '1000',
+        content: '残缺低条数弹幕',
+        up_count: '1',
+        content_style: '{"color":"ffffff"}',
+      }];
+    }
+    return Array.from({ length: 130 }, (_, i) => ({
+      id: String(5000 + i),
+      time_offset: String(1000 + i * 200),
+      content: `全新刷新弹幕_${i}`,
+      up_count: '5',
+      content_style: '{"color":"00ff00"}',
+    }));
+  });
+
+  const videoUrl = 'https://v.qq.com/x/cover/stalefallback/ep1.html';
+  const env = {
+    LOG_LEVEL: 'error',
+    RATE_LIMIT_MAX_REQUESTS: '0',
+    COMMENT_CACHE_MIN_COUNT: '100',
+    COMMENT_CACHE_MINUTES: '3',
+    LOCAL_CACHE_ENABLED: 'true',
+    CONVERT_COLOR: 'default',
+  };
+
+  // 1. 首次拉取 120 条并落盘 L2
+  const res1 = await handleRequestWithTrace(
+    new MockRequest(`${urlPrefix}/api/v2/comment?url=${encodeURIComponent(videoUrl)}&format=json`),
+    env,
+    'node',
+    'stale-ip',
+  );
+  const body1 = await res1.json();
+  assert.equal(body1.comments.length, 120);
+  assert.equal(fetches, 1);
+  await waitForPendingDanAnyUpgrades();
+
+  // 2. 模拟缓存超过逻辑 TTL（L1 与磁盘 L2 均设为 10 分钟前），上游抛错时回退旧弹幕（至少有弹幕返回）
+  const cacheKey = resolveCommentCacheKey(videoUrl);
+  const entry = Globals.commentCache.get(cacheKey);
+  const expiredTs = Date.now() - 10 * 60_000;
+  entry.timestamp = expiredTs;
+  const cacheSubDir = path.join(tempDir, '.cache', 'comment-cache');
+  const { gzipSync, gunzipSync } = await import('node:zlib');
+  for (const name of (await fs.readdir(cacheSubDir)).filter(f => f.startsWith('c-') && f.endsWith('.gz'))) {
+    const filePath = path.join(cacheSubDir, name);
+    const decoded = JSON.parse(gunzipSync(await fs.readFile(filePath)).toString('utf8'));
+    decoded.ts = expiredTs;
+    await fs.writeFile(filePath, gzipSync(Buffer.from(JSON.stringify(decoded))));
+  }
+  mode = 'error';
+
+  const resErr = await handleRequestWithTrace(
+    new MockRequest(`${urlPrefix}/api/v2/comment?url=${encodeURIComponent(videoUrl)}&format=json`),
+    env,
+    'node',
+    'stale-ip',
+  );
+  const bodyErr = await resErr.json();
+  assert.equal(resErr.status, 200);
+  assert.equal(fetches, 2);
+  assert.equal(bodyErr.comments.length, 120);
+  assert.match(bodyErr.comments[0].m, /旧版可靠弹幕/);
+
+  // 3. 上游仅返回 1 条（低于 COMMENT_CACHE_MIN_COUNT=100）时也回退旧弹幕，且不覆盖旧快照
+  mode = 'low';
+  const resLow = await handleRequestWithTrace(
+    new MockRequest(`${urlPrefix}/api/v2/comment?url=${encodeURIComponent(videoUrl)}&format=json`),
+    env,
+    'node',
+    'stale-ip',
+  );
+  const bodyLow = await resLow.json();
+  assert.equal(fetches, 3);
+  assert.equal(bodyLow.comments.length, 120);
+  assert.match(bodyLow.comments[0].m, /旧版可靠弹幕/);
+
+  // 4. 上游恢复返回 130 条新弹幕时，覆盖更新缓存
+  mode = 'fresh';
+  const resFresh = await handleRequestWithTrace(
+    new MockRequest(`${urlPrefix}/api/v2/comment?url=${encodeURIComponent(videoUrl)}&format=json`),
+    env,
+    'node',
+    'stale-ip',
+  );
+  const bodyFresh = await resFresh.json();
+  assert.equal(fetches, 4);
+  assert.equal(bodyFresh.comments.length, 130);
+  assert.match(bodyFresh.comments[0].m, /全新刷新弹幕/);
+  await waitForPendingDanAnyUpgrades();
+
+  // 后续请求命中新缓存，不再触发上游请求
+  const resHit = await handleRequestWithTrace(
+    new MockRequest(`${urlPrefix}/api/v2/comment?url=${encodeURIComponent(videoUrl)}&format=json`),
+    env,
+    'node',
+    'stale-ip',
+  );
+  const bodyHit = await resHit.json();
+  assert.equal(fetches, 4);
+  assert.equal(bodyHit.comments.length, 130);
+});
+
+test('issue #420：高并发同视频弹幕请求通过 Single-Flight 合并，仅发起 1 次上游抓取', async context => {
+  resetSearchState();
+  clearPendingDanAnyUpgrades();
+  context.after(async () => {
+    await waitForPendingDanAnyUpgrades();
+    resetSearchState();
+  });
+
+  let fetches = 0;
+  context.mock.method(TencentSource.prototype, 'getEpisodeDanmu', async () => {
+    fetches += 1;
+    await new Promise(resolve => setTimeout(resolve, 40));
+    return Array.from({ length: 15 }, (_, i) => ({
+      id: String(6000 + i),
+      time_offset: String(1000 + i * 300),
+      content: `高并发共享弹幕_${i}`,
+      up_count: '1',
+      content_style: '{"color":"ffffff"}',
+    }));
+  });
+
+  const videoUrl = 'https://v.qq.com/x/cover/singleflight/ep1.html';
+  const env = {
+    LOG_LEVEL: 'error',
+    RATE_LIMIT_MAX_REQUESTS: '0',
+    COMMENT_CACHE_MIN_COUNT: '0',
+    COMMENT_CACHE_MINUTES: '3',
+    LOCAL_CACHE_ENABLED: 'false',
+    CONVERT_COLOR: 'default',
+  };
+
+  const responses = await Promise.all(
+    Array.from({ length: 10 }, (_, idx) =>
+      handleRequestWithTrace(
+        new MockRequest(`${urlPrefix}/api/v2/comment?url=${encodeURIComponent(videoUrl)}&format=json`),
+        env,
+        'node',
+        `sf-ip-${idx}`,
+      ),
+    ),
+  );
+
+  assert.equal(fetches, 1, '10 个并发请求同视频只应触发 1 次上游抓取');
+  for (const res of responses) {
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.comments.length, 15);
+    assert.equal(body.comments[0].m, '高并发共享弹幕_0');
+  }
 });

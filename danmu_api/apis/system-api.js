@@ -1,5 +1,5 @@
 import { Globals, globals } from "../configs/globals.js";
-import { getEpisodeIdFloor, queryCacheKeys } from "../utils/cache-util.js";
+import { clearStaleCommentFallback, getEpisodeIdFloor, queryCacheKeys } from "../utils/cache-util.js";
 import { clearPersistedCommentCache } from "../utils/comment-cache-store.js";
 import { jsonResponse } from "../utils/http-util.js";
 import { HTML_TEMPLATE } from "../ui/template.js";
@@ -256,6 +256,7 @@ export async function handleClearCache(req) {
 
     if (effectiveItems.includes('episodeNum')) globals.episodeNum = getEpisodeIdFloor();
     if (effectiveItems.includes('commentCache')) {
+      clearStaleCommentFallback();
       await clearPersistedCommentCache();
     }
     log("info", `[system] [server] Memory cache cleared successfully`);
