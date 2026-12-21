@@ -19,7 +19,7 @@ import {
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { generateValidStartDate } from "../utils/time-util.js";
 import { importSourceDanAny } from "../utils/dan-any.js";
-import { titleMatches } from "../utils/common-util.js";
+import { titleMatches, normalizeTitleForMatch } from "../utils/common-util.js";
 import { SegmentListResponse } from "../models/dandan-model.js";
 
 // Keep the server transport separate from the Forward widget transport. The
@@ -108,10 +108,22 @@ function parseWebSearchResults(html) {
   try { return JSON.parse(html.slice(i, end + 1)); } catch { return []; }
 }
 
+// 红果搜索会混入 UGC 合集，不能把它们当作短剧继续处理
+function isCollectionSearchEntry(...entries) {
+  return entries.some((entry) => {
+    if (!entry || typeof entry !== "object") return false;
+    if (Number(entry.content_type) === 1003) return true;
+    const tag = entry.tag_info && entry.tag_info.text;
+    return String(tag || "").replace(/\s+/g, "") === "合集";
+  });
+}
+
 // 归一化网页搜索接口（/api/search/result/）返回的单条结果
 function normalizeWebSearchItem(item) {
   if (!item || typeof item !== "object") return null;
   const data = item.video_data || {};
+  const detail = data.video_detail || item.video_detail || {};
+  if (isCollectionSearchEntry(item, data, detail)) return null;
   const seriesId = String(data.series_id || item.keyword || "");
   const name = String(data.series_name || data.series_title || item.name || "").trim();
   const episodeCount = Number(data.episode_cnt) || 0;
@@ -413,6 +425,8 @@ const SERVER_CHANNEL = 1000;
 const COMMENT_WINDOW_MS = 30_000;
 const COMMENT_COUNT = 90;
 const COMMENT_CONCURRENCY = 3;
+// 详情接口单次约 2 秒，逐部串行会让一次搜索等待十几秒；小并发兼顾速度与风控
+const DETAIL_CONCURRENCY = 3;
 const COMMENT_WINDOW_CACHE_MAX = 2000;
 const SERIES_DANMU_CACHE_MAX = 50;
 // 弹幕请求的最小节流间隔（毫秒），随机抖动避免固定节律被平台识别
@@ -900,6 +914,7 @@ function parseSearchCell(cell) {
   if (!videoData || typeof videoData !== "object") videoData = {};
   const inner = videoData.video_detail || {};
   const albumInfo = videoData.album_info || inner.album_info || detail.album_info || {};
+  if (isCollectionSearchEntry(cell, videoData, detail, inner, albumInfo)) return null;
   const episodeCount = detail.episode_cnt || videoData.episode_cnt || inner.episode_cnt || albumInfo.episode_cnt || 0;
   if (!episodeCount) return null;
   const highlighted = cell.search_high_light && cell.search_high_light.title && cell.search_high_light.title.text;
@@ -923,6 +938,144 @@ function parseSearchCell(cell) {
       inner.series_cover || videoData.cover || detail.series_cover || albumInfo.cover || cell.series_cover || cell.cover,
     ),
   };
+}
+
+const AGGREGATE_SEARCH_CELL_NAMES = new Set(["系列剧", "其他版本"]);
+
+// 只有带内嵌数据且名称匹配的 cell 才是聚合卡片；其余 show_type=612 的 cell 仍按常规结果解析，
+// 避免把普通搜索结果整体当成卡片丢掉
+function isAggregateSearchCell(cell) {
+  if (!cell || typeof cell !== "object" || Number(cell.show_type) !== 612) return false;
+  if (!AGGREGATE_SEARCH_CELL_NAMES.has(String(cell.cell_name || "").trim())) return false;
+  const lynxData = cell.lynx_data;
+  if (typeof lynxData === "string") return lynxData.trim() !== "";
+  return Boolean(lynxData && typeof lynxData === "object");
+}
+
+function parseAggregateSearchCells(cell) {
+  try {
+    if (!isAggregateSearchCell(cell)) return [];
+
+    let lynxData = cell.lynx_data;
+    if (typeof lynxData === "string") {
+      const text = lynxData.trim();
+      if (!text) return [];
+      try { lynxData = JSON.parse(text); } catch { return []; }
+    }
+    if (!lynxData || typeof lynxData !== "object") return [];
+    const cellDataList = Array.isArray(lynxData.cell_data) ? lynxData.cell_data : [];
+    const results = [];
+    for (const cellData of cellDataList) {
+      if (!cellData || typeof cellData !== "object") continue;
+      if (isCollectionSearchEntry(cellData)) continue;
+      const rawVideoData = cellData.video_data;
+      const videoDataList = Array.isArray(rawVideoData)
+        ? rawVideoData
+        : (rawVideoData && typeof rawVideoData === "object" ? [rawVideoData] : []);
+      for (const videoData of videoDataList) {
+        if (!videoData || typeof videoData !== "object") continue;
+        const detail = videoData.video_detail && typeof videoData.video_detail === "object"
+          ? videoData.video_detail
+          : {};
+        const albumInfo = videoData.album_info && typeof videoData.album_info === "object"
+          ? videoData.album_info
+          : (detail.album_info && typeof detail.album_info === "object" ? detail.album_info : {});
+        if (isCollectionSearchEntry(videoData, detail, cellData, albumInfo)) continue;
+        if (videoData.series_id == null || String(videoData.series_id).trim() === "") continue;
+        const title = String(detail.series_title || videoData.title || "")
+          .replace(/<[^>]+>/g, "")
+          .trim();
+        if (!title) continue;
+        const episodeCount = Number(videoData.episode_cnt ?? detail.episode_cnt);
+        if (!Number.isFinite(episodeCount) || episodeCount <= 0) continue;
+        results.push({
+          seriesId: String(videoData.series_id),
+          name: title,
+          episodeCount,
+          score: videoData.score || detail.score || "",
+          year: extractYearFromTimestamp(
+            albumInfo.create_time,
+            detail.create_time,
+            videoData.create_time,
+            cellData.create_time,
+            cell.create_time,
+          ),
+          imageUrl: extractImageUrl(videoData.cover || detail.series_cover),
+        });
+      }
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+function parseSearchCellItems(cell) {
+  if (isAggregateSearchCell(cell)) return parseAggregateSearchCells(cell);
+  const item = parseSearchCell(cell);
+  return item ? [item] : [];
+}
+
+// App 搜索接口被风控拦成空响应时，联想接口仍可用：query_result_v2 的 keyword 即剧集 ID
+function normalizeSuggestSearchItem(item) {
+  if (!item || typeof item !== "object") return null;
+  const videoData = item.video_data && typeof item.video_data === "object" ? item.video_data : {};
+  const seriesId = String(item.keyword || videoData.series_id || "").trim();
+  if (!/^\d{6,}$/.test(seriesId)) return null;
+  if (isCollectionSearchEntry(item, videoData)) return null;
+  const name = String(item.name || videoData.title || "").replace(/<[^>]+>/g, "").trim();
+  if (!name) return null;
+  return {
+    seriesId,
+    name,
+    episodeCount: Number(videoData.episode_cnt) || 0,
+    score: videoData.score || "",
+    year: extractYearFromTimestamp(videoData.create_time),
+    imageUrl: extractImageUrl(videoData.cover || videoData.horiz_cover),
+  };
+}
+
+// 联想接口每次固定返回约 10 条且无翻页，系列剧的季会漏掉。
+// 只有原标题去掉季号后仍等于搜索词的多季候选才算同系列，避免把外传、衍生剧当成缺季。
+const MAX_SUGGEST_EXPANSION_QUERIES = 2;
+
+function getSuggestSeasonSiblings(candidates, keyword) {
+  const queryKey = normalizeTitleForMatch(keyword);
+  if (!queryKey) return [];
+  const seasonMarker = /(?:season|s|第)\s*[0-9一二三四五六七八九十百]+\s*(?:季|期|部(?!分))?/i;
+  const siblingTitles = new Set();
+  let seasonalCount = 0;
+  for (const candidate of candidates) {
+    const marker = candidate.name.match(seasonMarker);
+    if (!marker) continue;
+    const baseKey = normalizeTitleForMatch(candidate.name.replace(new RegExp(seasonMarker.source, "gi"), ""));
+    if (baseKey !== queryKey) continue;
+    seasonalCount++;
+    // 保留冒号等分隔符样式：同名不同剧场版会用「剧名：第N季」与「剧名第N季」两套写法
+    siblingTitles.add(candidate.name.slice(0, marker.index).replace(/\s+$/, ""));
+  }
+  if (seasonalCount < 2) return [];
+  return [...siblingTitles]
+    .filter((base) => normalizeTitleForMatch(base) === queryKey)
+    .sort((left, right) => Number(left !== keyword) - Number(right !== keyword) || left.length - right.length)
+    .slice(0, MAX_SUGGEST_EXPANSION_QUERIES)
+    .map((base) => `${base}第`);
+}
+
+function appendSuggestItems(results, seen, payload) {
+  const list = payload && payload.data && Array.isArray(payload.data.query_result_v2)
+    ? payload.data.query_result_v2
+    : [];
+  let added = 0;
+  for (const item of list) {
+    if (results.length >= MAX_SEARCH_ITEMS) break;
+    const candidate = normalizeSuggestSearchItem(item);
+    if (!candidate || seen.has(candidate.seriesId)) continue;
+    seen.add(candidate.seriesId);
+    results.push(candidate);
+    added++;
+  }
+  return added;
 }
 
 function parseDanmuResponse(payload) {
@@ -1239,10 +1392,12 @@ export default class HongguoSource extends BaseSource {
           const tab = tabs[0];
           const data = tab.data || [];
           for (const cell of data) {
-            const item = parseSearchCell(cell);
-            if (!item || seen.has(item.seriesId)) continue;
-            seen.add(item.seriesId);
-            results.push(item);
+            for (const item of parseSearchCellItems(cell)) {
+              if (!item || seen.has(item.seriesId)) continue;
+              seen.add(item.seriesId);
+              results.push(item);
+              if (results.length >= MAX_SEARCH_ITEMS) break;
+            }
             if (results.length >= MAX_SEARCH_ITEMS) break;
           }
           offset = tab.next_offset == null ? offset : tab.next_offset;
@@ -1259,6 +1414,31 @@ export default class HongguoSource extends BaseSource {
         return results;
       }
     } catch (error) { log("warn", `[Hongguo] app search unavailable: ${error.message}`); }
+    try {
+      // App 搜索接口返回空响应时联想接口通常仍可用，用剧集 ID 列表兜底，集数交给详情接口补全
+      const results = [];
+      const seen = new Set();
+      const payload = await this.request("GET", "/reading/bookapi/search/suggest/v", {
+        extraQuery: { query: keyword },
+      });
+      appendSuggestItems(results, seen, payload);
+      if (results.length) {
+        // 联想接口单次只给约 10 条，多季短剧会漏季；确认是同系列后再用「剧名第」补查
+        const extraQueries = getSuggestSeasonSiblings(results, keyword);
+        const extraPayloads = await Promise.allSettled(extraQueries.map((query) => this.request(
+          "GET", "/reading/bookapi/search/suggest/v", { extraQuery: { query } },
+        )));
+        for (const [index, extra] of extraPayloads.entries()) {
+          if (extra.status === "rejected") {
+            log("warn", `[Hongguo] 补查联想关键词失败 ${extraQueries[index]}: ${extra.reason && extra.reason.message}`);
+            continue;
+          }
+          appendSuggestItems(results, seen, extra.value);
+        }
+        log("info", `[Hongguo] 联想搜索兜底找到 ${results.length} 个结果`);
+        return results;
+      }
+    } catch (error) { log("warn", `[Hongguo] suggest search unavailable: ${error.message}`); }
     try {
       // 官网搜索接口已纳入风控，仅作为 App 搜索无结果时的兜底
       const results = [];
@@ -1500,8 +1680,11 @@ export default class HongguoSource extends BaseSource {
     if (!Array.isArray(sourceAnimes)) return [];
     const transformed = [];
     const filtered = sourceAnimes.filter((item) => titleMatches(item.name, queryTitle, querySeason));
-    for (const anime of filtered) {
-      const details = await this.getEpisodes(anime.seriesId, anime.episodeCount);
+    // 详情并发获取，任一部失败仍按原语义整体失败；卡片组装保持原始候选顺序
+    const detailsList = await mapWithConcurrency(filtered, DETAIL_CONCURRENCY,
+      (anime) => this.getEpisodes(anime.seriesId, anime.episodeCount));
+    for (const [index, anime] of filtered.entries()) {
+      const details = detailsList[index];
       const episodes = details.episodes;
       const links = globals.hongguoMergeAllEpisodes && episodes.length
         ? [{
