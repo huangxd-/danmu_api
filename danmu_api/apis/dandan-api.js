@@ -20,9 +20,11 @@ import {
   getDanAnyDualTrackSession,
   registerDualTrackFullBuilder,
   replayDirectDanAnyCalls,
+  resolveEffectiveDanAnyMode,
   runWithDanAnyDualTrack,
   runWithDanAnyMode,
   scheduleDanAnyBackgroundTask,
+  shouldAllowBackgroundFullUpgrade,
 } from "../utils/dan-any.js";
 import {
   getCommentCacheStateWithL2,
@@ -199,7 +201,7 @@ async function runSingleFlightCommentFetch(flightKey, fetchFn) {
 }
 
 async function runCommentFetchWithConfiguredMode(fetchFn) {
-  const mode = globals.danAnyMode || 'dual';
+  const mode = resolveEffectiveDanAnyMode(globals.danAnyMode);
   if (mode === 'full') {
     return { result: await runWithDanAnyMode('full', fetchFn), session: null, mode };
   }
@@ -214,7 +216,17 @@ function scheduleDirectFullCachePersist(cacheKey, comments) {
   if (!cacheKey || !Array.isArray(comments) || !isCommentCacheReusable(comments.length)) return;
   scheduleDanAnyBackgroundTask(`persist:${cacheKey}`, async () => {
     await writePersistedCommentCache(cacheKey, comments);
-  });
+  }, { checkMemoryPressure: false });
+}
+
+function canRunBackgroundFullUpgrade(danmus, fetchMode, dualTrackSession) {
+  if (fetchMode !== 'dual' || typeof dualTrackSession?.fullBuilder !== 'function') return false;
+  if (!isCommentCacheReusable(danmus.length)) return false;
+  const explicitlyForcedDual = globals.danAnyMode === 'dual';
+  if (!explicitlyForcedDual && !shouldAllowBackgroundFullUpgrade(danmus.length)) {
+    return false;
+  }
+  return true;
 }
 
 function scheduleCommentFullUpgrade({
@@ -4846,9 +4858,7 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
     if (!Array.isArray(danmus)) danmus = [];
     if (!usedStaleFallback && !sharedFlight && danmus.length > 0) {
       if (isCommentCacheReusable(danmus.length) || !staleComments) {
-        canUpgrade = fetchMode === 'dual'
-          && typeof dualTrackSession?.fullBuilder === 'function'
-          && isCommentCacheReusable(danmus.length);
+        canUpgrade = canRunBackgroundFullUpgrade(danmus, fetchMode, dualTrackSession);
         const cacheTier = (canUpgrade || fetchMode === 'lite') ? 'lite' : 'full';
         cacheGeneration = setCommentCache(cacheKey, danmus, { tier: cacheTier });
       }
@@ -5159,9 +5169,7 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
     let cacheGeneration = null;
     if (!segmentFlag && !usedStaleFallback && !sharedFlight && Array.isArray(danmus) && danmus.length > 0) {
       if (isCommentCacheReusable(danmus.length) || !staleComments) {
-        canUpgrade = fetchMode === 'dual'
-          && typeof dualTrackSession?.fullBuilder === 'function'
-          && isCommentCacheReusable(danmus.length);
+        canUpgrade = canRunBackgroundFullUpgrade(danmus, fetchMode, dualTrackSession);
         const cacheTier = (canUpgrade || fetchMode === 'lite') ? 'lite' : 'full';
         cacheGeneration = setCommentCache(cacheKey, danmus, { tier: cacheTier });
       }
@@ -5390,9 +5398,7 @@ export async function getSegmentComment(segment, queryFormat) {
     let cacheGeneration = null;
     if (!usedStaleFallback && !sharedFlight && danmus.length > 0) {
       if (isCommentCacheReusable(danmus.length) || !staleComments) {
-        canUpgrade = fetchMode === 'dual'
-          && typeof dualTrackSession?.fullBuilder === 'function'
-          && isCommentCacheReusable(danmus.length);
+        canUpgrade = canRunBackgroundFullUpgrade(danmus, fetchMode, dualTrackSession);
         const cacheTier = (canUpgrade || fetchMode === 'lite') ? 'lite' : 'full';
         cacheGeneration = setCommentCache(cacheKey, danmus, { tier: cacheTier });
       }

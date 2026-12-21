@@ -3,7 +3,12 @@ import { recordConfigEffect } from './pipeline-trace.js';
 import { log } from './log-util.js'
 import { binResponse, jsonResponse, xmlResponse } from "./http-util.js";
 import { simplized, traditionalized } from './zh-util.js';
-import { convertDanAny, scheduleDanAnyBackgroundTask } from './dan-any.js';
+import {
+  convertDanAny,
+  resolveEffectiveDanAnyMode,
+  scheduleDanAnyBackgroundTask,
+  shouldAllowBackgroundFullUpgrade,
+} from './dan-any.js';
 import { applyDanmuWatermarks, resolveWatermarkConfig } from './watermark-util.js';
 import {
   buildFormatCacheKey,
@@ -828,11 +833,13 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
     && Array.isArray(watermarkedData?.comments);
 
   if (canUseFormatCache) {
-    const engineSetting = globals.danAnyMode || 'dual';
+    const engineSetting = resolveEffectiveDanAnyMode(globals.danAnyMode);
+    const allowBgFormatUpgrade = engineSetting === 'dual'
+      && (globals.danAnyMode === 'dual' || shouldAllowBackgroundFullUpgrade(watermarkedData.comments.length));
     const formatCacheKey = buildFormatCacheKey(format, globals.envs);
     const cached = await getFormattedCommentCacheWithL2(cacheKey, formatCacheKey);
     if (cached) {
-      if (engineSetting === 'dual' && cached.tier === 'lite' && cached.commentTier === 'full' && !context.skipFormatUpgrade) {
+      if (allowBgFormatUpgrade && cached.tier === 'lite' && cached.commentTier === 'full' && !context.skipFormatUpgrade) {
         const entry = getCommentCacheEntry(cacheKey);
         if (entry) {
           scheduleFormattedCacheUpgrade(
@@ -873,8 +880,8 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
         if (stored && formatTier === 'full') {
           scheduleDanAnyBackgroundTask(`persist-fmt:${cacheKey}:${formatCacheKey}`, async () => {
             await writePersistedFormattedCache(cacheKey, formatCacheKey, converted);
-          });
-        } else if (engineSetting === 'dual' && !context.skipFormatUpgrade && entry.tier === 'full') {
+          }, { checkMemoryPressure: false });
+        } else if (allowBgFormatUpgrade && !context.skipFormatUpgrade && entry.tier === 'full') {
           scheduleFormattedCacheUpgrade(
             cacheKey,
             formatCacheKey,
@@ -889,7 +896,7 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
     return buildConvertedResponse(converted, watermarkedData);
   }
 
-  const engineSetting = globals.danAnyMode || 'dual';
+  const engineSetting = resolveEffectiveDanAnyMode(globals.danAnyMode);
   const mode = context.danAnyMode || (engineSetting === 'lite' ? 'lite' : engineSetting === 'full' ? 'full' : (cacheKey ? 'lite' : 'full'));
   let converted;
   try {

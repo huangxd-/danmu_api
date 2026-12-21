@@ -755,8 +755,8 @@ export class Envs {
       'DANMU_WATERMARK_INTERVAL': { category: 'danmu', type: 'number', min: 30, max: 1800, description: '水印注入间隔（秒），默认 300，范围 30-1800；每次会加入少量随机抖动', accessor: 'danmuWatermarkInterval' },
       'DANMU_OFFSET': { category: 'danmu', type: 'text', sources: this.ALLOWED_SOURCES, description: '弹幕时间偏移配置，格式：剧名:秒 或 剧名/季:秒 或 剧名/季/集:秒，支持指定来源：剧名@来源:秒 或 剧名/季@来源1&来源2:秒，多条用逗号分隔，正数表示弹幕延后（向右），负数表示弹幕提前（向左）。支持百分比模式：在路径或来源末尾追加 %，如 东方/S03/E02@tencent%:11，按公式 原时间 * (视频时长 + 偏移秒数) / 视频时长 缩放全部弹幕时间。示例：overlord/S01:90,re-zero/S02@bilibili:120,re-zero/S02/E03@dandan&bilibili:10,东方/S03/E02@tencent%:11', accessor: 'danmuOffset' },
       'HONGGUO_MERGE_ALL_EPISODES': { category: 'danmu', type: 'boolean', description: '红果短剧合并全集弹幕，默认关闭。启用后保留真实集数，管理页获取全集前会确认并使用分片请求。', accessor: 'hongguoMergeAllEpisodes' },
-      'DAN_ANY_MODE': { category: 'danmu', type: 'select', options: ['dual', 'lite', 'full'], description: 'dan-any 解析与转换模式：dual（默认，前台轻量极速返回并在后台全量计算后热切换缓存）、lite（仅轻量引擎，延迟最低）、full（直接全量引擎，无损归档与完整插件链）', accessor: 'danAnyMode' },
-      'DAN_ANY_BACKEND': { category: 'danmu', type: 'select', options: ['auto', 'wasm', 'js'], description: 'dan-any 计算后端：auto（默认，按任务类型与 WasmGC 能力自动选最优后端）、wasm（优先 WebAssembly）、js（强制纯 JS 后端）', accessor: 'danAnyBackend' },
+      'DAN_ANY_MODE': { category: 'danmu', type: 'select', options: ['auto', 'dual', 'lite', 'full'], description: 'dan-any 解析与转换模式：auto（默认，按设备内存/CPU 自动选择：低配 ≤1GB 仅跑轻量引擎防 OOM，中高配启用双线热升级）、dual（强制前台轻量 + 后台全量热切换）、lite（仅轻量引擎，内存与延迟最低）、full（直接全量引擎）', accessor: 'danAnyMode' },
+      'DAN_ANY_BACKEND': { category: 'danmu', type: 'select', options: ['auto', 'wasm', 'js'], description: 'dan-any 计算后端：auto（默认，按设备内存水位、任务类型与 WasmGC 能力自动选最优后端，低内存环境不预热 WASM 防 OOM）、wasm（优先 WebAssembly）、js（强制纯 JS 后端）', accessor: 'danAnyBackend' },
       'DAN_ANY_NATIVE_DOWNGRADE': { category: 'danmu', type: 'select', options: ['raw_text', 'drop', 'off'], description: 'dan-any 高级弹幕（如 B 站 mode 7/BAS）降级策略：raw_text（默认，优先提取展示正文，无法解析的可打印文本保留原文）、drop（仅保留成功提取正文的记录，丢弃无法解析的高级弹幕）、off（关闭降级插件）', accessor: 'danAnyNativeDowngrade' },
       'DAN_ANY_EXPORT_EMBED': { category: 'danmu', type: 'select', options: ['default', 'embed', 'lossy', 'none'], description: 'dan-any 平台格式导出元数据模式：default（沿用适配器默认）、embed（嵌入无损还原元数据）、lossy（仅保留有损扩展）、none（纯净原生导出，不附带 dan_any 扩展字段）', accessor: 'danAnyExportEmbed' },
       'DANMU_OUTPUT_FORMAT': { category: 'danmu', type: 'select', options: ['json', 'xml', 'ass', ...danAnyFormats], description: '弹幕输出格式，默认json', accessor: 'danmuOutputFormat' },
@@ -856,8 +856,8 @@ export class Envs {
       commentCachePersist: this.get('COMMENT_CACHE_PERSIST', true, 'boolean'), // 弹幕与全量格式二级持久化开关（默认 true）
       hongguoMergeAllEpisodes: this.get('HONGGUO_MERGE_ALL_EPISODES', false, 'boolean'), // 红果短剧是否合并全集弹幕（默认 false）
       danAnyMode: (() => {
-        const value = this.get('DAN_ANY_MODE', 'dual', 'string').trim().toLowerCase();
-        return ['dual', 'lite', 'full'].includes(value) ? value : 'dual';
+        const value = this.get('DAN_ANY_MODE', 'auto', 'string').trim().toLowerCase();
+        return ['auto', 'dual', 'lite', 'full'].includes(value) ? value : 'auto';
       })(),
       danAnyBackend: (() => {
         const value = this.get('DAN_ANY_BACKEND', 'auto', 'string').trim().toLowerCase();

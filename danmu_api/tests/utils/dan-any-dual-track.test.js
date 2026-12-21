@@ -15,9 +15,13 @@ import {
   convertDanAny,
   danAnyFormatCatalog,
   importSourceDanAny,
+  resolveEffectiveDanAnyMode,
   scheduleDanAnyBackgroundTask,
   selectDanAnyBackend,
   setDanAnyBackendForTest,
+  setHostResourceProfileForTest,
+  setMemoryUsageForTest,
+  shouldAllowBackgroundFullUpgrade,
   waitForPendingDanAnyUpgrades,
 } from '../../utils/dan-any.js';
 import { resolveCommentCacheKey } from '../../apis/dandan-api.js';
@@ -429,7 +433,7 @@ test('前端开放配置项 DAN_ANY_MODE / DAN_ANY_BACKEND / DAN_ANY_NATIVE_DOWN
     DAN_ANY_NATIVE_DOWNGRADE: 'invalid',
     DAN_ANY_EXPORT_EMBED: 'invalid',
   });
-  assert.equal(Globals.envs.danAnyMode, 'dual');
+  assert.equal(Globals.envs.danAnyMode, 'auto');
   assert.equal(Globals.envs.danAnyBackend, 'auto');
   assert.equal(Globals.envs.danAnyNativeDowngrade, 'raw_text');
   assert.equal(Globals.envs.danAnyExportEmbed, 'default');
@@ -488,4 +492,88 @@ test('前端开放配置项 DAN_ANY_MODE / DAN_ANY_BACKEND / DAN_ANY_NATIVE_DOWN
   const fullBody = await fullRes.json();
   assert.equal(fullBody.comments[0].p, '6.00,1,65280,[maiduidui]');
   assert.equal(getCommentCacheEntry(resolveCommentCacheKey(fullUrl))?.tier, 'full');
+});
+
+test('低内存/低配设备自动收敛为 Lite + JS 不预热 WASM，高内存水位熔断跳过后台全量任务且串行队列有界防 OOM', async context => {
+  resetSearchState();
+  clearPendingDanAnyUpgrades();
+  context.after(async () => {
+    setHostResourceProfileForTest(null);
+    setMemoryUsageForTest(null);
+    setDanAnyBackendForTest('auto');
+    await waitForPendingDanAnyUpgrades();
+    resetSearchState();
+  });
+
+  const constrained512 = { tier: 'constrained', memoryLimitMB: 512, cpuCount: 1, runtime: 'node' };
+  const constrained1024 = { tier: 'constrained', memoryLimitMB: 1024, cpuCount: 2, runtime: 'node' };
+  const balanced2048 = { tier: 'balanced', memoryLimitMB: 2048, cpuCount: 2, runtime: 'node' };
+  const high8192 = { tier: 'high', memoryLimitMB: 8192, cpuCount: 8, runtime: 'node' };
+
+  // 1. 低配设备（≤1024MB / 单核）：auto 模式降级为 lite，auto 后端一律选 js（不预热任何 WASM）
+  assert.equal(resolveEffectiveDanAnyMode('auto', constrained512), 'lite');
+  assert.equal(resolveEffectiveDanAnyMode('auto', constrained1024), 'lite');
+  assert.equal(resolveEffectiveDanAnyMode('auto', balanced2048), 'dual');
+  assert.equal(resolveEffectiveDanAnyMode('auto', high8192), 'dual');
+  assert.equal(resolveEffectiveDanAnyMode('dual', constrained512), 'dual', '显式指定模式保留覆盖权');
+
+  for (const profile of [constrained512, constrained1024]) {
+    assert.equal(selectDanAnyBackend({ engine: 'full', op: 'import', capability: 'wasm-gc', hostProfile: profile }), 'js');
+    assert.equal(selectDanAnyBackend({ engine: 'lite', op: 'import', adapterId: 'dan_any.adapter.bili-pb', capability: 'wasm-gc', hostProfile: profile }), 'js');
+    assert.equal(selectDanAnyBackend({ engine: 'lite', op: 'export', adapterId: 'dan_any.adapter.generic-ass', capability: 'wasm-gc', hostProfile: profile }), 'js');
+    assert.equal(shouldAllowBackgroundFullUpgrade(100, profile), false);
+  }
+
+  // 2. 中配设备（2GB）：不支持 WasmGC 时 Lite 不额外预热线性 WASM；超 15000 条或 RSS ≥ 60% 跳过后台 Full
+  assert.equal(selectDanAnyBackend({ engine: 'lite', op: 'export', adapterId: 'dan_any.adapter.generic-ass', capability: 'wasm-linear', hostProfile: balanced2048 }), 'js');
+  assert.equal(selectDanAnyBackend({ engine: 'lite', op: 'export', adapterId: 'dan_any.adapter.generic-ass', capability: 'wasm-gc', hostProfile: balanced2048 }), 'wasm');
+  setMemoryUsageForTest(() => ({ rss: 400 * 1024 * 1024 }));
+  assert.equal(shouldAllowBackgroundFullUpgrade(1000, balanced2048), true);
+  assert.equal(shouldAllowBackgroundFullUpgrade(20000, balanced2048), false);
+
+  // 3. RSS 水位熔断：高配机器当前 RSS ≥ 70% 时禁止新 Full WASM 与后台 Full 升级
+  setHostResourceProfileForTest(high8192);
+  setMemoryUsageForTest(() => ({ rss: 6000 * 1024 * 1024 }));
+  assert.equal(selectDanAnyBackend({ engine: 'full', op: 'import', capability: 'wasm-gc', hostProfile: high8192 }), 'js');
+  assert.equal(shouldAllowBackgroundFullUpgrade(100, high8192), false);
+
+  let skippedRan = false;
+  scheduleDanAnyBackgroundTask('pressure:skip', async () => { skippedRan = true; });
+  await waitForPendingDanAnyUpgrades();
+  assert.equal(skippedRan, false, '内存水位超限时后台全量任务应自动熔断跳过');
+
+  // 4. 恢复正常水位：验证后台任务严格串行执行（峰值并发 = 1）
+  setMemoryUsageForTest(() => ({ rss: 150 * 1024 * 1024 }));
+  let active = 0;
+  let maxActive = 0;
+  const order = [];
+  for (let i = 1; i <= 3; i++) {
+    scheduleDanAnyBackgroundTask(`serial:${i}`, async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise(resolve => setTimeout(resolve, 10));
+      order.push(i);
+      active -= 1;
+    });
+  }
+  await waitForPendingDanAnyUpgrades();
+  assert.equal(maxActive, 1, '后台全量任务必须严格串行执行，避免多任务叠加触发峰值 OOM');
+  assert.deepEqual(order, [1, 2, 3]);
+
+  // 5. 低配容器端到端：DAN_ANY_MODE=auto 时不启动后台全量升级，保持 lite-js 低内存路径
+  setHostResourceProfileForTest(constrained1024);
+  context.mock.method(MaiduiduiSource.prototype, 'getEpisodeDanmu', async () => [
+    { uuid: 'm1', times: 6.5, color: '#00ff00', colorList: ['#00ff00', '#0000ff'], barrageUuid: 1, content: '低配设备弹幕', likeNum: 4 },
+  ]);
+  const lowMemUrl = 'https://www.mddcloud.com.cn/detail/constrained-1';
+  const lowMemRes = await handleRequestWithTrace(
+    new MockRequest(`${urlPrefix}/api/v2/comment?url=${encodeURIComponent(lowMemUrl)}&format=json`),
+    { LOG_LEVEL: 'error', RATE_LIMIT_MAX_REQUESTS: '0', COMMENT_CACHE_MIN_COUNT: '0', LOCAL_CACHE_ENABLED: 'false', DAN_ANY_MODE: 'auto', CONVERT_COLOR: 'default' },
+    'node',
+    'lowmem-ip',
+  );
+  const lowMemBody = await lowMemRes.json();
+  assert.equal(lowMemBody.comments[0].p, '6.50,1,65280,[maiduidui]');
+  await waitForPendingDanAnyUpgrades();
+  assert.equal(getCommentCacheEntry(resolveCommentCacheKey(lowMemUrl))?.tier, 'lite', '低内存容器默认不触发后台 Full 升级');
 });

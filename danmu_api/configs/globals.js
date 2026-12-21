@@ -64,6 +64,7 @@ export const Globals = {
     this.env = env;
     this.envs = Envs.load(this.env);
     configureDanAny({
+      mode: this.envs.danAnyMode,
       backend: this.envs.danAnyBackend,
       nativeDowngrade: this.envs.danAnyNativeDowngrade,
       exportEmbed: this.envs.danAnyExportEmbed,
@@ -80,6 +81,7 @@ export const Globals = {
   reInit() {
     this.envs = Envs.load(this.env);
     configureDanAny({
+      mode: this.envs.danAnyMode,
       backend: this.envs.danAnyBackend,
       nativeDowngrade: this.envs.danAnyNativeDowngrade,
       exportEmbed: this.envs.danAnyExportEmbed,

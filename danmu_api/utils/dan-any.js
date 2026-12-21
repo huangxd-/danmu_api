@@ -119,8 +119,21 @@ const danAnySessionStorage = new AsyncLocalStorage();
 const lifecycleContextStorage = new AsyncLocalStorage();
 const pendingBackgroundTasks = new Map();
 const pendingBackgroundTimers = new Set();
+const backgroundTaskQueue = [];
+let backgroundTaskRunning = false;
+
+const MiB = 1024 * 1024;
+const LOW_MEMORY_LIMIT_MB = 1024;
+const BALANCED_MEMORY_LIMIT_MB = 2048;
+const MAX_BACKGROUND_QUEUE_SIZE = 4;
+const DEFAULT_RSS_PRESSURE_RATIO = 0.7;
+const BALANCED_MAX_FULL_COMMENTS = 15000;
 
 let testBackendOverride = null;
+let testHostProfileOverride = null;
+let testMemoryUsageOverride = null;
+let cachedHostProfile = null;
+let configuredMode = 'auto';
 let configuredBackend = 'auto';
 let configuredNativeDowngrade = 'raw_text';
 let configuredExportEmbed = 'default';
@@ -134,11 +147,123 @@ function effectivePreferredBackend() {
   return testBackendOverride ?? configuredBackend;
 }
 
+function readCgroupMemoryLimitBytes() {
+  const proc = globalThis.process;
+  if (typeof proc?.getBuiltinModule !== 'function') return null;
+  try {
+    const fs = proc.getBuiltinModule('node:fs');
+    for (const filePath of ['/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory/memory.limit_in_bytes']) {
+      if (!fs.existsSync(filePath)) continue;
+      const raw = String(fs.readFileSync(filePath, 'utf8')).trim();
+      if (!raw || raw === 'max') continue;
+      const bytes = Number(raw);
+      // Linux cgroup v1 无限制时常为 ~9e18，大于 1 PiB 视为未设置上限
+      if (Number.isFinite(bytes) && bytes >= 64 * MiB && bytes < 1024 * 1024 * 1024 * MiB) {
+        return bytes;
+      }
+    }
+  } catch {}
+  return null;
+}
+
+function detectHostResourceProfileUncached() {
+  if (globalThis.navigator?.userAgent === 'Cloudflare-Workers') {
+    return { tier: 'constrained', memoryLimitMB: 128, cpuCount: 1, runtime: 'workers' };
+  }
+  const proc = globalThis.process;
+  if (typeof proc?.versions?.node !== 'string') {
+    return { tier: 'constrained', memoryLimitMB: 256, cpuCount: 1, runtime: 'edge' };
+  }
+
+  let totalMemBytes = null;
+  let cpuCount = 1;
+  if (typeof proc.getBuiltinModule === 'function') {
+    try {
+      const os = proc.getBuiltinModule('node:os');
+      totalMemBytes = os.totalmem();
+      cpuCount = typeof os.availableParallelism === 'function'
+        ? os.availableParallelism()
+        : (Array.isArray(os.cpus?.()) ? os.cpus().length : 1);
+    } catch {}
+  }
+
+  const cgroupBytes = readCgroupMemoryLimitBytes();
+  let effectiveBytes = totalMemBytes;
+  if (cgroupBytes !== null) {
+    effectiveBytes = effectiveBytes !== null ? Math.min(effectiveBytes, cgroupBytes) : cgroupBytes;
+  }
+
+  if (typeof proc.getBuiltinModule === 'function') {
+    try {
+      const v8 = proc.getBuiltinModule('node:v8');
+      const heapLimit = v8.getHeapStatistics?.()?.heap_size_limit;
+      if (Number.isFinite(heapLimit) && heapLimit > 0 && effectiveBytes === null) {
+        effectiveBytes = heapLimit;
+      }
+    } catch {}
+  }
+
+  const memoryLimitMB = effectiveBytes !== null ? Math.round(effectiveBytes / MiB) : 512;
+  const tier = (memoryLimitMB <= LOW_MEMORY_LIMIT_MB || cpuCount <= 1)
+    ? 'constrained'
+    : (memoryLimitMB <= BALANCED_MEMORY_LIMIT_MB || cpuCount <= 2)
+      ? 'balanced'
+      : 'high';
+
+  return { tier, memoryLimitMB, cpuCount, runtime: 'node' };
+}
+
+export function getHostResourceProfile() {
+  if (testHostProfileOverride) return testHostProfileOverride;
+  if (!cachedHostProfile) {
+    cachedHostProfile = detectHostResourceProfileUncached();
+  }
+  return cachedHostProfile;
+}
+
+export function setHostResourceProfileForTest(profile = null) {
+  testHostProfileOverride = profile;
+}
+
+export function setMemoryUsageForTest(fn = null) {
+  testMemoryUsageOverride = fn;
+}
+
+export function isMemoryUnderPressure(profile = getHostResourceProfile(), thresholdRatio = DEFAULT_RSS_PRESSURE_RATIO) {
+  const memFn = testMemoryUsageOverride || (typeof process !== 'undefined' && typeof process.memoryUsage === 'function' ? () => process.memoryUsage() : null);
+  if (!memFn || !profile?.memoryLimitMB) return false;
+  try {
+    const usage = memFn();
+    const rssMB = (usage?.rss || 0) / MiB;
+    return rssMB >= profile.memoryLimitMB * thresholdRatio;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveEffectiveDanAnyMode(requestedMode = configuredMode, profile = getHostResourceProfile()) {
+  const mode = String(requestedMode || configuredMode || 'auto').toLowerCase();
+  if (mode === 'lite' || mode === 'full' || mode === 'dual') return mode;
+  return profile.tier === 'constrained' ? 'lite' : 'dual';
+}
+
+export function shouldAllowBackgroundFullUpgrade(commentCount = 0, profile = getHostResourceProfile()) {
+  if (profile.tier === 'constrained') return false;
+  if (profile.tier === 'balanced' && commentCount > BALANCED_MAX_FULL_COMMENTS) return false;
+  const ratio = profile.tier === 'balanced' ? 0.6 : DEFAULT_RSS_PRESSURE_RATIO;
+  if (isMemoryUnderPressure(profile, ratio)) return false;
+  return true;
+}
+
 export function configureDanAny({
+  mode,
   backend,
   nativeDowngrade,
   exportEmbed,
 } = {}) {
+  if (mode === 'auto' || mode === 'dual' || mode === 'lite' || mode === 'full') {
+    configuredMode = mode;
+  }
   if (backend === 'auto' || backend === 'wasm' || backend === 'js') {
     configuredBackend = backend;
   }
@@ -192,16 +317,29 @@ export function selectDanAnyBackend({
   adapterId = '',
   isObjectInput = false,
   capability = detectRuntimeWasmCapability(),
+  hostProfile = getHostResourceProfile(),
 } = {}) {
   const preferred = effectivePreferredBackend();
   if (preferred === 'wasm') return 'wasm';
   if (preferred === 'js') return 'js';
 
+  // 低内存/低配设备（≤ 1024 MiB 或单核或 Workers）始终避免预热/加载任何 WASM 模块，防止常驻与峰值 OOM
+  if (hostProfile?.tier === 'constrained') {
+    return 'js';
+  }
+
   if (engine === 'full') {
-    return capability === 'wasm-gc' ? 'wasm' : 'js';
+    // Full WASM 仅在支持 WasmGC 且内存未承压时启用；线性 WASM 内存只涨不还且更慢，走 JS
+    if (capability !== 'wasm-gc') return 'js';
+    return isMemoryUnderPressure(hostProfile) ? 'js' : 'wasm';
   }
 
   if (capability === 'none') return 'js';
+
+  // 中配设备若不支持 WasmGC 或内存偏紧，Lite 侧不额外预热线性 WASM，复用已加载的 Lite JS 省内存
+  if (hostProfile?.tier === 'balanced' && (capability !== 'wasm-gc' || isMemoryUnderPressure(hostProfile, 0.6))) {
+    return 'js';
+  }
 
   if (op === 'import') {
     if (isObjectInput) return 'js';
@@ -480,32 +618,69 @@ export function registerDualTrackFullBuilder(builder) {
   }
 }
 
-export function scheduleDanAnyBackgroundTask(taskKey, taskFn) {
+function drainBackgroundTaskQueue() {
+  if (backgroundTaskRunning || backgroundTaskQueue.length === 0) return;
+  backgroundTaskRunning = true;
+  const item = backgroundTaskQueue.shift();
+
+  const timer = setTimeout(async () => {
+    pendingBackgroundTimers.delete(timer);
+    try {
+      if (item.checkMemoryPressure && isMemoryUnderPressure(getHostResourceProfile(), item.pressureRatio)) {
+        log('warn', `[system] [dan-any] 当前内存水位偏高，跳过后台全量计算 (${item.taskKey})`);
+      } else {
+        await runWithTrace(null, () => runWithDanAnyMode('full', item.taskFn));
+      }
+    } catch (error) {
+      log('warn', `[system] [dan-any] 后台全量计算失败 (${item.taskKey}): ${error?.message || error}`);
+    } finally {
+      if (pendingBackgroundTasks.get(item.taskKey) === item.promise) {
+        pendingBackgroundTasks.delete(item.taskKey);
+      }
+      item.resolve();
+      backgroundTaskRunning = false;
+      drainBackgroundTaskQueue();
+    }
+  }, 0);
+  pendingBackgroundTimers.add(timer);
+}
+
+export function scheduleDanAnyBackgroundTask(taskKey, taskFn, options = {}) {
   if (!taskKey || typeof taskFn !== 'function') return null;
   const existing = pendingBackgroundTasks.get(taskKey);
   if (existing) return existing;
 
-  const lifecycleContext = lifecycleContextStorage.getStore();
-  const promise = (async () => {
-    await new Promise(resolve => {
-      const timer = setTimeout(() => {
-        pendingBackgroundTimers.delete(timer);
-        resolve();
-      }, 0);
-      pendingBackgroundTimers.add(timer);
-    });
-    await runWithTrace(null, () => runWithDanAnyMode('full', taskFn));
-  })()
-    .catch(error => {
-      log('warn', `[system] [dan-any] 后台全量计算失败 (${taskKey}): ${error?.message || error}`);
-    })
-    .finally(() => {
-      if (pendingBackgroundTasks.get(taskKey) === promise) {
-        pendingBackgroundTasks.delete(taskKey);
+  // 有界串行队列：防止高并发下同时堆积多个持有大数组闭包的后台 Full 任务触发 1GB OOM
+  while (backgroundTaskQueue.length >= MAX_BACKGROUND_QUEUE_SIZE) {
+    const dropped = backgroundTaskQueue.shift();
+    if (dropped) {
+      if (pendingBackgroundTasks.get(dropped.taskKey) === dropped.promise) {
+        pendingBackgroundTasks.delete(dropped.taskKey);
       }
-    });
+      dropped.resolve();
+    }
+  }
+
+  const lifecycleContext = lifecycleContextStorage.getStore();
+  let resolveTask;
+  const promise = new Promise(resolve => {
+    resolveTask = resolve;
+  });
+
+  const profile = getHostResourceProfile();
+  const entry = {
+    taskKey,
+    taskFn,
+    promise,
+    resolve: resolveTask,
+    checkMemoryPressure: options.checkMemoryPressure !== false,
+    pressureRatio: options.pressureRatio ?? (profile.tier === 'balanced' ? 0.6 : DEFAULT_RSS_PRESSURE_RATIO),
+  };
 
   pendingBackgroundTasks.set(taskKey, promise);
+  backgroundTaskQueue.push(entry);
+  drainBackgroundTaskQueue();
+
   if (typeof lifecycleContext?.waitUntil === 'function') {
     try {
       lifecycleContext.waitUntil(promise);
@@ -527,6 +702,11 @@ export function clearPendingDanAnyUpgrades() {
     clearTimeout(timer);
   }
   pendingBackgroundTimers.clear();
+  while (backgroundTaskQueue.length > 0) {
+    const dropped = backgroundTaskQueue.shift();
+    dropped?.resolve?.();
+  }
+  backgroundTaskRunning = false;
   pendingBackgroundTasks.clear();
 }
 

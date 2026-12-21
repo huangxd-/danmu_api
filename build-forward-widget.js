@@ -14,6 +14,10 @@ const optionalModules = {
     export function getDanAnyBackend() { return null; }
     export function selectDanAnyBackend() { return 'js'; }
     export function configureDanAny() {}
+    export function getHostResourceProfile() { return { tier: 'constrained', memoryLimitMB: 128, cpuCount: 1, runtime: 'forward' }; }
+    export function resolveEffectiveDanAnyMode() { return 'lite'; }
+    export function shouldAllowBackgroundFullUpgrade() { return false; }
+    export function isMemoryUnderPressure() { return false; }
     export function getActiveDanAnyMode() { return null; }
     export function getDanAnyDualTrackSession() { return null; }
     export function runWithLifecycleContext(ctx, fn) { return fn(); }
