@@ -2,13 +2,13 @@ import { globals } from '../configs/globals.js';
 import { recordConfigEffect } from './pipeline-trace.js';
 import { log } from './log-util.js'
 import { binResponse, jsonResponse, xmlResponse } from "./http-util.js";
-import { simplized, traditionalized } from './zh-util.js';
 import {
   convertDanAny,
   resolveEffectiveDanAnyMode,
   scheduleDanAnyBackgroundTask,
   shouldAllowBackgroundFullUpgrade,
 } from './dan-any.js';
+import { processCommentsLite, readSourceTag, convertDanmuScriptText } from './dan-any-process.js';
 import { applyDanmuWatermarks, resolveWatermarkConfig } from './watermark-util.js';
 import {
   buildFormatCacheKey,
@@ -476,11 +476,12 @@ export function convertToDanmakuJson(contents, platform) {
   }
 
   // 文本字段归一化为 m 后统一转换，确保所有来源及输入格式行为一致。
-  const textConverter = globals.danmuSimplifiedTraditional === 'simplified'
-    ? simplized
-    : globals.danmuSimplifiedTraditional === 'traditional'
-      ? traditionalized
-      : null;
+  const scriptDirection = globals.danmuSimplifiedTraditional === 'simplified'
+    ? 'simplified'
+    : globals.danmuSimplifiedTraditional === 'traditional' ? 'traditional' : null;
+  const textConverter = scriptDirection
+    ? (value) => convertDanmuScriptText(value, scriptDirection)
+    : null;
 
   if (textConverter) {
     danmus = danmus.map(danmu => ({
@@ -499,184 +500,70 @@ export function convertToDanmakuJson(contents, platform) {
   }
 
   // =====================
-  // 屏蔽词过滤（含生效诊断日志）
+  // 弹幕处理：屏蔽词、去重聚合、点赞角标、数量上限、展示变换
+  // 核心算子由 dan-any Lite processLiteWithReport 提供，此处仅做配置映射与诊断记录
   // =====================
-  // 解析屏蔽词：支持 /regex/、/regex/flags 及纯文本词，兼容中英文逗号及空格分隔
-  const blockedSegments = splitBlockedWords(globals.blockedWords);
-  const regexArray = blockedSegments.map(parseBlockedWord);
+  const beforeProcessing = danmus;
+  const isMultiSource = new Set(beforeProcessing.map(item => readSourceTag(item))).size > 1;
+  const { comments: processedDanmus, report } = processCommentsLite(beforeProcessing, globals.envs, { isMultiSource });
+  danmus = processedDanmus;
 
-  // [诊断1] 解析阶段：确认规则是否正确加载
-  if (regexArray.length === 0) {
-    if (globals.blockedWords && globals.blockedWords.trim() !== '') {
-      log("warn", `[system] [danmu] [blocked-words] ❌ 已配置屏蔽词但未解析出有效规则，本次不会过滤任何弹幕！原始配置: ${JSON.stringify(globals.blockedWords)}`);
-    } else {
-      log("info", `[system] [danmu] [blocked-words] 未配置屏蔽词(BLOCKED_WORDS 为空)，跳过过滤`);
-    }
-  } else {
-    log("info", `[system] [danmu] [blocked-words] 规则解析成功: 共 ${regexArray.length} 条 [ ${regexArray.map(r => r.toString()).join(' , ')} ]`);
+  const removedCount = report?.filteredCount ?? (beforeProcessing.length - danmus.length);
+  const blockedSamples = (report?.blacklistHits ?? [])
+    .filter(hit => hit.hitCount > 0)
+    .slice(0, 3)
+    .map(hit => `「${hit.pattern}」 ×${hit.hitCount}`);
+  if (removedCount > 0) {
+    log("info", `[system] [danmu] [blocked-words] ✅ 屏蔽词已生效: 拦截 ${removedCount}/${beforeProcessing.length} 条弹幕`);
+    if (blockedSamples.length) log("info", `[system] [danmu] [blocked-words] 拦截示例(最多3条): ${blockedSamples.join(' | ')}`);
   }
-
-  // 过滤列表（统计每条规则命中次数与拦截样本）
-  const ruleHitCounts = new Array(regexArray.length).fill(0);
-  const blockedSamples = [];
-  const filteredDanmus = danmus.filter(item => {
-    for (let i = 0; i < regexArray.length; i++) {
-      if (regexArray[i].test(item.m)) { // 针对 `m` 字段进行匹配
-        ruleHitCounts[i]++;
-        if (blockedSamples.length < 3) {
-          blockedSamples.push(`「${String(item.m).slice(0, 30)}」← ${regexArray[i].toString()}`);
-        }
-        return false;
-      }
-    }
-    return true;
-  });
-
-  // [诊断2] 过滤阶段：明确判定屏蔽词是否生效
-  const removedCount = danmus.length - filteredDanmus.length;
-  if (regexArray.length > 0) {
-    if (removedCount > 0) {
-      const hitSummary = regexArray
-        .map((r, i) => ({ rule: r.toString(), count: ruleHitCounts[i] }))
-        .filter(x => x.count > 0)
-        .map(x => `${x.rule} ×${x.count}`)
-        .join(', ');
-      log("info", `[system] [danmu] [blocked-words] ✅ 屏蔽词已生效: 拦截 ${removedCount}/${danmus.length} 条弹幕${hitSummary ? `，命中明细: ${hitSummary}` : ''}`);
-      if (blockedSamples.length) {
-        log("info", `[system] [danmu] [blocked-words] 拦截示例(最多3条): ${blockedSamples.join(' | ')}`);
-      }
-    } else {
-      log("info", `[system] [danmu] [blocked-words] ⚠️ 规则已加载(${regexArray.length} 条)但本集弹幕无命中`);
-    }
-  }
-
   recordConfigEffect('BLOCKED_WORDS', {
     label: '屏蔽词过滤',
     hit: removedCount > 0,
-    before: { 弹幕条数: danmus.length, 生效规则数: regexArray.length },
-    after: { 弹幕条数: filteredDanmus.length },
+    before: { 弹幕条数: beforeProcessing.length, 生效规则数: report?.blacklistHits?.length ?? 0 },
+    after: { 弹幕条数: danmus.length },
     removed: blockedSamples.map(sample => ({ value: sample })),
     removedCount,
     sum: true,
   });
 
-  // 按n分钟内去重；来源标签多于一种即为多源组合
-  const isMultiSource = sourceLabels.size > 1;
-  log("info", `[system] [danmu] 去重分钟数: ${globals.groupMinute}，来源标签 ${sourceLabels.size} 种`);
-  const groupedDanmus = groupDanmusByMinute(filteredDanmus, globals.groupMinute, isMultiSource);
-
   recordConfigEffect('GROUP_MINUTE', {
     label: '同时间点去重',
-    hit: groupedDanmus.length < filteredDanmus.length,
-    before: { 去重窗口: `${globals.groupMinute} 分钟`, 弹幕条数: filteredDanmus.length, 来源数: sourceLabels.size },
-    after: { 弹幕条数: groupedDanmus.length },
+    hit: (report?.groupedCount ?? 0) > 0,
+    before: { 去重窗口: `${globals.groupMinute} 分钟`, 弹幕条数: beforeProcessing.length },
+    after: { 弹幕条数: danmus.length },
     sum: true,
   });
-
-  // 处理点赞数
-  const likeDanmus = handleDanmusLike(groupedDanmus);
-
-  // 应用弹幕转换规则（在去重和限制弹幕数之后）
-  let convertedDanmus = limitDanmusByCount(likeDanmus, globals.danmuLimit);
   recordConfigEffect('DANMU_LIMIT', {
     label: '弹幕数量上限',
-    hit: convertedDanmus.length < likeDanmus.length,
-    before: { 上限: globals.danmuLimit === 0 ? '不限制' : `${globals.danmuLimit} 千条`, 弹幕条数: likeDanmus.length },
-    after: { 弹幕条数: convertedDanmus.length },
+    hit: (report?.sampledDropped ?? 0) > 0,
+    before: { 上限: globals.danmuLimit === 0 ? '不限制' : `${globals.danmuLimit} 千条`, 弹幕条数: beforeProcessing.length },
+    after: { 弹幕条数: danmus.length },
     sum: true,
   });
-  if (globals.convertTopBottomToScroll || globals.convertColor === 'white' || globals.convertColor === 'color') {
-    let topBottomCount = 0;
-    let colorCount = 0;
-    let gradientCount = 0;
-    // 渐变色带采样器与命中概率：color 模式下按概率将白色弹幕转为渐变色（以出现时间在色带上定位，颜色随时间流转）
-    const gradientSampler = globals.convertColor === 'color' ? buildGradientSampler(resolveGradientSkin(globals.gradientColors)) : null;
-    const gradientChance = Math.min(Math.max(globals.gradientChance || 0, 0), 100) / 100;
-
-    convertedDanmus = convertedDanmus.map(danmu => {
-      const pValues = danmu.p.split(',');
-      if (pValues.length < 3) return danmu;
-
-      let mode = parseInt(pValues[1], 10);
-      let color = parseInt(pValues[2], 10);
-      let modified = false;
-
-      // 1. 将顶部/底部弹幕转换为浮动弹幕
-      if (globals.convertTopBottomToScroll && (mode === 4 || mode === 5)) {
-        topBottomCount++;
-        mode = 1;
-        modified = true;
-      }
-
-      // 2. 弹幕转换颜色
-      // 2.1 将彩色弹幕转换为白色
-      if (globals.convertColor === 'white' && color !== 16777215) {
-        colorCount++;
-        color = 16777215;
-        modified = true;
-      }
-      // 2.2 将白色弹幕转换为随机颜色，白、红、橙、黄、绿、青、蓝、紫、粉（模拟真实情况，增加白色出现概率）
-      // 颜色池配置可能为空或尚未初始化，先安全解析；无有效颜色时回退为白色。
-      // 这样即使运行时配置不完整，也不会因为调用 split() 抛错或把颜色写成 undefined。
-      const colorPoolText = typeof globals.colorPool === 'string' ? globals.colorPool : '';
-      const colors = colorPoolText.split(',')
-        .map(c => parseInt(c.trim(), 10))
-        .filter(c => !isNaN(c) && c >= 0 && c <= 16777215);
-      const safeColors = colors.length > 0 ? colors : [16777215];
-      let randomColor = safeColors[Math.floor(Math.random() * safeColors.length)];
-      // 源渐变弹幕（color_v2）透传优先：即使基色为白也不参与转换，保持原始渐变数据
-      if (globals.convertColor === 'color' && color === 16777215 && danmu.color_v2 === undefined) {
-        let target = randomColor;
-        if (gradientSampler && Math.random() < gradientChance) {
-          // 渐变色弹幕：以弹幕出现时间在色带上取色（60 秒循环一个来回），相邻弹幕颜色平滑过渡
-          const appearTime = parseFloat(pValues[0]) || 0;
-          target = gradientSampler((appearTime % 60) / 60);
-          gradientCount++;
-        }
-        if (color !== target) {
-          colorCount++;
-          color = target;
-          modified = true;
-        }
-      }
-
-      if (modified) {
-        const newP = [pValues[0], mode, color, ...pValues.slice(3)].join(',');
-        return { ...danmu, p: newP };
-      }
-      return danmu;
-    });
-
-    // 统计输出转换结果
-    if (topBottomCount > 0) {
-      log("info", `[system] [danmu] [danmu convert] 转换了 ${topBottomCount} 条顶部/底部弹幕为浮动弹幕`);
-    }
-    if (colorCount > 0) {
-      log("info", `[system] [danmu] [danmu convert] 转换了 ${colorCount} 条弹幕颜色（其中渐变色弹幕 ${gradientCount} 条）`);
-    }
+  if (globals.convertTopBottomToScroll) {
     recordConfigEffect('CONVERT_TOP_BOTTOM_TO_SCROLL', {
       label: '顶部/底部弹幕转滚动',
-      hit: topBottomCount > 0,
-      before: { 弹幕条数: convertedDanmus.length },
-      after: { 弹幕条数: convertedDanmus.length, 转换条数: topBottomCount },
+      hit: (report?.placementFolded ?? 0) > 0,
+      before: { 弹幕条数: beforeProcessing.length },
+      after: { 弹幕条数: danmus.length },
       sum: true,
     });
+  }
+  if (globals.convertColor === 'white' || globals.convertColor === 'color') {
     recordConfigEffect('CONVERT_COLOR', {
       label: '弹幕颜色转换',
-      hit: colorCount > 0,
-      before: { 转换模式: globals.convertColor || '不转换', 弹幕条数: convertedDanmus.length },
-      after: { 弹幕条数: convertedDanmus.length, 转换条数: colorCount, 渐变色条数: gradientCount },
+      hit: (report?.colorChanged ?? 0) > 0,
+      before: { 转换模式: globals.convertColor, 弹幕条数: beforeProcessing.length },
+      after: { 弹幕条数: danmus.length, 渐变色条数: report?.gradientChanged ?? 0 },
       sum: true,
     });
   }
 
-  log("info", `[system] [danmu] danmus_original: ${danmus.length}`);
-  log("info", `[system] [danmu] danmus_filter: ${filteredDanmus.length}`);
-  log("info", `[system] [danmu] danmus_group: ${groupedDanmus.length}`);
-  log("info", `[system] [danmu] danmus_limit: ${convertedDanmus.length}`);
-  // 输出前五条弹幕
-  log("info", "[system] [danmu] Top 5 danmus:", JSON.stringify(convertedDanmus.slice(0, 5), null, 2));
-  return convertedDanmus;
+  log("info", `[system] [danmu] danmus_original: ${beforeProcessing.length}`);
+  log("info", `[system] [danmu] danmus_processed: ${danmus.length}`);
+  log("info", "[system] [danmu] Top 5 danmus:", JSON.stringify(danmus.slice(0, 5), null, 2));
+  return danmus;
 }
 
 // RGB 转整数的函数
