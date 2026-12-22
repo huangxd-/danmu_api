@@ -144,14 +144,22 @@ function pinnedNodeFetchAgent(parsedUrl) {
   return protocol === 'https:' ? pinnedNodeFetchHttpsAgent : pinnedNodeFetchHttpAgent;
 }
 
+// Node 26 起内置 fetch 基于 undici 8，不再兼容依赖中 undici 6 的 Agent（报 invalid onError method），需改用同包的 fetch
+const NEEDS_PACKAGE_FETCH = Number.parseInt(globalThis.process?.versions?.undici, 10) >= 8;
+const NATIVE_FETCH = globalThis.fetch;
+
 let publicFetchAgent = null;
 let publicFetchAgentPromise = null;
+let packageFetch = null;
 async function getPublicFetchAgent() {
   if (!publicFetchAgentPromise) {
     // undici 用于为 Node 原生 fetch 提供按已校验 IP 建连的连接器；不可用时降级为普通 fetch
     const undiciName = ['und', 'ici'].join('');
     publicFetchAgentPromise = import(undiciName)
-      .then(mod => mod.Agent || mod.default?.Agent || null)
+      .then(mod => {
+        if (NEEDS_PACKAGE_FETCH) packageFetch = mod.fetch || mod.default?.fetch || null;
+        return mod.Agent || mod.default?.Agent || null;
+      })
       .catch(() => null);
   }
   const AgentCtor = await publicFetchAgentPromise;
@@ -215,7 +223,11 @@ async function sendPinnedRequest(target, init) {
   }
   if (addresses) {
     const dispatcher = await getPublicFetchAgent();
-    if (dispatcher) return fetch(target.url, { ...init, dispatcher });
+    if (dispatcher) {
+      // 全局 fetch 已被替换（如测试桩）时沿用替换后的实现
+      const pinnedFetch = packageFetch && globalThis.fetch === NATIVE_FETCH ? packageFetch : fetch;
+      return pinnedFetch(target.url, { ...init, dispatcher });
+    }
   }
   return fetch(target.url, init);
 }

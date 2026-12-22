@@ -443,6 +443,15 @@ test('resolvePublicHttpTarget 解析 DNS 并拒绝非公网解析结果', async 
   assert.strictEqual(lookups, 0, '主机字符串校验不通过时不触发 DNS 查询');
 });
 
+test('固定连接的 dispatcher 与运行时 fetch 版本兼容（Node 26 内置 undici 8）', async () => {
+  // 不替换 fetch，走真实 dispatcher；连接结果不限，只要求不是 dispatcher 接口不兼容
+  const error = await withMockDns(
+    async () => [{ address: '93.184.216.34', family: 4 }],
+    () => httpGet('http://undici-compat.example.com/', { timeout: 300 }).then(() => null, err => err)
+  );
+  assert.notStrictEqual(error?.cause?.code, 'UND_ERR_INVALID_ARG');
+});
+
 test('httpGet 解析 DNS 校验全部地址并固定连接，解析到内网时不发请求', async () => {
   const seen = [];
   const mockFetch = async (url, init) => {
