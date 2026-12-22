@@ -140,7 +140,9 @@ try {
     logLevel: 'silent',
   });
   const forbiddenInputs = Object.keys(result.metafile.inputs).filter(filename =>
-    filename === 'danmu_api/utils/http-util.js' || /node_modules\/(?:pako|node-fetch|@ani-uni\/dan-any|@dan-uni\/dan-any)\//.test(filename));
+    filename === 'danmu_api/utils/http-util.js'
+    || /node_modules\/(?:pako|node-fetch|@ani-uni\/dan-any|@bufbuild\/protobuf)\//.test(filename)
+    || (/node_modules\/@dan-uni\/dan-any\//.test(filename) && !filename.endsWith('/dist/lite.js')));
   const externalImports = Object.values(result.metafile.outputs).flatMap(output => output.imports.filter(entry => entry.external));
   if (forbiddenInputs.length || externalImports.length) {
     throw new Error(`Unexpected Forward dependencies: ${JSON.stringify({ forbiddenInputs, externalImports })}`);

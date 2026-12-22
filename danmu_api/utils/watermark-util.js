@@ -1,5 +1,6 @@
 import { globals } from '../configs/globals.js';
 import { base64ToBytes, createHmacSha256 } from './codec-util.js';
+import { stripWatermarkLiteSync, verifyWatermarkLiteSync } from '@dan-uni/dan-any/lite';
 import { log } from './log-util.js';
 
 const ZERO_WIDTH_CHARS = ['\u200B', '\u200C', '\u200D', '\u2060'];
@@ -83,15 +84,6 @@ function writeUInt32BE(target, offset, value) {
   target[offset + 3] = value & 0xFF;
 }
 
-function readUInt32BE(source, offset) {
-  return (
-    (source[offset] << 24)
-    | (source[offset + 1] << 16)
-    | (source[offset + 2] << 8)
-    | source[offset + 3]
-  ) >>> 0;
-}
-
 function createRandom(seed) {
   let state = (seed >>> 0) || 0x9E3779B9;
   return () => {
@@ -123,20 +115,6 @@ function encodeZeroWidth(bytes) {
     output += ZERO_WIDTH_CHARS[byte & 0x03];
   }
   return output;
-}
-
-function decodeZeroWidth(source) {
-  const bytes = [];
-  for (let index = 0; index < source.length; index += 4) {
-    let byte = 0;
-    for (let bit = 0; bit < 4; bit++) {
-      const charIndex = ZERO_WIDTH_CHARS.indexOf(source[index + bit]);
-      if (charIndex < 0) return null;
-      byte = (byte << 2) | charIndex;
-    }
-    bytes.push(byte);
-  }
-  return bytes;
 }
 
 function buildPayload(secret, resourceKey, now, nonce) {
@@ -179,8 +157,24 @@ function createWatermarkSchedule(maxTime, intervalSeconds, random) {
   return targets;
 }
 
+function toLiteRecord(text) {
+  return {
+    id: '0',
+    positionMs: 0,
+    placement: 1,
+    colorRgb: 16777215,
+    gradEndRgb: -1,
+    likeCount: -1,
+    fontSize: 25,
+    opacity: -1,
+    sendTime: 0,
+    author: '',
+    text,
+  };
+}
+
 export function stripWatermarkZeroWidth(text) {
-  return String(text ?? '').replace(/[\u200B-\u200D\u2060]/g, '');
+  return stripWatermarkLiteSync([toLiteRecord(String(text ?? ''))])[0].text;
 }
 
 export function applyDanmuWatermarks(danmuData, context = {}, options = {}) {
@@ -221,9 +215,7 @@ export function applyDanmuWatermarks(danmuData, context = {}, options = {}) {
     const original = candidate.comment.m;
     comments[candidate.index] = {
       ...candidate.comment,
-      m: prefix
-        ? `${visible}${payload} ${original}`
-        : `${original} ${visible}${payload}`,
+      m: prefix ? `${visible}${payload} ${original}` : `${original} ${visible}${payload}`,
     };
     injected++;
   }
@@ -234,45 +226,26 @@ export function applyDanmuWatermarks(danmuData, context = {}, options = {}) {
 }
 
 export function decodeDanmuWatermark(text, secret, options = {}) {
-  const source = String(text ?? '');
   const key = String(secret ?? '').trim();
   if (!key) return { valid: false, reason: 'missing-secret' };
 
-  const frame = FRAME_CHARS.map(index => ZERO_WIDTH_CHARS[index]).join('');
-  let cursor = source.indexOf(frame);
-  let sawInvalidSignature = false;
-  while (cursor !== -1) {
-    const encoded = source.slice(cursor + frame.length, cursor + frame.length + PAYLOAD_ZERO_WIDTH_LENGTH);
-    const bytes = encoded.length === PAYLOAD_ZERO_WIDTH_LENGTH ? decodeZeroWidth(encoded) : null;
-    if (!bytes || bytes.length !== PAYLOAD_BYTES || bytes[0] !== PAYLOAD_VERSION) {
-      cursor = source.indexOf(frame, cursor + frame.length);
-      continue;
-    }
-
-    const body = bytes.slice(0, PAYLOAD_BODY_BYTES);
-    const suppliedMac = bytes.slice(PAYLOAD_BODY_BYTES);
-    const expectedMac = hmacBytes(key, `danmu-watermark:mac:${bytesToHex(body)}`).slice(0, PAYLOAD_MAC_BYTES);
-    if (bytesToHex(suppliedMac) !== bytesToHex(expectedMac)) {
-      sawInvalidSignature = true;
-      cursor = source.indexOf(frame, cursor + frame.length);
-      continue;
-    }
-
-    const timestampMinutes = readUInt32BE(body, 3);
-    const resourceHash = bytesToHex(body.slice(7, 11));
-    const expectedResourceHash = options.resourceKey
-      ? bytesToHex(hmacBytes(key, `danmu-watermark:resource:${options.resourceKey}`).slice(0, 4))
-      : null;
+  const report = verifyWatermarkLiteSync([toLiteRecord(String(text ?? ''))], key, options.resourceKey);
+  const match = report.matches?.[0];
+  if (match) {
     return {
       valid: true,
-      deploymentTag: bytesToHex(body.slice(1, 3)),
-      resourceHash,
-      resourceMatched: expectedResourceHash === null ? null : resourceHash === expectedResourceHash,
-      timestamp: new Date(timestampMinutes * 60000).toISOString(),
+      deploymentTag: match.deploymentTag,
+      resourceHash: match.resourceHash,
+      resourceMatched: match.resourceMatched,
+      timestamp: new Date(match.timestampMinutes * 60000).toISOString(),
     };
   }
-
-  return { valid: false, reason: sawInvalidSignature ? 'invalid-signature' : 'signature-not-found' };
+  const frame = FRAME_CHARS.map(index => ZERO_WIDTH_CHARS[index]).join('');
+  const sawFrame = String(text ?? '').includes(frame);
+  return {
+    valid: false,
+    reason: report.invalidSignatureCount > 0 || sawFrame ? 'invalid-signature' : 'signature-not-found',
+  };
 }
 
 export const watermarkInternals = {
