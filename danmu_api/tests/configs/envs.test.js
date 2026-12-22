@@ -102,6 +102,7 @@ const TEST_ENV_KEYS = [
   'MERGE_SOURCE_PAIRS', 'OTHER_SERVER', 'PLATFORM_ORDER', 'RAW_ONE', 'RAW_ONE_IN_PROCESS',
   'RAW_TWO', 'RAW_TWO_IN_PROCESS', 'SOURCE_ORDER', 'TEST_NUM', 'TEST_TOKEN',
   'TITLE_NOISE_FILTER', 'TOKEN', 'UNDEFINED_IN_BACKUP', 'VOD_SERVERS',
+  'SSRF_FAKE_IP_RANGES',
 ];
 
 // 解析 raw 变量的键不在 RAW_ENV_KEYS 中，取值会落到 process.env，需一并还原
@@ -754,15 +755,50 @@ test('resolveSsrfFakeIpRanges 解析 IPv4/IPv6 CIDR 并跳过非法项', () => {
     ]);
     assert.strictEqual(captured.messages.length, 5);
     assert.ok(captured.messages.every(message => /Invalid SSRF_FAKE_IP_RANGES entry: /.test(message)));
+    assert.strictEqual(Envs.accessedEnvVars.get('SSRF_FAKE_IP_RANGES'), '28.0.0.0/8 ; fd12:3456::/32 , 1.2.3.4/33 , 2001:db8::/129 , 1.2.3.4 , 10.0.0.0/ , 10.0.0.0/8/24');
 
     const config = Globals.init({ SSRF_FAKE_IP_RANGES: '198.18.0.0/15,fc00::/18' });
     assert.deepStrictEqual(config.ssrfFakeIpRanges, [
       { ip: '198.18.0.0', prefix: 15 },
       { ip: 'fc00::', prefix: 18 },
     ]);
+  } finally {
+    restoreProcessEnv(saved);
+  }
+});
 
+test('resolveSsrfFakeIpRanges 未设置时回退内置默认池，设为空值时禁用放行', async () => {
+  const saved = snapshotProcessEnv();
+  try {
+    // 未设置：回退内置默认池（覆盖 Clash/mihomo、sing-box、Surge 默认 fake-ip 网段）
     initEnvs({});
+    assert.deepStrictEqual(Envs.resolveSsrfFakeIpRanges(), [
+      { ip: '198.18.0.0', prefix: 15 },
+      { ip: 'fc00::', prefix: 18 },
+      { ip: 'fdfe:dcba:9876::', prefix: 48 },
+      { ip: 'fd00:6152::', prefix: 32 },
+    ]);
+    assert.strictEqual(Envs.accessedEnvVars.get('SSRF_FAKE_IP_RANGES'), Envs.DEFAULT_SSRF_FAKE_IP_RANGES);
+
+    // README 与默认配置文件中的默认值必须与代码默认值完全一致，否则用户照抄会得到不同放行范围
+    for (const docUrl of [new URL('../../../README.md', import.meta.url), new URL('../../../config/.env.example', import.meta.url)]) {
+      const text = await fs.readFile(docUrl, 'utf8');
+      assert.ok(text.includes(Envs.DEFAULT_SSRF_FAKE_IP_RANGES), `${docUrl.pathname} 中的默认值应与代码默认值一致`);
+    }
+
+    // 设为空值：完全禁用 fake-ip 放行（透明代理用户显式选择不放行任何虚拟地址）
+    initEnvs({ SSRF_FAKE_IP_RANGES: '' });
     assert.deepStrictEqual(Envs.resolveSsrfFakeIpRanges(), []);
+    assert.strictEqual(Envs.accessedEnvVars.get('SSRF_FAKE_IP_RANGES'), '');
+
+    // 空白字符同理（trim 后为空且键存在）
+    initEnvs({ SSRF_FAKE_IP_RANGES: '   ' });
+    assert.deepStrictEqual(Envs.resolveSsrfFakeIpRanges(), []);
+
+    // 设值非法条目时：默认条目不被合并，仅告警跳过后返回空列表（替换语义）
+    initEnvs({ SSRF_FAKE_IP_RANGES: '1.2.3.4/33' });
+    const captured = captureWarn(() => Envs.resolveSsrfFakeIpRanges());
+    assert.deepStrictEqual(captured.value, []);
   } finally {
     restoreProcessEnv(saved);
   }

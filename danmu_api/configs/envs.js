@@ -30,6 +30,7 @@ export class Envs {
   static ALLOWED_SOURCES = ['360', 'vod', 'tmdb', 'douban', 'tencent', 'youku', 'iqiyi', 'imgo', 'bilibili', 'migu', 'renren', 'hanjutv', 'sohu', 'leshi', 'xigua', 'maiduidui', 'aiyifan', 'hongguo', 'dandan', 'bahamut', 'animeko', 'lanerc', '5dm', 'custom', 'local']; // 允许的源
   static MERGE_ALLOWED_SOURCES = ['tencent', 'youku', 'iqiyi', 'imgo', 'bilibili', 'migu', 'renren', 'hanjutv', 'sohu', 'leshi', 'xigua', 'maiduidui', 'aiyifan', 'hongguo', 'dandan', 'bahamut', 'animeko', 'lanerc', '5dm']; // 允许的源合并
   static ASS_FONT_PRESETS = ['Microsoft YaHei', 'SimHei', 'SimSun', 'PingFang SC', 'Noto Sans CJK SC', 'Source Han Sans SC', 'WenQuanYi Micro Hei', 'Arial'];
+  static DEFAULT_SSRF_FAKE_IP_RANGES = '198.18.0.0/15,fc00::/18,fdfe:dcba:9876::/48,fd00:6152::/32'; // fake-ip 虚拟地址段默认池（RFC2544 基准段 + Clash/sing-box/Surge 默认 fake-ip 网段）
   static DEFAULT_AI_MATCH_PROMPT = `你是一个专业的影视匹配专家，你的的任务是根据用户提供的 JSON 数据，从候选动漫列表中匹配最符合条件的动漫及集数。
 
 输入字段说明：
@@ -521,18 +522,28 @@ export class Envs {
   }
 
   /**
-   * 解析自定义 fake-ip 虚拟地址段列表
-   * @description 逗号或分号分隔的 CIDR 条目（如 28.0.0.0/8、fd12:3456::/32）；非法条目跳过并告警
+   * 解析 fake-ip 虚拟地址段列表
+   * @description 逗号或分号分隔的 CIDR 条目（如 198.18.0.0/15、fd12:3456::/32）；非法条目跳过并告警。
+   * 未设置时使用内置默认池（覆盖 Clash/mihomo、sing-box、Surge 的默认 fake-ip 网段），设为空值可禁用 fake-ip 放行
    * @returns {Array<{ip: string, prefix: number}>} 已校验网段列表
    */
   static resolveSsrfFakeIpRanges() {
     const rawList = this.get('SSRF_FAKE_IP_RANGES', '', 'string').trim();
-    if (!rawList) {
+    const hasKey = (this.env && 'SSRF_FAKE_IP_RANGES' in this.env)
+                || (typeof process !== 'undefined' && 'SSRF_FAKE_IP_RANGES' in process.env);
+
+    if (!rawList && hasKey) {
+      this.accessedEnvVars.set('SSRF_FAKE_IP_RANGES', '');
       return [];
+    }
+    if (!rawList) {
+      this.accessedEnvVars.set('SSRF_FAKE_IP_RANGES', this.DEFAULT_SSRF_FAKE_IP_RANGES);
+    } else {
+      this.accessedEnvVars.set('SSRF_FAKE_IP_RANGES', rawList);
     }
 
     const rules = [];
-    for (const entry of rawList.split(/[,;]+/).map(item => item.trim()).filter(Boolean)) {
+    for (const entry of (rawList || this.DEFAULT_SSRF_FAKE_IP_RANGES).split(/[,;]+/).map(item => item.trim()).filter(Boolean)) {
       const segments = entry.split('/').map(item => item.trim());
       const [ip, prefix] = segments;
       const prefixNum = Number(prefix);
@@ -825,7 +836,7 @@ export class Envs {
       'DEPLOY_PLATFROM_TOKEN': { category: 'system', type: 'text', description: '部署平台访问令牌', accessor: 'deployPlatformToken' , sensitive: true },
       'NODE_TLS_REJECT_UNAUTHORIZED': { category: 'system', type: 'number', description: '在建立 HTTPS 连接时是否验证服务器的 SSL/TLS 证书，0表示忽略，默认为1', min: 0, max: 1, accessor: 'NODE_TLS_REJECT_UNAUTHORIZED' },
       'IP_BLACKLIST': { category: 'system', type: 'text', description: 'IP 黑名单列表，支持逗号/分号/换行分隔，支持 /regex/ 或 /regex/i 正则，支持 IPv4/IPv6 CIDR（如 10.0.0.0/4、2001:db8::/64）。命中则拒绝请求', accessor: 'ipBlacklist' , sensitive: true },
-      'SSRF_FAKE_IP_RANGES': { category: 'system', type: 'text', description: '自定义 fake-ip 透明代理虚拟地址段（CIDR，IPv4/IPv6，逗号或分号分隔）。内置池已含 198.18.0.0/15、fc00::/18、fdfe:dcba:9876::/48、fd00:6152::/32；仅当代理 fake-ip-range 配置在这些网段之外时填写', accessor: 'ssrfFakeIpRanges' },
+      'SSRF_FAKE_IP_RANGES': { category: 'system', type: 'text', description: 'fake-ip 透明代理虚拟地址段（CIDR，IPv4/IPv6，逗号或分号分隔）。\n默认值：198.18.0.0/15,fc00::/18,fdfe:dcba:9876::/48,fd00:6152::/32，覆盖 Clash/mihomo、sing-box、Surge 默认 fake-ip 网段。\n设置后完全替换默认池（不是增量添加），仅当代理 fake-ip-range 在默认池之外时修改。\n设为空值可禁用（透明代理用户禁用后弹幕域名将被拦截）', accessor: 'ssrfFakeIpRanges' },
     };
     
     // 配置目录是展示名的唯一来源，按其中 accessor 注册追踪映射
@@ -908,7 +919,7 @@ export class Envs {
       autoMatchMappingTable: this.resolveAutoMatchMappingTable(), // 自动匹配标题/季度/集数映射规则
       autoMatchMappingTableUrl: this.get('AUTO_MATCH_MAPPING_TABLE_URL', '', 'string', true), // 远程季集映射表地址
       ipBlacklist: this.resolveIpBlacklist(), // IP 黑名单（支持正则）
-      ssrfFakeIpRanges: this.resolveSsrfFakeIpRanges(), // fake-ip 扩展放行网段（SSRF 域名解析校验）
+      ssrfFakeIpRanges: this.resolveSsrfFakeIpRanges(), // fake-ip 放行网段池（SSRF 域名解析校验，空数组表示禁用放行）
       aiBaseUrl: this.get('AI_BASE_URL', 'https://api.openai.com/v1', 'string'), // AI服务基础URL
       aiModel: this.get('AI_MODEL', 'gpt-4o', 'string'), // AI模型名称
       aiApiKey: this.get('AI_API_KEY', '', 'string', true), // AI服务API密钥

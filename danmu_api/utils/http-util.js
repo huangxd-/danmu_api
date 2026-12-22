@@ -162,7 +162,7 @@ async function getPublicFetchAgent() {
 
 // 解析公网 http(s) 目标：主机字符串校验通过后解析全部 A/AAAA 并逐一校验为公网地址
 // （本地透明代理 fake-ip 池返回的虚拟地址同样放行，连接仍固定到解析结果由本机代理按域名转发；
-// 内置池之外的 fake-ip 网段经 SSRF_FAKE_IP_RANGES 追加）；
+// fake-ip 放行网段由 SSRF_FAKE_IP_RANGES 配置驱动：未设置用内置默认池，设为空值可完全禁用放行）；
 // 无 DNS 接口的运行时（如边缘 Worker）退化为主机字符串校验；返回已校验地址供连接固定
 export async function resolvePublicHttpTarget(rawUrl, role = 'URL') {
   const targetUrl = String(rawUrl || '').trim();
@@ -190,9 +190,9 @@ export async function resolvePublicHttpTarget(rawUrl, role = 'URL') {
   if (!Array.isArray(records) || records.length === 0) {
     throw new Error(`${role} DNS resolution returned no address: ${host}`);
   }
-  const extraFakeIpRanges = globals.ssrfFakeIpRanges;
+  const fakeIpRanges = globals.ssrfFakeIpRanges;
   const addresses = records.map(record => record?.address).filter(Boolean);
-  if (addresses.length === 0 || addresses.some(address => !isPublicIpAddress(address) && !isFakeIpAddress(address, extraFakeIpRanges))) {
+  if (addresses.length === 0 || addresses.some(address => !isPublicIpAddress(address) && !isFakeIpAddress(address, fakeIpRanges))) {
     throw new Error(`${role} resolves to a non-public address: ${host}`);
   }
   return { url: targetUrl, host, addresses };
