@@ -16,8 +16,8 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "@ani-uni/dan-any": "^3.5.1",
-    "@dan-uni/dan-any": "^3.5.1",
+    "@ani-uni/dan-any": "^3.6.0",
+    "@dan-uni/dan-any": "^3.6.0",
     "brotli": "^1.3.3",
     "chokidar": "^4.0.3",
     "dotenv": "^16.4.7",

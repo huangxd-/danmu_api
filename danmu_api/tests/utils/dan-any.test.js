@@ -17,7 +17,7 @@ const ddplayData = {
   ],
 };
 
-test('danAnyFormats 暴露全部 34 个非 ASS 的 v3.5 可导出格式且顺序稳定', () => {
+test('danAnyFormats 暴露全部 34 个非 ASS 的可导出格式且顺序稳定', () => {
   assert.deepEqual(danAnyFormats, [
     'aiyifan.json',
     'animeko.json',
@@ -366,6 +366,23 @@ test('bili-pb 高级弹幕(native)通过 native-downgrade 插件降级提取文�
       setDanAnyBackendForTest('auto');
     }
   }
+});
+
+test('Lite 与 Full 导出不注入 v3.6 有损标记记录，none 模式保持纯净输出', async () => {
+  const data = { comments: [{ p: '1,1,16777215,u', m: 'hello' }] };
+  for (const format of ['xml', 'ass', 'ddplay.json', 'bili.xml']) {
+    for (const mode of ['lite', 'full']) {
+      const result = await convertDanAny(data, format, {}, { mode });
+      assert.doesNotMatch(JSON.stringify(result?.data ?? ''), /DANANY\|1\|/, `${mode} ${format}`);
+    }
+  }
+
+  for (const embed of ['default', 'embed', 'lossy', 'none']) {
+    const result = await convertDanAny(data, 'ddplay.json', { danAnyExportEmbed: embed }, { mode: 'full' });
+    assert.doesNotMatch(JSON.stringify(result?.data ?? ''), /DANANY\|1\|/, `embed=${embed}`);
+  }
+  const clean = await convertDanAny(data, 'ddplay.json', { danAnyExportEmbed: 'none' }, { mode: 'full' });
+  assert.equal(clean.data.dan_any, undefined);
 });
 
 function encodeVarint(value) {

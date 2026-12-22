@@ -7,7 +7,7 @@ import { runWithTrace } from './pipeline-trace.js';
 const DDPLAY_ADAPTER_ID = 'dan_any.adapter.ddplay-json';
 const BILI_XML_ADAPTER_ID = 'dan_any.adapter.bili-xml';
 const ASS_ADAPTER_ID = 'dan_any.adapter.generic-ass';
-const AD_OFFSET_PLUGIN_ID = 'dan_any.plugin.ad-offset';
+const TIMELINE_PLUGIN_ID = 'dan_any.plugin.timeline';
 const NATIVE_DOWNGRADE_PLUGIN_ID = 'dan_any.plugin.native-downgrade';
 const WEIGHT_FORMULA_PLUGIN_ID = 'dan_any.plugin.weight-formula';
 
@@ -16,7 +16,7 @@ const WASM_GC_PROBE = Uint8Array.from([
 ]);
 
 const JS_PLUGIN_LOADERS = {
-  [AD_OFFSET_PLUGIN_ID]: () => import('@dan-uni/dan-any/plugins/ad-offset'),
+  [TIMELINE_PLUGIN_ID]: () => import('@dan-uni/dan-any/plugins/timeline'),
   [NATIVE_DOWNGRADE_PLUGIN_ID]: () => import('@dan-uni/dan-any/plugins/native-downgrade'),
   [WEIGHT_FORMULA_PLUGIN_ID]: () => import('@dan-uni/dan-any/plugins/weight-formula'),
 };
@@ -450,9 +450,9 @@ async function getLiteRuntimeForTask(task) {
 }
 
 async function createWasmRuntime() {
-  const [pkg, adOffsetPb, nativeDowngradePb, weightFormulaPb] = await Promise.all([
+  const [pkg, timelinePb, nativeDowngradePb, weightFormulaPb] = await Promise.all([
     import('@ani-uni/dan-any'),
-    import('@ani-uni/dan-any/gen/dan_any/v3/ad_offset_pb.js'),
+    import('@ani-uni/dan-any/gen/dan_any/v3/timeline_pb.js'),
     import('@ani-uni/dan-any/gen/dan_any/v3/native_downgrade_pb.js'),
     import('@ani-uni/dan-any/gen/dan_any/v3/weight_formula_pb.js'),
   ]);
@@ -460,7 +460,7 @@ async function createWasmRuntime() {
   return {
     backend: 'wasm',
     pkg,
-    adOffsetPb,
+    timelinePb,
     nativeDowngradePb,
     weightFormulaPb,
     client,
@@ -472,9 +472,9 @@ async function createWasmRuntime() {
 }
 
 async function createJsRuntime() {
-  const [pkg, adOffsetPb, nativeDowngradePb, weightFormulaPb] = await Promise.all([
+  const [pkg, timelinePb, nativeDowngradePb, weightFormulaPb] = await Promise.all([
     import('@dan-uni/dan-any'),
-    import('@dan-uni/dan-any/gen/dan_any/v3/ad_offset_pb.js'),
+    import('@dan-uni/dan-any/gen/dan_any/v3/timeline_pb.js'),
     import('@dan-uni/dan-any/gen/dan_any/v3/native_downgrade_pb.js'),
     import('@dan-uni/dan-any/gen/dan_any/v3/weight_formula_pb.js'),
   ]);
@@ -551,7 +551,7 @@ async function createJsRuntime() {
   return {
     backend: 'js',
     pkg,
-    adOffsetPb,
+    timelinePb,
     nativeDowngradePb,
     weightFormulaPb,
     client,
@@ -871,7 +871,8 @@ function placementToMode(placement) {
 
 function litePlacementToMode(placement) {
   if (placement === 4) return 4;
-  if (placement === 5) return 5;
+  if (placement === 3) return 5;
+  if (placement === 2) return 6;
   return 1;
 }
 
@@ -1039,21 +1040,21 @@ export async function importSourceDanAny(adapterId, input, options = {}) {
   }
 
   const runtime = await getRuntime();
-  const { pkg, client, adOffsetPb, weightFormulaPb } = runtime;
+  const { pkg, client, timelinePb, weightFormulaPb } = runtime;
   await runtime.ensureAdapter(adapterId);
 
   let bundleBytes = await client.importBytes(payload, adapterId);
   bundleBytes = await applyNativeDowngradeIfNeeded(runtime, bundleBytes);
 
   if (Number.isFinite(adDurationMs) && adDurationMs > 0) {
-    await runtime.ensurePlugin(AD_OFFSET_PLUGIN_ID);
+    await runtime.ensurePlugin(TIMELINE_PLUGIN_ID);
     const offsetCfg = pkg.toBinary(
-      adOffsetPb.AdOffsetConfigSchema,
-      pkg.create(adOffsetPb.AdOffsetConfigSchema, {
+      timelinePb.TimelineConfigSchema,
+      pkg.create(timelinePb.TimelineConfigSchema, {
         offsetMs: -BigInt(Math.trunc(adDurationMs)),
       }),
     );
-    const offsetResp = client.plugin(AD_OFFSET_PLUGIN_ID, 'apply', offsetCfg, bundleBytes);
+    const offsetResp = client.plugin(TIMELINE_PLUGIN_ID, 'apply', offsetCfg, bundleBytes);
     if (offsetResp?.outputBundle?.length) {
       bundleBytes = offsetResp.outputBundle;
     }
@@ -1237,7 +1238,7 @@ function commentsToLiteRecords(comments, { forAss = false } = {}) {
       continue;
     }
 
-    const placement = rawMode === 4 ? 4 : rawMode === 5 ? 5 : rawMode === 6 ? 6 : 1;
+    const placement = rawMode === 4 ? 4 : rawMode === 5 ? 3 : rawMode === 6 ? 2 : 1;
     const color = Number(parts[2]);
     const colorRgb = Number.isInteger(color) && color >= 0 && color <= 0xFFFFFF ? color : 0xFFFFFF;
 
@@ -1292,6 +1293,7 @@ async function convertAssLite(danmuData, envs) {
     assLineGap: params.lineGap,
     assSideMargin: params.sideMargin,
     assDropOverflow: true,
+    lossyMarker: false,
   };
   const data = typeof lite.exportLiteTextSync === 'function'
     ? lite.exportLiteTextSync(records, ASS_ADAPTER_ID, exportOpts)
@@ -1357,7 +1359,7 @@ async function convertLegacyXmlLite(danmuData) {
   if (!Array.isArray(danmuData?.comments)) return null;
   const records = commentsToLiteRecords(danmuData.comments);
   const { lite } = await getLiteRuntimeForTask({ op: 'export', adapterId: BILI_XML_ADAPTER_ID });
-  const exportOpts = { biliXmlLegacyP8: true };
+  const exportOpts = { biliXmlLegacyP8: true, lossyMarker: false };
   const data = typeof lite.exportLiteTextSync === 'function'
     ? lite.exportLiteTextSync(records, BILI_XML_ADAPTER_ID, exportOpts)
     : await lite.exportLiteText(records, BILI_XML_ADAPTER_ID, exportOpts);
@@ -1381,6 +1383,7 @@ async function convertLegacyXml(danmuData) {
     pkg.create(pkg.adapterOptions.AdapterExportOptionsSchema, {
       embedMode: pkg.adapterOptions.ExportEmbedMode.NONE,
       biliXmlLegacyP8: true,
+      lossyMarker: false,
     }),
   );
   const bytes = client.export(bundle, BILI_XML_ADAPTER_ID, undefined, { config });
@@ -1398,7 +1401,10 @@ async function convertDanAnyLite(danmuData, format, envs = {}) {
 
   const records = commentsToLiteRecords(danmuData.comments);
   const { lite } = await getLiteRuntimeForTask({ op: 'export', adapterId: spec.adapterId });
-  const exportOpts = spec.adapterId === DDPLAY_ADAPTER_ID ? { ddplayEmitColorV2: true } : undefined;
+  const exportOpts = {
+    ...(spec.adapterId === DDPLAY_ADAPTER_ID ? { ddplayEmitColorV2: true } : {}),
+    lossyMarker: false,
+  };
   const bytes = typeof lite.exportLiteSync === 'function'
     ? lite.exportLiteSync(records, spec.adapterId, exportOpts)
     : await lite.exportLite(records, spec.adapterId, exportOpts);
@@ -1458,10 +1464,12 @@ export async function convertDanAny(danmuData, format, envs = {}, options = {}) 
   }
   if (exportEmbedSetting === 'embed') {
     exportConfigInit.embedMode = pkg.adapterOptions.ExportEmbedMode.EMBED;
+    exportConfigInit.lossyMarker = false;
   } else if (exportEmbedSetting === 'lossy') {
     exportConfigInit.embedMode = pkg.adapterOptions.ExportEmbedMode.LOSSY;
   } else if (exportEmbedSetting === 'none') {
     exportConfigInit.embedMode = pkg.adapterOptions.ExportEmbedMode.NONE;
+    exportConfigInit.lossyMarker = false;
   }
   const exportOptions = Object.keys(exportConfigInit).length > 0
     ? {
