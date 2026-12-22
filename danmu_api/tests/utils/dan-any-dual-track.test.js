@@ -153,6 +153,12 @@ test('并行来源分别捕获自己的 dan-any directCalls', async () => {
     result[0].directCalls,
   );
   assert.equal(replayed.length, 1, '同一解析 slot 重复出现在 raw 中时只替换一次');
+  const expectedFull = await importSourceDanAny(
+    result[0].directCalls[0].adapterId,
+    result[0].directCalls[0].input,
+    result[0].directCalls[0].options,
+  );
+  assert.deepEqual(replayed, expectedFull, '重复 slot 应输出 Full 结果，而非遗留 Lite 条目');
 });
 
 test('非升级 Lite 会话不捕获 directCalls 或保留 fullBuilder', async () => {
