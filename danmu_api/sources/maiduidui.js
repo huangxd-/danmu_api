@@ -527,14 +527,9 @@ class MaiduiduiSource extends BaseSource {
   }
 
   buildDanAnyPayload(comments) {
-    const barrageList = comments.map(item => (
-      item && !Array.isArray(item.colorList)
-        ? { ...item, colorList: [item.color || '#FFFFFF'] }
-        : item
-    ));
     return {
       adapterId: 'dan_any.adapter.maiduidui-json',
-      payload: { msgType: 0, msg: '', data: [{ times: 0, barrageList }] },
+      payload: comments,
       options: { platformTag: 'maiduidui', extractLikes: true, preserveGradient: true },
     };
   }

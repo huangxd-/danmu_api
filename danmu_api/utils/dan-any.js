@@ -1,6 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createRequire } from 'node:module';
-import { adapterCatalog } from '@dan-uni/dan-any/adapters/catalog';
+import { adapterCatalog, FORMAT_ALIASES } from '@dan-uni/dan-any/adapters/catalog';
+import {
+  ADAPTER_LOADERS,
+  PLUGIN_LOADERS,
+  selectAdapterIdsForFilename,
+} from '@dan-uni/dan-any/lazy';
 import { log } from './log-util.js';
 import { runWithTrace } from './pipeline-trace.js';
 
@@ -15,81 +20,8 @@ const WASM_GC_PROBE = Uint8Array.from([
   0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x5f, 0x01, 0x7f, 0x00,
 ]);
 
-const JS_PLUGIN_LOADERS = {
-  [TIMELINE_PLUGIN_ID]: () => import('@dan-uni/dan-any/plugins/timeline'),
-  [NATIVE_DOWNGRADE_PLUGIN_ID]: () => import('@dan-uni/dan-any/plugins/native-downgrade'),
-  [WEIGHT_FORMULA_PLUGIN_ID]: () => import('@dan-uni/dan-any/plugins/weight-formula'),
-};
-
-const FORMAT_NAME_OVERRIDES = {
-  'dan_any.adapter.bili-pb-bstar': 'bili.pb.bstar',
-  'dan_any.adapter.bili-json-up': 'bili.json.up',
-  'dan_any.adapter.bili-pb-command': 'bili.pb.command',
-  'dan_any.adapter.danuni-v2-json': 'danuni.v2.json',
-  'dan_any.adapter.danuni-v2-pb': 'danuni.v2.binpb',
-  'dan_any.adapter.danuni-v3-bundle': 'danuni.v3.bundle',
-};
-
-const FORMAT_ALIASES = {
-  'danuni.json': 'danuni.v2.json',
-  'danuni.binpb': 'danuni.v2.binpb',
-};
-
-const JS_ADAPTER_LOADERS = {
-  'dan_any.adapter.5dm-json': () => import('@dan-uni/dan-any/adapters/5dm/json'),
-  'dan_any.adapter.aiyifan-json': () => import('@dan-uni/dan-any/adapters/aiyifan/json'),
-  'dan_any.adapter.animeko-json': () => import('@dan-uni/dan-any/adapters/animeko/json'),
-  'dan_any.adapter.animeko-sqlite': () => import('@dan-uni/dan-any/adapters/animeko/sqlite'),
-  'dan_any.adapter.artplayer-json': () => import('@dan-uni/dan-any/adapters/artplayer/json'),
-  'dan_any.adapter.baha-json': () => import('@dan-uni/dan-any/adapters/baha/json'),
-  'dan_any.adapter.bili-json-up': () => import('@dan-uni/dan-any/adapters/bili/json-up'),
-  'dan_any.adapter.bili-pb-bstar': () => import('@dan-uni/dan-any/adapters/bili/pb-bstar'),
-  'dan_any.adapter.bili-pb-command': () => import('@dan-uni/dan-any/adapters/bili/pb-command'),
-  'dan_any.adapter.bili-pb': () => import('@dan-uni/dan-any/adapters/bili/pb'),
-  'dan_any.adapter.bili-xml': () => import('@dan-uni/dan-any/adapters/bili/xml'),
-  'dan_any.adapter.danuni-v2-json': () => import('@dan-uni/dan-any/adapters/danuni/v2-json'),
-  'dan_any.adapter.danuni-v2-pb': () => import('@dan-uni/dan-any/adapters/danuni/v2-pb'),
-  'dan_any.adapter.danuni-v3-bundle': () => import('@dan-uni/dan-any/adapters/danuni/v3-bundle'),
-  'dan_any.adapter.ddplay-json': () => import('@dan-uni/dan-any/adapters/ddplay/json'),
-  'dan_any.adapter.dongmanguo-json': () => import('@dan-uni/dan-any/adapters/dongmanguo/json'),
-  'dan_any.adapter.dplayer-json': () => import('@dan-uni/dan-any/adapters/dplayer/json'),
-  'dan_any.adapter.generic-ass': () => import('@dan-uni/dan-any/adapters/generic/ass'),
-  'dan_any.adapter.generic-delimited': () => import('@dan-uni/dan-any/adapters/generic/delimited'),
-  'dan_any.adapter.hanjutv-json': () => import('@dan-uni/dan-any/adapters/hanjutv/json'),
-  'dan_any.adapter.hongguo-json': () => import('@dan-uni/dan-any/adapters/hongguo/json'),
-  'dan_any.adapter.iqiyi-pb': () => import('@dan-uni/dan-any/adapters/iqiyi/pb'),
-  'dan_any.adapter.iqiyi-xml': () => import('@dan-uni/dan-any/adapters/iqiyi/xml'),
-  'dan_any.adapter.jiongciyuan-json': () => import('@dan-uni/dan-any/adapters/jiongciyuan/json'),
-  'dan_any.adapter.lanerc-json': () => import('@dan-uni/dan-any/adapters/lanerc/json'),
-  'dan_any.adapter.leshi-json': () => import('@dan-uni/dan-any/adapters/leshi/json'),
-  'dan_any.adapter.maiduidui-json': () => import('@dan-uni/dan-any/adapters/maiduidui/json'),
-  'dan_any.adapter.mgtv-json': () => import('@dan-uni/dan-any/adapters/mgtv/json'),
-  'dan_any.adapter.migu-json': () => import('@dan-uni/dan-any/adapters/migu/json'),
-  'dan_any.adapter.renren-json': () => import('@dan-uni/dan-any/adapters/renren/json'),
-  'dan_any.adapter.sohu-json': () => import('@dan-uni/dan-any/adapters/sohu/json'),
-  'dan_any.adapter.tencent-json': () => import('@dan-uni/dan-any/adapters/tencent/json'),
-  'dan_any.adapter.tencent-pb': () => import('@dan-uni/dan-any/adapters/tencent/pb'),
-  'dan_any.adapter.tucao-xml': () => import('@dan-uni/dan-any/adapters/tucao/xml'),
-  'dan_any.adapter.vod-json': () => import('@dan-uni/dan-any/adapters/vod/json'),
-  'dan_any.adapter.xigua-json': () => import('@dan-uni/dan-any/adapters/xigua/json'),
-  'dan_any.adapter.xigua-pb': () => import('@dan-uni/dan-any/adapters/xigua/pb'),
-  'dan_any.adapter.youku-json': () => import('@dan-uni/dan-any/adapters/youku/json'),
-};
-
-function resolveFormatName(entry) {
-  return FORMAT_NAME_OVERRIDES[entry.adapterId]
-    ?? entry.npmPath.replace(/^adapters\//, '').replace(/\//g, '.');
-}
-
-function resolveResultType(entry) {
-  if (entry.mimes.includes('application/json')) return 'json';
-  if (entry.mimes.includes('application/xml') || entry.mimes.includes('text/xml')) return 'xml';
-  if (entry.mimes.some(mime => mime.startsWith('text/'))) return 'text';
-  return 'binary';
-}
-
 function resolveBinaryFilename(format, entry) {
-  const primaryExt = entry.extensions[0] || '.bin';
+  const primaryExt = entry.primaryExtension || '.bin';
   return format.endsWith(primaryExt) ? format : `${format}${primaryExt}`;
 }
 
@@ -98,14 +30,14 @@ const ADAPTER_BY_ID = new Map(adapterCatalog.map(entry => [entry.adapterId, entr
 export const danAnyFormatCatalog = adapterCatalog
   .filter(entry => entry.canExport && entry.adapterId !== ASS_ADAPTER_ID)
   .map(entry => {
-    const format = resolveFormatName(entry);
-    const type = resolveResultType(entry);
+    const format = entry.shortFormat;
+    const type = entry.payloadKind;
     return {
       format,
       adapterId: entry.adapterId,
       displayName: entry.displayName,
       type,
-      contentType: type === 'text' ? `${entry.mimes[0] || 'text/plain'}; charset=utf-8` : undefined,
+      contentType: type === 'text' ? `${entry.primaryMime || 'text/plain'}; charset=utf-8` : undefined,
       filename: type === 'binary' ? resolveBinaryFilename(format, entry) : undefined,
     };
   });
@@ -355,7 +287,7 @@ function isBinaryAdapter(adapterId) {
     ? adapterId
     : `dan_any.adapter.${adapterId}`;
   const entry = ADAPTER_BY_ID.get(canonical);
-  return entry ? resolveResultType(entry) === 'binary' : false;
+  return entry ? entry.payloadKind === 'binary' : false;
 }
 
 function isAssAdapter(adapterId) {
@@ -486,7 +418,7 @@ async function createJsRuntime() {
   function loadAdapterModule(adapterId) {
     let task = loadedModules.get(adapterId);
     if (!task) {
-      const loader = JS_ADAPTER_LOADERS[adapterId];
+      const loader = ADAPTER_LOADERS[adapterId];
       if (!loader) throw new Error(`Unsupported dan-any adapter: ${adapterId}`);
       task = loader().catch(error => {
         loadedModules.delete(adapterId);
@@ -520,7 +452,7 @@ async function createJsRuntime() {
   async function ensurePlugin(pluginId) {
     let task = pendingPlugins.get(pluginId);
     if (!task) {
-      const loader = JS_PLUGIN_LOADERS[pluginId];
+      const loader = PLUGIN_LOADERS[pluginId];
       if (!loader) throw new Error(`Unsupported dan-any plugin: ${pluginId}`);
       task = loader().then(mod => {
         client.registerPluginModule(mod.PLUGIN_ID || pluginId, mod.component);
@@ -536,12 +468,11 @@ async function createJsRuntime() {
   }
 
   async function ensureAdaptersForDetect(filename = '') {
-    const clean = String(filename || '').toLowerCase().replace(/\.(?:gz|zz|z|br)$/, '');
-    const matched = adapterCatalog.filter(entry =>
-      entry.extensions.some(ext => ext && clean.endsWith(ext.toLowerCase())),
-    );
-    const targets = matched.length > 0 ? matched : adapterCatalog;
-    await ensureAdaptersInOrder(targets);
+    const ids = selectAdapterIdsForFilename(String(filename || ''));
+    const targets = ids
+      .map(id => ADAPTER_BY_ID.get(id))
+      .filter(Boolean);
+    await ensureAdaptersInOrder(targets.length > 0 ? targets : adapterCatalog);
   }
 
   async function ensureAllAdapters() {
@@ -841,26 +772,35 @@ function extractRecordText(content) {
   return '';
 }
 
-async function applyNativeDowngradeIfNeeded(runtime, bundleBytes, modeOverride) {
-  if (!(bundleBytes instanceof Uint8Array) || bundleBytes.length === 0) return bundleBytes;
+async function buildNativeDowngradeStep(runtime, bundleBytes, modeOverride) {
+  if (!(bundleBytes instanceof Uint8Array) || bundleBytes.length === 0) return null;
   const downgradeMode = modeOverride || configuredNativeDowngrade;
-  if (downgradeMode === 'off') return bundleBytes;
+  if (downgradeMode === 'off') return null;
   const { pkg, client, nativeDowngradePb } = runtime;
   const summary = client.batchSummary(bundleBytes, { include: ['advanced'] });
-  if (!summary?.advancedRecords) return bundleBytes;
+  if (!summary?.advancedRecords) return null;
   await runtime.ensurePlugin(NATIVE_DOWNGRADE_PLUGIN_ID);
   const onUnparseable = downgradeMode === 'drop'
     ? nativeDowngradePb.NativeDowngradeUnparseable.DROP
     : nativeDowngradePb.NativeDowngradeUnparseable.RAW_TEXT;
-  const downgradeCfg = pkg.toBinary(
-    nativeDowngradePb.NativeDowngradeConfigSchema,
-    pkg.create(nativeDowngradePb.NativeDowngradeConfigSchema, {
-      target: nativeDowngradePb.NativeDowngradeTarget.TEXT,
-      onUnparseable,
-    }),
-  );
-  const downgradeResp = client.plugin(NATIVE_DOWNGRADE_PLUGIN_ID, 'apply', downgradeCfg, bundleBytes);
-  return downgradeResp?.outputBundle?.length ? downgradeResp.outputBundle : bundleBytes;
+  return {
+    pluginId: NATIVE_DOWNGRADE_PLUGIN_ID,
+    method: 'apply',
+    config: pkg.toBinary(
+      nativeDowngradePb.NativeDowngradeConfigSchema,
+      pkg.create(nativeDowngradePb.NativeDowngradeConfigSchema, {
+        target: nativeDowngradePb.NativeDowngradeTarget.TEXT,
+        onUnparseable,
+      }),
+    ),
+  };
+}
+
+async function applyNativeDowngradeIfNeeded(runtime, bundleBytes, modeOverride) {
+  const step = await buildNativeDowngradeStep(runtime, bundleBytes, modeOverride);
+  if (!step) return bundleBytes;
+  const resp = runtime.client.plugin(step.pluginId, step.method, step.config, bundleBytes);
+  return resp?.outputBundle?.length ? resp.outputBundle : bundleBytes;
 }
 
 function placementToMode(placement) {
@@ -1044,28 +984,40 @@ export async function importSourceDanAny(adapterId, input, options = {}) {
   await runtime.ensureAdapter(adapterId);
 
   let bundleBytes = await client.importBytes(payload, adapterId);
-  bundleBytes = await applyNativeDowngradeIfNeeded(runtime, bundleBytes);
+  const steps = [];
+  const downgradeStep = await buildNativeDowngradeStep(runtime, bundleBytes);
+  if (downgradeStep) steps.push(downgradeStep);
 
   if (Number.isFinite(adDurationMs) && adDurationMs > 0) {
     await runtime.ensurePlugin(TIMELINE_PLUGIN_ID);
-    const offsetCfg = pkg.toBinary(
-      timelinePb.TimelineConfigSchema,
-      pkg.create(timelinePb.TimelineConfigSchema, {
-        offsetMs: -BigInt(Math.trunc(adDurationMs)),
-      }),
-    );
-    const offsetResp = client.plugin(TIMELINE_PLUGIN_ID, 'apply', offsetCfg, bundleBytes);
-    if (offsetResp?.outputBundle?.length) {
-      bundleBytes = offsetResp.outputBundle;
-    }
+    steps.push({
+      pluginId: TIMELINE_PLUGIN_ID,
+      method: 'apply',
+      config: pkg.toBinary(
+        timelinePb.TimelineConfigSchema,
+        pkg.create(timelinePb.TimelineConfigSchema, {
+          offsetMs: -BigInt(Math.trunc(adDurationMs)),
+        }),
+      ),
+    });
+  }
+
+  if (extractLikes) {
+    await runtime.ensurePlugin(WEIGHT_FORMULA_PLUGIN_ID);
+    steps.push({
+      pluginId: WEIGHT_FORMULA_PLUGIN_ID,
+      method: 'extract_like_counts',
+      config: new Uint8Array(0),
+    });
   }
 
   let likesMap = new Map();
-  if (extractLikes) {
-    await runtime.ensurePlugin(WEIGHT_FORMULA_PLUGIN_ID);
-    const likeResp = client.plugin(WEIGHT_FORMULA_PLUGIN_ID, 'extract_like_counts', new Uint8Array(0), bundleBytes);
-    if (likeResp?.report?.length) {
-      const report = pkg.fromBinary(weightFormulaPb.LikeCountReportSchema, likeResp.report);
+  if (steps.length > 0) {
+    const result = client.runPipeline(bundleBytes, steps, { digestMode: 'once_at_end' });
+    if (result?.bundle?.length) bundleBytes = result.bundle;
+    const likeReport = result?.stepReports?.find(step => step.pluginId === WEIGHT_FORMULA_PLUGIN_ID);
+    if (likeReport?.report?.length) {
+      const report = pkg.fromBinary(weightFormulaPb.LikeCountReportSchema, likeReport.report);
       for (const entry of report.entries || []) {
         likesMap.set(entry.recordId, Number(entry.likeCount));
       }
@@ -1150,7 +1102,7 @@ export async function parseDanAny(input, options = {}) {
   }
 
   const entry = ADAPTER_BY_ID.get(adapterId);
-  const format = entry ? resolveFormatName(entry) : adapterId.replace(/^dan_any\.adapter\./, '');
+  const format = entry ? entry.shortFormat : adapterId.replace(/^dan_any\.adapter\./, '');
   return { adapterId, format, comments };
 }
 
@@ -1186,18 +1138,14 @@ function resolveAssParams(envs) {
     log('warn', `[system] [ass] Invalid ASS_RESOLUTION "${envs.assResolution}"; using 1080p`);
   }
   const { width: playResX, height: playResY } = resolution || ASS_RESOLUTIONS['1080p'];
-  const scale = playResY / ASS_BASE_HEIGHT;
-  const scaleValue = value => Math.round(value * scale * 1000) / 1000;
   const fontSize = number('assFontSize', 40, 12, 96);
-  const scaledFontSize = Math.max(1, Math.round(fontSize * scale));
-  const outline = Math.max(0, scaleValue(number('assOutline', 2, 0, 10)));
-  const lineGap = Math.max(0, scaleValue(number('assLineGap', 2, 0, 20)));
-  const sideMargin = Math.max(0, scaleValue(number('assSideMargin', 2, 0, 20)));
+  const outline = Math.max(0, number('assOutline', 2, 0, 10));
+  const lineGap = Math.max(0, number('assLineGap', 2, 0, 20));
+  const sideMargin = Math.max(0, number('assSideMargin', 2, 0, 20));
   const fontName = String(envs.assFontName ?? '').replace(/[,\r\n]/g, ' ').trim() || 'Microsoft YaHei';
   const opacity = Math.round(number('assOpacity', 100, 0, 100));
   const displayArea = number('assDisplayArea', 40, 10, 100);
   const scrollArea = displayArea / 100;
-  const bottomReservePx = Math.round(ASS_BOTTOM_RESERVE_PX * scale);
   const scrollTimeMs = Math.round(number('assScrollDuration', 10, 1, 30) * 1000);
   const fixTimeMs = Math.round(number('assStaticDuration', 5, 1, 30) * 1000);
   const bold = boolean('assBold', false);
@@ -1205,14 +1153,15 @@ function resolveAssParams(envs) {
   return {
     playResX,
     playResY,
+    referenceHeight: ASS_BASE_HEIGHT,
     fontName,
-    scaledFontSize,
+    fontSize,
     outline,
     lineGap,
     sideMargin,
     opacity,
     scrollArea,
-    bottomReservePx,
+    bottomReservePx: ASS_BOTTOM_RESERVE_PX,
     scrollTimeMs,
     fixTimeMs,
     bold,
@@ -1282,11 +1231,12 @@ async function convertAssLite(danmuData, envs) {
     assPlayResX: params.playResX,
     assPlayResY: params.playResY,
     assFontName: params.fontName,
-    assBaseFontSize: params.scaledFontSize,
+    assBaseFontSize: params.fontSize,
     assBold: params.bold,
     assOutline: params.outline,
     assOpacity: params.opacity,
     assBottomReservePx: params.bottomReservePx,
+    assReferenceHeight: params.referenceHeight,
     assScrollArea: params.scrollArea,
     assScrollTimeMs: params.scrollTimeMs,
     assFixTimeMs: params.fixTimeMs,
@@ -1333,7 +1283,7 @@ async function convertAss(danmuData, envs) {
       playResX: params.playResX,
       playResY: params.playResY,
       fontName: params.fontName,
-      baseFontSize: params.scaledFontSize,
+      baseFontSize: params.fontSize,
       fontSizeMode: pkg.ass.AssFontSizeMode.OVERRIDE,
       bold: params.bold,
       overrideBold: true,
@@ -1346,6 +1296,7 @@ async function convertAss(danmuData, envs) {
       fixTimeMs: params.fixTimeMs,
       lineGap: params.lineGap,
       sideMargin: params.sideMargin,
+      referenceHeight: params.referenceHeight,
       maxDelayMs: 0,
       dropOverflow: true,
       includeRaw: false,
