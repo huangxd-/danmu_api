@@ -814,7 +814,7 @@ function scheduleFormattedCacheUpgrade(cacheKey, formatKey, format, comments, en
         await writePersistedFormattedCache(cacheKey, formatKey, fullConverted, { expectedEpoch });
       }
     }
-  });
+  }, { estimatedCommentCount: comments.length });
 }
 
 // 根据格式参数返回弹幕数据
@@ -885,7 +885,7 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
         if (stored && formatTier === 'full') {
           scheduleDanAnyBackgroundTask(`persist-fmt:${cacheKey}:${formatCacheKey}`, async () => {
             await writePersistedFormattedCache(cacheKey, formatCacheKey, converted, { expectedEpoch: cacheEpoch });
-          }, { checkMemoryPressure: false });
+          }, { checkMemoryPressure: false, estimatedCommentCount: watermarkedData.comments.length });
         } else if (allowBgFormatUpgrade && !context.skipFormatUpgrade && entry.tier === 'full') {
           scheduleFormattedCacheUpgrade(
             cacheKey,

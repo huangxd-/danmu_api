@@ -16,6 +16,7 @@ import { resolveFavoriteForSearchKeyword, resolveFileFavorite, fileFavoriteKey }
 import { formatDanmuResponse, convertToDanmakuJson } from "../utils/danmu-util.js";
 import {
   convertDanAny,
+  canFitDanAnyFullTask,
   captureDanAnyDirectCalls,
   getActiveLifecycleContext,
   getDanAnyDualTrackSession,
@@ -242,6 +243,10 @@ function buildSegmentCacheKey(segment) {
 function canRunBackgroundFullUpgrade(danmus, fetchMode, dualTrackSession) {
   if (fetchMode !== 'dual' || typeof dualTrackSession?.fullBuilder !== 'function') return false;
   if (!isCommentCacheReusable(danmus.length)) return false;
+  if (!canFitDanAnyFullTask(danmus.length)) {
+    log('warn', `[system] [dan-any] Full 升级预估超出当前 V8 堆预算，保留 Lite 缓存 (${danmus.length} 条)`);
+    return false;
+  }
   const explicitlyForcedDual = globals.danAnyMode === 'dual';
   if (!explicitlyForcedDual && !shouldAllowBackgroundFullUpgrade(danmus.length)) {
     return false;
@@ -256,6 +261,7 @@ function scheduleCommentFullUpgrade({
   applyPostOffsets,
   queryFormat,
   expectedEpoch,
+  estimatedCommentCount,
 }) {
   if (!cacheKey || typeof fullBuilder !== 'function' || generation == null) return false;
   const resolvedFormat = String(queryFormat || globals.danmuOutputFormat || 'json').toLowerCase();
@@ -289,7 +295,7 @@ function scheduleCommentFullUpgrade({
           tier: 'full',
           expectedGeneration: nextGeneration,
           expectedEpoch,
-        });
+        }, { estimatedCommentCount });
         if (stored) {
           await writePersistedFormattedCache(cacheKey, formatCacheKey, converted, { expectedEpoch });
         }
@@ -4916,6 +4922,7 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
         fullBuilder: dualTrackSession.fullBuilder,
         queryFormat,
         expectedEpoch: cacheEpoch,
+        estimatedCommentCount: danmus.length,
         applyPostOffsets: (fullList) => {
           let adjusted = fullList;
           if (!isMergedUrl && singleUrlOffset !== 0 && Array.isArray(adjusted) && adjusted.length > 0) {
@@ -5229,6 +5236,7 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
           fullBuilder: dualTrackSession.fullBuilder,
           queryFormat,
           expectedEpoch: cacheEpoch,
+          estimatedCommentCount: danmus.length,
           applyPostOffsets: (fullList) => {
             if (singleUrlOffset === 0 || !Array.isArray(fullList) || fullList.length === 0) return fullList;
             if (singleUrlOffsetPercent) {
@@ -5459,6 +5467,7 @@ export async function getSegmentComment(segment, queryFormat) {
           fullBuilder: dualTrackSession.fullBuilder,
           queryFormat,
           expectedEpoch: cacheEpoch,
+          estimatedCommentCount: danmus.length,
         });
       } else persistFullOnly(fetchMode, cacheKey, danmus, cacheEpoch);
     }

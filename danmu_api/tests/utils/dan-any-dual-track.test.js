@@ -12,13 +12,17 @@ import {
 } from '../../utils/cache-util.js';
 import {
   clearPendingDanAnyUpgrades,
+  canFitDanAnyFullTask,
   captureDanAnyDirectCalls,
   convertDanAny,
   danAnyFormatCatalog,
+  getDanAnyDualTrackSession,
   getHostResourceProfile,
   importSourceDanAny,
   resolveEffectiveDanAnyMode,
   runWithDanAnyDualTrack,
+  runWithDanAnyMode,
+  replayDirectDanAnyCalls,
   scheduleDanAnyBackgroundTask,
   selectDanAnyBackend,
   setDanAnyBackendForTest,
@@ -142,6 +146,56 @@ test('并行来源分别捕获自己的 dan-any directCalls', async () => {
   assert.equal(result[0].directCalls[0].input, firstPayload);
   assert.equal(result[1].directCalls.length, 1);
   assert.equal(result[1].directCalls[0].input, secondPayload);
+
+  const duplicatedLiteItem = result[0].directCalls[0].liteResult[0];
+  const replayed = await replayDirectDanAnyCalls(
+    [duplicatedLiteItem, duplicatedLiteItem],
+    result[0].directCalls,
+  );
+  assert.equal(replayed.length, 1, '同一解析 slot 重复出现在 raw 中时只替换一次');
+});
+
+test('非升级 Lite 会话不捕获 directCalls 或保留 fullBuilder', async () => {
+  let session;
+  await runWithDanAnyMode('lite', async () => {
+    session = getDanAnyDualTrackSession();
+    await importSourceDanAny('dan_any.adapter.renren-json', [{ d: '仅 Lite', p: '1,1,16777215,0,0,0,u1,c1' }]);
+  });
+  assert.equal(session.upgradable, false);
+  assert.equal(session.directCalls.length, 0);
+  assert.equal(session.fullBuilder, null);
+});
+
+test('Full 升级按堆上限与剩余堆预算估算，阻止大批量 OOM 风险', async context => {
+  setHostResourceProfileForTest({ tier: 'balanced', memoryLimitMB: 256, heapLimitMB: 256, cpuCount: 2, runtime: 'node' });
+  setMemoryUsageForTest(() => ({ heapUsed: 20 * 1024 * 1024, rss: 40 * 1024 * 1024 }));
+  context.after(() => {
+    setHostResourceProfileForTest(null);
+    setMemoryUsageForTest(null);
+  });
+
+  assert.equal(canFitDanAnyFullTask(20000), true);
+  assert.equal(canFitDanAnyFullTask(100000), false);
+  setHostResourceProfileForTest({ tier: 'balanced', memoryLimitMB: 256, heapLimitMB: 4096, cpuCount: 2, runtime: 'node' });
+  setMemoryUsageForTest(() => ({ heapUsed: 20 * 1024 * 1024, rss: 100 * 1024 * 1024 }));
+  assert.equal(canFitDanAnyFullTask(20000), false, 'cgroup cap must constrain a larger V8 heap');
+  setMemoryUsageForTest(() => ({ heapUsed: 20 * 1024 * 1024, rss: 40 * 1024 * 1024 }));
+  setHostResourceProfileForTest({ tier: 'balanced', memoryLimitMB: 256, heapLimitMB: 256, cpuCount: 2, runtime: 'node' });
+  await assert.rejects(
+    runWithDanAnyMode('full', () => importSourceDanAny('dan_any.adapter.renren-json', Array(100000).fill({ d: 'x' }))),
+    /available heap budget/,
+  );
+  await assert.rejects(
+    convertDanAny({ count: 100000, comments: Array(100000).fill({ m: 'x' }) }, 'danuni.v2.json', {}, { mode: 'full' }),
+    /available heap budget/,
+  );
+
+  let fullTaskRan = false;
+  scheduleDanAnyBackgroundTask('heap-budget:reject', async () => { fullTaskRan = true; }, {
+    estimatedCommentCount: 100000,
+  });
+  await waitForPendingDanAnyUpgrades();
+  assert.equal(fullTaskRan, false);
 });
 
 test('双线全链路（JSON 源）：先轻量解析输出并写 lite 缓存，后台全量计算完成后自动切换缓存数据且不重复抓取', async context => {
@@ -384,6 +438,7 @@ test('缓存并发安全：generation 变更或缓存清空时后台旧结果不
 });
 
 test('selectDanAnyBackend 依据 benchmark 按引擎、操作类型、载体与宿主能力选择最优后端', () => {
+  setHostResourceProfileForTest({ tier: 'high', memoryLimitMB: 8192, heapLimitMB: 8192, cpuCount: 8, runtime: 'node' });
   setDanAnyBackendForTest('auto');
   try {
     // Full 引擎：仅 wasm-gc 选 wasm；线性 wasm / 无 wasm 选 js
@@ -432,6 +487,7 @@ test('selectDanAnyBackend 依据 benchmark 按引擎、操作类型、载体与�
     assert.equal(selectDanAnyBackend({ engine: 'lite', op: 'export', adapterId: 'dan_any.adapter.bili-xml', capability: 'none' }), 'wasm');
   } finally {
     setDanAnyBackendForTest('auto');
+    setHostResourceProfileForTest(null);
   }
 });
 
@@ -610,6 +666,8 @@ test('Node without process.getBuiltinModule uses the compatible builtin loader',
     assert.equal(profile.runtime, 'node');
     assert.ok(profile.memoryLimitMB > 0);
     assert.ok(profile.cpuCount > 0);
+    assert.ok(profile.heapLimitMB > 0);
+    assert.ok(profile.memoryLimitMB <= profile.heapLimitMB);
   } finally {
     if (descriptor) Object.defineProperty(process, 'getBuiltinModule', descriptor);
     else delete process.getBuiltinModule;

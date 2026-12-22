@@ -17,6 +17,7 @@ const optionalModules = {
     export function getHostResourceProfile() { return { tier: 'constrained', memoryLimitMB: 128, cpuCount: 1, runtime: 'forward' }; }
     export function resolveEffectiveDanAnyMode() { return 'lite'; }
     export function shouldAllowBackgroundFullUpgrade() { return false; }
+    export function canFitDanAnyFullTask() { return false; }
     export function isMemoryUnderPressure() { return false; }
     export function getActiveDanAnyMode() { return null; }
     export function getDanAnyDualTrackSession() { return null; }

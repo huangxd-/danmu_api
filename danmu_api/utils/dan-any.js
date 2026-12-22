@@ -131,6 +131,8 @@ const BALANCED_MEMORY_LIMIT_MB = 2048;
 const MAX_BACKGROUND_QUEUE_SIZE = 4;
 const DEFAULT_RSS_PRESSURE_RATIO = 0.7;
 const BALANCED_MAX_FULL_COMMENTS = 15000;
+const FULL_TASK_BYTES_PER_COMMENT = 9 * 1024;
+const FULL_TASK_HEAP_RESERVE_RATIO = 0.1;
 
 let testBackendOverride = null;
 let testHostProfileOverride = null;
@@ -170,6 +172,22 @@ function readCgroupMemoryLimitBytes() {
   return null;
 }
 
+function readV8HeapStatistics() {
+  const proc = globalThis.process;
+  if (typeof proc?.versions?.node !== 'string') return null;
+  try {
+    const v8 = typeof proc.getBuiltinModule === 'function'
+      ? proc.getBuiltinModule('node:v8')
+      : nodeRequire('node:v8');
+    const stats = v8.getHeapStatistics?.();
+    return Number.isFinite(stats?.heap_size_limit) && stats.heap_size_limit > 0
+      ? stats
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 function detectHostResourceProfileUncached() {
   if (globalThis.navigator?.userAgent === 'Cloudflare-Workers') {
     return { tier: 'constrained', memoryLimitMB: 128, cpuCount: 1, runtime: 'workers' };
@@ -197,24 +215,22 @@ function detectHostResourceProfileUncached() {
     effectiveBytes = effectiveBytes !== null ? Math.min(effectiveBytes, cgroupBytes) : cgroupBytes;
   }
 
-  try {
-    const v8 = typeof proc.getBuiltinModule === 'function'
-      ? proc.getBuiltinModule('node:v8')
-      : nodeRequire('node:v8');
-    const heapLimit = v8.getHeapStatistics?.()?.heap_size_limit;
-    if (Number.isFinite(heapLimit) && heapLimit > 0 && effectiveBytes === null) {
-      effectiveBytes = heapLimit;
-    }
-  } catch {}
+  const heapStats = readV8HeapStatistics();
+  if (heapStats) {
+    effectiveBytes = effectiveBytes !== null
+      ? Math.min(effectiveBytes, heapStats.heap_size_limit)
+      : heapStats.heap_size_limit;
+  }
 
   const memoryLimitMB = effectiveBytes !== null ? Math.round(effectiveBytes / MiB) : 512;
+  const heapLimitMB = heapStats ? Math.round(heapStats.heap_size_limit / MiB) : null;
   const tier = (memoryLimitMB <= LOW_MEMORY_LIMIT_MB || cpuCount <= 1)
     ? 'constrained'
     : (memoryLimitMB <= BALANCED_MEMORY_LIMIT_MB || cpuCount <= 2)
       ? 'balanced'
       : 'high';
 
-  return { tier, memoryLimitMB, cpuCount, runtime: 'node' };
+  return { tier, memoryLimitMB, heapLimitMB, cpuCount, runtime: 'node' };
 }
 
 export function getHostResourceProfile() {
@@ -244,6 +260,40 @@ export function isMemoryUnderPressure(profile = getHostResourceProfile(), thresh
   } catch {
     return false;
   }
+}
+
+export function canFitDanAnyFullTask(commentCount, profile = getHostResourceProfile()) {
+  if (!Number.isFinite(commentCount) || commentCount <= 0) return true;
+  const memoryUsage = testMemoryUsageOverride
+    ? testMemoryUsageOverride()
+    : (typeof process !== 'undefined' && typeof process.memoryUsage === 'function'
+      ? process.memoryUsage()
+      : null);
+  if (!memoryUsage) return false;
+
+  const estimatedBytes = Math.ceil(commentCount * FULL_TASK_BYTES_PER_COMMENT);
+  let checkedBudget = false;
+  if (Number.isFinite(profile?.heapLimitMB) && profile.heapLimitMB > 0) {
+    const usedHeapBytes = Number.isFinite(memoryUsage.heapUsed)
+      ? memoryUsage.heapUsed
+      : memoryUsage.rss;
+    if (!Number.isFinite(usedHeapBytes)) return false;
+    const heapLimitBytes = profile.heapLimitMB * MiB;
+    const reserveBytes = Math.ceil(heapLimitBytes * FULL_TASK_HEAP_RESERVE_RATIO);
+    if (estimatedBytes + usedHeapBytes + reserveBytes > heapLimitBytes) return false;
+    checkedBudget = true;
+  }
+  if (Number.isFinite(profile?.memoryLimitMB) && profile.memoryLimitMB > 0) {
+    const usedMemoryBytes = Number.isFinite(memoryUsage.rss)
+      ? memoryUsage.rss
+      : memoryUsage.heapUsed;
+    if (!Number.isFinite(usedMemoryBytes)) return false;
+    const memoryLimitBytes = profile.memoryLimitMB * MiB;
+    const reserveBytes = Math.ceil(memoryLimitBytes * FULL_TASK_HEAP_RESERVE_RATIO);
+    if (estimatedBytes + usedMemoryBytes + reserveBytes > memoryLimitBytes) return false;
+    checkedBudget = true;
+  }
+  return checkedBudget;
 }
 
 export function resolveEffectiveDanAnyMode(requestedMode = configuredMode, profile = getHostResourceProfile()) {
@@ -606,6 +656,7 @@ export function withDanAnyDirectCaptureSuppressed(fn) {
 export function runWithDanAnyMode(mode, fn) {
   return danAnySessionStorage.run({
     mode: mode === 'lite' ? 'lite' : 'full',
+    upgradable: false,
     directCalls: [],
     fullBuilder: null,
     suppressDirectCapture: false,
@@ -615,6 +666,7 @@ export function runWithDanAnyMode(mode, fn) {
 export async function runWithDanAnyDualTrack(fn) {
   const session = {
     mode: 'lite',
+    upgradable: true,
     directCalls: [],
     fullBuilder: null,
     suppressDirectCapture: false,
@@ -625,7 +677,7 @@ export async function runWithDanAnyDualTrack(fn) {
 
 export function registerDualTrackFullBuilder(builder) {
   const session = danAnySessionStorage.getStore();
-  if (session && session.mode === 'lite' && typeof builder === 'function') {
+  if (session && session.mode === 'lite' && session.upgradable && typeof builder === 'function') {
     session.fullBuilder = builder;
   }
 }
@@ -640,6 +692,11 @@ function drainBackgroundTaskQueue() {
     try {
       if (item.checkMemoryPressure && isMemoryUnderPressure(getHostResourceProfile(), item.pressureRatio)) {
         log('warn', `[system] [dan-any] 当前内存水位偏高，跳过后台全量计算 (${item.taskKey})`);
+      } else if (
+        item.estimatedCommentCount !== null
+        && !canFitDanAnyFullTask(item.estimatedCommentCount)
+      ) {
+        log('warn', `[system] [dan-any] Full 任务预估超出当前 V8 堆预算，跳过 (${item.taskKey}, ${item.estimatedCommentCount} 条)`);
       } else {
         await runWithTrace(null, () => runWithDanAnyMode('full', item.taskFn));
       }
@@ -688,6 +745,9 @@ export function scheduleDanAnyBackgroundTask(taskKey, taskFn, options = {}) {
     resolve: resolveTask,
     checkMemoryPressure: options.checkMemoryPressure !== false,
     pressureRatio: options.pressureRatio ?? (profile.tier === 'balanced' ? 0.6 : DEFAULT_RSS_PRESSURE_RATIO),
+    estimatedCommentCount: Number.isFinite(options.estimatedCommentCount)
+      ? options.estimatedCommentCount
+      : null,
   };
 
   pendingBackgroundTasks.set(taskKey, promise);
@@ -939,7 +999,7 @@ export async function importSourceDanAny(adapterId, input, options = {}) {
   if (mode === 'lite') {
     const liteResults = await importSourceDanAnyLite(adapterId, input, options);
     const capture = directCaptureStorage.getStore();
-    if (session && session.mode === 'lite' && !capture?.suppressed) {
+    if (session && session.mode === 'lite' && session.upgradable && !capture?.suppressed) {
       const call = {
         adapterId,
         input,
@@ -970,6 +1030,13 @@ export async function importSourceDanAny(adapterId, input, options = {}) {
     : JSON.stringify(input);
   if (typeof payload === 'string' && !payload.trim()) return [];
   if (payload instanceof Uint8Array && payload.length === 0) return [];
+  const countableInput = Array.isArray(input)
+    ? input
+    : (Array.isArray(input?.comments) ? input.comments : null);
+  if (countableInput && !canFitDanAnyFullTask(countableInput.length)) {
+    log('warn', `[system] [dan-any] Full 导入预估超出当前 V8 堆预算，跳过 (${countableInput.length} 条)`);
+    throw new Error(`Full dan-any import exceeds the available heap budget (${countableInput.length} comments)`);
+  }
 
   const runtime = await getRuntime();
   const { pkg, client, adOffsetPb, weightFormulaPb } = runtime;
@@ -1357,6 +1424,10 @@ export async function convertDanAny(danmuData, format, envs = {}, options = {}) 
   const mode = options.mode || getActiveDanAnyMode() || 'full';
   if (mode === 'lite') {
     return convertDanAnyLite(danmuData, format, envs);
+  }
+  if (Array.isArray(danmuData?.comments) && !canFitDanAnyFullTask(danmuData.comments.length)) {
+    log('warn', `[system] [dan-any] Full 导出预估超出当前 V8 堆预算，跳过 (${danmuData.comments.length} 条)`);
+    throw new Error(`Full dan-any export exceeds the available heap budget (${danmuData.comments.length} comments)`);
   }
 
   if (format === 'ass' || format === 'generic.ass') return convertAss(danmuData, envs);
