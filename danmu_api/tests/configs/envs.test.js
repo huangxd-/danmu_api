@@ -560,6 +560,22 @@ test('resolveEpisodeTitleFilter 未设置走默认、自定义覆盖、非法回
   }
 });
 
+test('resolveEpisodeTitleFilter 词表过滤综艺花絮“局”并保留剧情“局”标题', () => {
+  const saved = snapshotProcessEnv();
+  try {
+    initEnvs({});
+    const filter = Envs.resolveEpisodeTitleFilter();
+    for (const title of ['坦白局', '复盘局', '火锅局', '第6期解忧局:一碗酱油', '烧烤局', '饭局', '酒局', '熟人局', '盲问局']) {
+      assert.strictEqual(title.replace(filter, ''), '', `${title} 应命中过滤`);
+    }
+    for (const title of ['06:美人首(六) 假公主是剥皮恶鬼？婚礼直接变杀局', '大局已定', '局中局', '火星情报局', '邮局', '局长']) {
+      assert.strictEqual(title.replace(filter, ''), title, `${title} 应保留`);
+    }
+  } finally {
+    restoreProcessEnv(saved);
+  }
+});
+
 test('resolveTitleNoiseFilter 默认/覆盖/非法回退/显式空值禁用', () => {
   const saved = snapshotProcessEnv();
   try {
