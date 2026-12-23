@@ -4,11 +4,28 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import https from 'node:https';
 import http from 'node:http';
 import { extractPageTitle } from './http-shared.js';
-import { isPublicHttpUrl, isPublicIpAddress, isIpLiteralHost } from './http-shared-ssrf.js';
+import {
+  isPublicHttpUrl,
+  isPublicIpAddress,
+  isIpLiteralHost,
+  matchesAnyCidrRule,
+  isFakeIpAddress,
+  resolveSsrfPolicy,
+} from './http-shared-ssrf.js';
 export { toLogSourceName, jsonResponse, xmlResponse, binResponse, buildQueryString, sortedQueryString, updateQueryString, getPathname } from './http-shared.js';
 
 // 跨异步生命周期链路的日志上下文追踪器
 export const sourceLogContext = new AsyncLocalStorage();
+
+// 单次请求范围内的上游 HTTP 失败记录，用于区分「上游全挂」与「真实零弹幕」
+export const httpFailureContext = new AsyncLocalStorage();
+
+export function recordHttpFailure(error) {
+  const state = httpFailureContext.getStore();
+  if (!state) return;
+  state.failures++;
+  if (!state.lastError) state.lastError = error;
+}
 
 // 单次搜索请求内的 HTTP 响应复用缓存: 相同 URL 的重复 GET 直接复用, 借助 AsyncLocalStorage 实现请求级隔离
 export const httpCacheContext = new AsyncLocalStorage();
@@ -145,34 +162,140 @@ function pinnedNodeFetchAgent(parsedUrl) {
 }
 
 let publicFetchAgent = null;
-let publicFetchAgentPromise = null;
-async function getPublicFetchAgent() {
-  if (!publicFetchAgentPromise) {
-    // undici 用于为 Node 原生 fetch 提供按已校验 IP 建连的连接器；不可用时降级为普通 fetch
+let serverlessFetchAgent = null;
+let undiciModulePromise = null;
+const envProxyAgents = new Map();
+const ENV_PROXY_AGENT_LIMIT = 8;
+
+function loadUndici() {
+  if (!undiciModulePromise) {
     const undiciName = ['und', 'ici'].join('');
-    publicFetchAgentPromise = import(undiciName)
-      .then(mod => mod.Agent || mod.default?.Agent || null)
+    undiciModulePromise = import(undiciName)
+      .then(mod => mod.default || mod)
       .catch(() => null);
   }
-  const AgentCtor = await publicFetchAgentPromise;
+  return undiciModulePromise;
+}
+
+async function getPublicFetchAgent(ephemeralContainer = false) {
+  const mod = await loadUndici();
+  const AgentCtor = mod?.Agent || null;
   if (!AgentCtor) return null;
+  if (ephemeralContainer) {
+    if (!serverlessFetchAgent) {
+      serverlessFetchAgent = new AgentCtor({
+        connect: { lookup: pinnedLookup },
+        keepAliveTimeout: 4000,
+        keepAliveMaxTimeout: 10000,
+      });
+    }
+    return serverlessFetchAgent;
+  }
   if (!publicFetchAgent) publicFetchAgent = new AgentCtor({ connect: { lookup: pinnedLookup } });
   return publicFetchAgent;
 }
 
-// 解析公网 http(s) 目标：主机字符串校验通过后解析全部 A/AAAA 并逐一校验为公网地址；
-// 无 DNS 接口的运行时（如边缘 Worker）退化为主机字符串校验；返回已校验地址供连接固定
-export async function resolvePublicHttpTarget(rawUrl, role = 'URL') {
+async function getEnvProxyAgent(proxyUrl) {
+  if (!proxyUrl) return null;
+  if (envProxyAgents.has(proxyUrl)) return envProxyAgents.get(proxyUrl);
+  const mod = await loadUndici();
+  const ProxyAgentCtor = mod?.ProxyAgent || null;
+  if (!ProxyAgentCtor) return null;
+  const agent = new ProxyAgentCtor(proxyUrl);
+  envProxyAgents.set(proxyUrl, agent);
+  while (envProxyAgents.size > ENV_PROXY_AGENT_LIMIT) {
+    envProxyAgents.delete(envProxyAgents.keys().next().value);
+  }
+  return agent;
+}
+
+function getRuntimeEnv() {
+  const procEnv = typeof process !== 'undefined' && process.env ? process.env : {};
+  const cfgEnv = globals.env && typeof globals.env === 'object' ? globals.env : null;
+  return cfgEnv ? { ...procEnv, ...cfgEnv } : procEnv;
+}
+
+function matchesNoProxy(parsedUrl, noProxyRaw) {
+  if (!noProxyRaw) return false;
+  const host = parsedUrl.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const port = parsedUrl.port || (parsedUrl.protocol === 'https:' ? '443' : '80');
+  for (const rawEntry of String(noProxyRaw).split(',')) {
+    const entry = rawEntry.trim().toLowerCase();
+    if (!entry) continue;
+    if (entry === '*') return true;
+    const colonIdx = entry.lastIndexOf(':');
+    const hasPort = colonIdx > 0 && !entry.includes(']') && /^\d+$/.test(entry.slice(colonIdx + 1));
+    const ruleHost = (hasPort ? entry.slice(0, colonIdx) : entry).replace(/^\./, '');
+    const rulePort = hasPort ? entry.slice(colonIdx + 1) : '';
+    if (rulePort && rulePort !== port) continue;
+    if (host === ruleHost || host.endsWith(`.${ruleHost}`)) return true;
+  }
+  return false;
+}
+
+export function resolveEnvProxyUrl(targetUrl, env = getRuntimeEnv()) {
+  if (!IS_NODE_RUNTIME || !env) return null;
+  const optIn = String(env.NODE_USE_ENV_PROXY || '').trim().toLowerCase();
+  if (optIn !== '1' && optIn !== 'true') return null;
+  let parsed;
+  try {
+    parsed = targetUrl instanceof URL ? targetUrl : new URL(String(targetUrl));
+  } catch {
+    return null;
+  }
+  if (matchesNoProxy(parsed, env.NO_PROXY || env.no_proxy)) return null;
+  const candidate = parsed.protocol === 'https:'
+    ? (env.HTTPS_PROXY || env.https_proxy || env.ALL_PROXY || env.all_proxy || '')
+    : (env.HTTP_PROXY || env.http_proxy || env.ALL_PROXY || env.all_proxy || '');
+  const trimmed = String(candidate).trim();
+  return /^https?:\/\//i.test(trimmed) ? trimmed : null;
+}
+
+export function getActiveSsrfPolicy(overrides = {}) {
+  const env = overrides.env ?? getRuntimeEnv();
+  const deployPlatform = overrides.deployPlatform ?? globals.deployPlatform ?? '';
+  const mode = overrides.mode ?? globals.ssrfCheckMode ?? env.SSRF_CHECK_MODE ?? 'auto';
+  const hasExplicitCidrs = overrides.allowCidrsRaw !== undefined || overrides.allowCidrsParsed !== undefined;
+  const allowCidrsParsed = hasExplicitCidrs
+    ? overrides.allowCidrsParsed
+    : (globals.ssrfAllowCidrs || null);
+  const allowCidrsRaw = overrides.allowCidrsRaw ?? (allowCidrsParsed ? '' : (env.SSRF_ALLOW_CIDRS || ''));
+  return resolveSsrfPolicy({ mode, allowCidrsRaw, allowCidrsParsed, deployPlatform, env });
+}
+
+export async function resolvePublicHttpTarget(rawUrl, role = 'URL', options = {}) {
   const targetUrl = String(rawUrl || '').trim();
   if (!isPublicHttpUrl(targetUrl)) throw new Error(`${role} is not a public http(s) host: ${rawUrl}`);
   const parsed = new URL(targetUrl);
   const host = parsed.hostname.replace(/^\[|\]$/g, '');
-  if (isIpLiteralHost(host)) {
-    return { url: targetUrl, host, addresses: null };
+  const policy = options.policy || getActiveSsrfPolicy(options);
+  const envProxyUrl = options.skipEnvProxy ? null : resolveEnvProxyUrl(parsed, options.env);
+  if (envProxyUrl) {
+    return {
+      url: targetUrl,
+      host,
+      addresses: null,
+      viaEnvProxy: true,
+      envProxyUrl,
+      ephemeralContainer: policy.profile.ephemeralContainer,
+    };
+  }
+  if (isIpLiteralHost(host) || !policy.checkDns) {
+    return {
+      url: targetUrl,
+      host,
+      addresses: null,
+      ephemeralContainer: policy.profile.ephemeralContainer,
+    };
   }
   const dnsPromises = await loadDnsPromises();
   if (!dnsPromises || typeof dnsPromises.lookup !== 'function') {
-    return { url: targetUrl, host, addresses: null };
+    return {
+      url: targetUrl,
+      host,
+      addresses: null,
+      ephemeralContainer: policy.profile.ephemeralContainer,
+    };
   }
   let records;
   try {
@@ -180,8 +303,12 @@ export async function resolvePublicHttpTarget(rawUrl, role = 'URL') {
   } catch (error) {
     const code = error?.code;
     if (!code || DNS_RUNTIME_UNAVAILABLE_CODES.has(code)) {
-      // DNS 接口不可用（边缘运行时兼容层）时保留主机字符串校验
-      return { url: targetUrl, host, addresses: null };
+      return {
+        url: targetUrl,
+        host,
+        addresses: null,
+        ephemeralContainer: policy.profile.ephemeralContainer,
+      };
     }
     throw new Error(`${role} DNS resolution failed: ${host}`);
   }
@@ -189,10 +316,35 @@ export async function resolvePublicHttpTarget(rawUrl, role = 'URL') {
     throw new Error(`${role} DNS resolution returned no address: ${host}`);
   }
   const addresses = records.map(record => record?.address).filter(Boolean);
-  if (addresses.length === 0 || addresses.some(address => !isPublicIpAddress(address))) {
+  if (addresses.length === 0) {
     throw new Error(`${role} resolves to a non-public address: ${host}`);
   }
-  return { url: targetUrl, host, addresses };
+  const blocked = [];
+  let matchedAllowedCidr = false;
+  for (const address of addresses) {
+    if (isPublicIpAddress(address)) continue;
+    if (matchesAnyCidrRule(address, policy.allowCidrs)) {
+      matchedAllowedCidr = true;
+      continue;
+    }
+    blocked.push(address);
+  }
+  if (blocked.length > 0) {
+    const currentSource = sourceLogContext.getStore() || 'system';
+    const hasFakeIp = blocked.some(addr => isFakeIpAddress(addr));
+    const hint = hasFakeIp
+      ? `（疑似透明代理 FakeIP，当前平台=${policy.profile.platform}、模式=${policy.mode}；如需放行可配置 SSRF_ALLOW_CIDRS 或 SSRF_CHECK_MODE=host-only）`
+      : `（当前平台=${policy.profile.platform}、模式=${policy.mode}）`;
+    log('warn', `[${currentSource}] [ssrf] ${role} ${host} 解析到非公网地址 [${blocked.join(', ')}]${hint}`);
+    throw new Error(`${role} resolves to a non-public address: ${host}`);
+  }
+  // 命中允许网段（如透明代理 FakeIP）时跳过 IP 固定，避免 FakeIP 池回收导致连错目标
+  return {
+    url: targetUrl,
+    host,
+    addresses: matchedAllowedCidr ? null : addresses,
+    ephemeralContainer: policy.profile.ephemeralContainer,
+  };
 }
 
 // 丢弃重定向响应体：Web 流 cancel、node-fetch 流 resume，避免完整缓冲响应体占用内存
@@ -207,6 +359,18 @@ async function discardResponseBody(response) {
 
 // 按运行时选择实现发送单次请求；目标有已校验地址时把实际连接固定到该 IP
 async function sendPinnedRequest(target, init) {
+  if (target.viaEnvProxy && target.envProxyUrl) {
+    if (shouldUseNodeFetch()) {
+      const [{ default: nodeFetch }, { HttpsProxyAgent }] = await Promise.all([
+        import('node-fetch'),
+        import('https-proxy-agent'),
+      ]);
+      return nodeFetch(target.url, { ...init, agent: new HttpsProxyAgent(target.envProxyUrl) });
+    }
+    const dispatcher = await getEnvProxyAgent(target.envProxyUrl);
+    if (dispatcher) return fetch(target.url, { ...init, dispatcher });
+    return fetch(target.url, init);
+  }
   const addresses = target.addresses?.length ? target.addresses : null;
   if (addresses) rememberPinnedAddresses(target.host, addresses);
   if (shouldUseNodeFetch()) {
@@ -214,7 +378,7 @@ async function sendPinnedRequest(target, init) {
     return nodeFetch(target.url, { ...init, agent: addresses ? pinnedNodeFetchAgent : nodeFetchAgent });
   }
   if (addresses) {
-    const dispatcher = await getPublicFetchAgent();
+    const dispatcher = await getPublicFetchAgent(Boolean(target.ephemeralContainer));
     if (dispatcher) return fetch(target.url, { ...init, dispatcher });
   }
   return fetch(target.url, init);
@@ -457,6 +621,7 @@ async function httpGetBody(url, options = {}) {
     } catch (error) {
       clearTimeout(timeoutId);
       lastError = error;
+      recordHttpFailure(error);
       const currentSource = sourceLogContext.getStore() || "system";
 
       // 如果是外部信号导致的中断，停止重试并直接抛出
@@ -585,6 +750,7 @@ async function httpPostBody(url, body, options = {}) {
     } catch (error) {
       clearTimeout(timeoutId);
       lastError = error;
+      recordHttpFailure(error);
       const currentSource = sourceLogContext.getStore() || "system";
 
       // 如果是外部信号导致的中断，停止重试并直接抛出
@@ -868,6 +1034,7 @@ async function httpGetWithStreamCheckBody(url, options, checkCallback) {
   } catch (error) {
     const currentSource = sourceLogContext.getStore() || "system";
     clearTimeout(timeoutId);
+    recordHttpFailure(error);
     if (error.name === 'AbortError') {
       return null;
     }

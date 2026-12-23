@@ -560,6 +560,22 @@ test('resolveEpisodeTitleFilter 未设置走默认、自定义覆盖、非法回
   }
 });
 
+test('resolveEpisodeTitleFilter 词表过滤综艺花絮“局”并保留剧情“局”标题', () => {
+  const saved = snapshotProcessEnv();
+  try {
+    initEnvs({});
+    const filter = Envs.resolveEpisodeTitleFilter();
+    for (const title of ['坦白局', '复盘局', '火锅局', '第6期解忧局:一碗酱油', '烧烤局', '饭局', '酒局', '熟人局', '盲问局']) {
+      assert.strictEqual(title.replace(filter, ''), '', `${title} 应命中过滤`);
+    }
+    for (const title of ['06:美人首(六) 假公主是剥皮恶鬼？婚礼直接变杀局', '大局已定', '局中局', '火星情报局', '邮局', '局长']) {
+      assert.strictEqual(title.replace(filter, ''), title, `${title} 应保留`);
+    }
+  } finally {
+    restoreProcessEnv(saved);
+  }
+});
+
 test('resolveTitleNoiseFilter 默认/覆盖/非法回退/显式空值禁用', () => {
   const saved = snapshotProcessEnv();
   try {
@@ -801,6 +817,45 @@ test('Globals.init 基于 Envs 生成配置并区分 RAW_ENV_KEYS 与非 RAW 变
 //    当前 load() 中所有 encrypt 键都是 string，故线上尚未触发；
 //    本文件因此只断言 string 掩码，不断言该错误返回值。
 // ---------------------------------------------------------------------------
+
+test('SSRF_CHECK_MODE 与 SSRF_ALLOW_CIDRS 解析、非法值兜底与告警', () => {
+  const savedEnv = Envs.env;
+  const savedMode = process.env.SSRF_CHECK_MODE;
+  const savedCidrs = process.env.SSRF_ALLOW_CIDRS;
+  const warnings = [];
+  const origWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    delete process.env.SSRF_CHECK_MODE;
+    delete process.env.SSRF_ALLOW_CIDRS;
+
+    Envs.env = {};
+    assert.strictEqual(Envs.resolveSsrfCheckMode(), 'auto');
+    assert.deepStrictEqual(Envs.resolveSsrfAllowCidrs(), { rules: [], disableDefault: false });
+
+    Envs.env = { SSRF_CHECK_MODE: 'HOST-ONLY', SSRF_ALLOW_CIDRS: '100.64.0.0/10, bad/99; fc00::/18' };
+    assert.strictEqual(Envs.resolveSsrfCheckMode(), 'host-only');
+    assert.deepStrictEqual(Envs.resolveSsrfAllowCidrs(), {
+      rules: [
+        { ip: '100.64.0.0', prefix: 10, family: 4 },
+        { ip: 'fc00::', prefix: 18, family: 6 },
+      ],
+      disableDefault: false,
+    });
+    assert.ok(warnings.some(msg => msg.includes('Invalid SSRF_ALLOW_CIDRS entry: bad/99')));
+
+    Envs.env = { SSRF_CHECK_MODE: 'invalid-mode', SSRF_ALLOW_CIDRS: 'none' };
+    assert.strictEqual(Envs.resolveSsrfCheckMode(), 'auto');
+    assert.deepStrictEqual(Envs.resolveSsrfAllowCidrs(), { rules: [], disableDefault: true });
+  } finally {
+    console.warn = origWarn;
+    Envs.env = savedEnv;
+    if (savedMode === undefined) delete process.env.SSRF_CHECK_MODE;
+    else process.env.SSRF_CHECK_MODE = savedMode;
+    if (savedCidrs === undefined) delete process.env.SSRF_ALLOW_CIDRS;
+    else process.env.SSRF_ALLOW_CIDRS = savedCidrs;
+  }
+});
 
 test('README 环境变量表与配置目录的顺序一致', async () => {
   const envOrder = await readEnvOrder();

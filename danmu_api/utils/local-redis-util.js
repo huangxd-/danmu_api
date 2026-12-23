@@ -188,7 +188,69 @@ export async function setLocalRedisKeyWithExpiry(key, value, expirySeconds) {
   }
 }
 
-// 优化后的 getLocalRedisCaches，批量获取所有键
+export async function getLocalRedisEphemeral(key, { timeoutMs = 1000 } = {}) {
+  if (!globals.localRedisUrl) return null;
+  try {
+    if (!(await checkLocalRedisConnection())) {
+      await createLocalRedisClient();
+    }
+    if (!localRedisClient) return null;
+    const result = await withLocalRedisTimeout(localRedisClient, localRedisClient.get(key), timeoutMs);
+    return typeof result === 'string' ? result : null;
+  } catch (error) {
+    log('warn', `[system] [Local-Redis] 临时缓存读取失败 (${key}): ${error.message}`);
+    return null;
+  }
+}
+
+export async function setLocalRedisEphemeral(key, value, expirySeconds, { maxBytes = 8 * 1024 * 1024, timeoutMs = 5000 } = {}) {
+  if (!globals.localRedisUrl) return false;
+  if (typeof value !== 'string' || !value || value.length > maxBytes) return false;
+  const ttl = Math.max(60, Math.trunc(Number(expirySeconds) || 0));
+  try {
+    if (!(await checkLocalRedisConnection())) {
+      await createLocalRedisClient();
+    }
+    if (!localRedisClient) return false;
+    const result = await withLocalRedisTimeout(localRedisClient, localRedisClient.setEx(key, ttl, value), timeoutMs);
+    return result === 'OK';
+  } catch (error) {
+    log('warn', `[system] [Local-Redis] 临时缓存写入失败 (${key}): ${error.message}`);
+    return false;
+  }
+}
+
+export async function deleteLocalRedisByPrefix(prefix, { timeoutMs = 5000 } = {}) {
+  if (!globals.localRedisUrl || !prefix) return 0;
+  let deleted = 0;
+  try {
+    if (!(await checkLocalRedisConnection())) {
+      await createLocalRedisClient();
+    }
+    if (!localRedisClient) return 0;
+    let cursor = '0';
+    for (let round = 0; round < 50; round++) {
+      const scanResult = await withLocalRedisTimeout(
+        localRedisClient,
+        localRedisClient.scan(cursor, { MATCH: `${prefix}*`, COUNT: 100 }),
+        timeoutMs,
+      );
+      if (!scanResult) break;
+      cursor = String(scanResult.cursor ?? '0');
+      const keys = Array.isArray(scanResult.keys) ? scanResult.keys.filter(Boolean) : [];
+      if (keys.length > 0) {
+        await withLocalRedisTimeout(localRedisClient, localRedisClient.del(keys), timeoutMs);
+        deleted += keys.length;
+      }
+      if (cursor === '0') break;
+    }
+  } catch (error) {
+    log('warn', `[system] [Local-Redis] 按前缀清理临时缓存失败 (${prefix}): ${error.message}`);
+  }
+  return deleted;
+}
+
+// 优化后的 getLocalRedisCaches，批量并发获取所有键（node-redis 自动流水线合并）
 export async function getLocalRedisCaches(restored = {}) {
   if (globals.localRedisCacheInitialized) return true;
   if (initializing) return initializing;

@@ -2,7 +2,8 @@ import { Globals } from './configs/globals.js';
 import { jsonResponse } from './utils/http-util.js';
 import { log, formatLogMessage } from './utils/log-util.js'
 import { getFavoriteCachesFromRedis, judgeRedisValid, initializePersistentCaches } from "./utils/redis-util.js";
-import { cleanupExpiredIPs, findUrlById, getCommentCache, judgeLocalCacheValid } from "./utils/cache-util.js";
+import { cleanupExpiredIPs, findUrlById, judgeLocalCacheValid } from "./utils/cache-util.js";
+import { getCommentCacheStateWithL2 } from "./utils/comment-cache-store.js";
 import { formatDanmuResponse } from "./utils/danmu-util.js";
 import { createAiVerifier } from './utils/ai-verify-util.js';
 import AIClient from './utils/ai-util.js';
@@ -14,6 +15,7 @@ import { handleForwardTrace } from "./apis/forward-trace-api.js";
 import { handleSetEnv, handleAddEnv, handleDelEnv, handleAiVerify, handleDandanplayVerify } from "./apis/env-api.js";
 import { handleLocalDanmuUpload, handleLocalDanmuList, handleLocalDanmuGet, handleLocalDanmuDelete, handleLocalDanmuUpdate } from "./apis/local-danmu-api.js";
 import { extendBangumiDownloadLifecycle } from "./utils/bangumi-data-util.js";
+import { runWithLifecycleContext } from "./utils/dan-any.js";
 import { Segment } from "./models/dandan-model.js"
 import {
     handleCookieStatus,
@@ -530,11 +532,12 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
 
     // 如果有url参数，则通过URL获取弹幕
     if (videoUrl) {
-      // 先检查缓存
-      const cachedComments = getCommentCache(videoUrl);
-      if (cachedComments !== null) {
+      // 先检查缓存（含 L2 持久化弹幕缓存）
+      const cacheKey = resolveCommentCacheKey(videoUrl);
+      const cacheState = { ...(await getCommentCacheStateWithL2(cacheKey)), cacheKey };
+      if (cacheState.comments !== null) {
         log("info", `[system] [Rate Limit] Cache hit for URL: ${videoUrl}, skipping rate limit check`);
-        return getCommentByUrl(videoUrl, queryFormat, segmentFlag, includeDuration);
+        return getCommentByUrl(videoUrl, queryFormat, segmentFlag, includeDuration, cacheState);
       }
 
       // 缓存未命中，执行限流检查
@@ -546,7 +549,7 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
       }
 
       // 通过URL获取弹幕
-      return getCommentByUrl(videoUrl, queryFormat, segmentFlag, includeDuration);
+      return getCommentByUrl(videoUrl, queryFormat, segmentFlag, includeDuration, cacheState);
     }
 
     // 否则通过commentId获取弹幕
@@ -561,12 +564,14 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
     const commentId = parseInt(path.split("/").pop());
     let urlForComment = findUrlById(commentId);
 
+    let cacheState = null;
     if (urlForComment) {
-      // 检查弹幕缓存 - 缓存命中时直接返回，不计入限流
-      const cachedComments = getCommentCache(resolveCommentCacheKey(urlForComment, globals.envs?.danmuOffset));
-      if (cachedComments !== null) {
+      // 检查弹幕缓存（含 L2 持久化弹幕缓存） - 缓存命中时直接返回，不计入限流
+      const cacheKey = resolveCommentCacheKey(urlForComment, globals.envs?.danmuOffset);
+      cacheState = { ...(await getCommentCacheStateWithL2(cacheKey)), cacheKey };
+      if (cacheState.comments !== null) {
         log("info", `[system] [Rate Limit] Cache hit for URL: ${urlForComment}, skipping rate limit check`);
-        return getComment(path, queryFormat, segmentFlag, clientIp, includeDuration);
+        return getComment(path, queryFormat, segmentFlag, clientIp, includeDuration, false, cacheState);
       }
     }
 
@@ -578,7 +583,7 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
       );
     }
 
-    return getComment(path, queryFormat, segmentFlag, clientIp, includeDuration);
+    return getComment(path, queryFormat, segmentFlag, clientIp, includeDuration, false, cacheState);
   }
 
   // POST /api/v2/segmentcomment - 接收segment类的JSON请求体
@@ -902,7 +907,7 @@ export async function handleRequestWithTrace(req, env, deployPlatform, clientIp,
   // 接口路径由 handleRequest 写入不含凭据的路径，此处不记录 URL 中可能携带的 token
   const trace = createTrace(req.method, '', clientIp);
   let retained = false;
-  return runWithTrace(trace, async () => {
+  return runWithLifecycleContext(lifecycleContext, () => runWithTrace(trace, async () => {
     try {
       const response = await handleRequest(req, env, deployPlatform, clientIp, lifecycleContext);
       trace.statusCode = response?.status ?? null;
@@ -921,7 +926,7 @@ export async function handleRequestWithTrace(req, env, deployPlatform, clientIp,
         else await pending;
       }
     }
-  });
+  }));
 }
 
 // 详情随请求记录同批落盘；模块加载时注册一次

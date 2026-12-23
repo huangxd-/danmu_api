@@ -1,3 +1,4 @@
+import { timelineLiteSync } from '@dan-uni/dan-any/lite/plugins/timeline';
 import { normalizeTitleForMatch } from './common-util.js';
 import { platformKey } from './platform-util.js';
 
@@ -206,50 +207,56 @@ export function applyOffset(danmus, offsetSeconds, options = {}) {
 
   if (usePercent && scaleRatio === null) return danmus;
 
-  const offsetMs = offset * 1000;
-  const clamp = v => Math.max(0, v);
-  const roundTo = (value, digits = 2) => Number(value.toFixed(digits));
-  const transformSeconds = (time) => {
-    const value = scaleRatio !== null ? clamp(time * scaleRatio) : clamp(time + offset);
-    return scaleRatio !== null ? roundTo(value, 2) : value;
-  };
-  const transformMilliseconds = (time) => {
-    const value = scaleRatio !== null ? clamp(time * scaleRatio) : clamp(time + offsetMs);
-    return scaleRatio !== null ? Math.round(value) : value;
-  };
+  // 时间轴变换由 dan-any Lite timeline 算子完成，禁用去重与排序以保持原序列与字段
+  const records = danmus.map((danmu, index) => {
+    const time = getDanmuTimeSeconds(danmu);
+    return {
+      id: String(index),
+      positionMs: Number.isFinite(time) ? Math.max(0, Math.round(time * 1000)) : 0,
+      placement: 1,
+      colorRgb: 16777215,
+      gradEndRgb: -1,
+      likeCount: -1,
+      fontSize: 25,
+      opacity: -1,
+      sendTime: 0,
+      author: '',
+      text: '',
+    };
+  });
+  const { records: processed } = timelineLiteSync(records, {
+    ...(scaleRatio !== null ? { scaleRatio } : { offsetMs: offset * 1000 }),
+    negativePolicy: 'clamp_zero',
+    dedupe: false,
+    sortByPosition: false,
+  });
 
-  return danmus.map(danmu => {
+  const roundTo = (value, digits = 2) => Number(value.toFixed(digits));
+  return danmus.map((danmu, index) => {
     if (!danmu || typeof danmu !== 'object') return danmu;
+    const ms = processed[index]?.positionMs;
+    if (!Number.isFinite(ms)) return danmu;
+    const originalSeconds = getDanmuTimeSeconds(danmu);
+    if (!Number.isFinite(originalSeconds)) return danmu;
+    const seconds = scaleRatio !== null
+      ? roundTo(Math.max(0, originalSeconds * scaleRatio), 2)
+      : Math.max(0, originalSeconds + offset);
     const updated = { ...danmu };
 
-    // p 字段（逗号分隔，第一段为秒）
-    if (typeof updated.p === 'string') {
+    if (typeof updated.p === 'string' && Number.isFinite(parseFloat(updated.p.split(',')[0]))) {
       const parts = updated.p.split(',');
-      const time = parseFloat(parts[0]);
-      if (Number.isFinite(time)) {
-        parts[0] = transformSeconds(time).toFixed(2);
-        updated.p = parts.join(',');
-      }
+      parts[0] = seconds.toFixed(2);
+      updated.p = parts.join(',');
     }
-
-    // t 字段（秒）
-    if (updated.t !== undefined && updated.t !== null) {
-      const t = Number(updated.t);
-      if (Number.isFinite(t)) updated.t = transformSeconds(t);
+    if (updated.t !== undefined && updated.t !== null && Number.isFinite(Number(updated.t))) {
+      updated.t = seconds;
     }
-
-    // progress 字段（毫秒）
-    if (updated.progress !== undefined && updated.progress !== null) {
-      const p = Number(updated.progress);
-      if (Number.isFinite(p)) updated.progress = transformMilliseconds(p);
+    if (updated.progress !== undefined && updated.progress !== null && Number.isFinite(Number(updated.progress))) {
+      updated.progress = scaleRatio !== null ? Math.round(ms) : ms;
     }
-
-    // timepoint 字段（秒）
-    if (updated.timepoint !== undefined && updated.timepoint !== null) {
-      const tp = Number(updated.timepoint);
-      if (Number.isFinite(tp)) updated.timepoint = transformSeconds(tp);
+    if (updated.timepoint !== undefined && updated.timepoint !== null && Number.isFinite(Number(updated.timepoint))) {
+      updated.timepoint = seconds;
     }
-
     return updated;
   });
 }

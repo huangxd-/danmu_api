@@ -52,12 +52,14 @@ test('Forward slim release and readable debug preserve dependencies, names and t
       assert.ok(inputs.includes('danmu_api/utils/http-shared.js'));
       assert.ok(!inputs.includes('danmu_api/utils/http-util.js'));
       assert.ok(!inputs.some(input => /node_modules\/(?:pako|node-fetch|redis)\//.test(input)));
-      assert.ok(!inputs.some(input => /node_modules\/(?:@ani-uni\/dan-any|@dan-uni\/dan-any|@bufbuild\/protobuf)\//.test(input)));
+      assert.ok(!inputs.some(input => /node_modules\/(?:@ani-uni\/dan-any|@bufbuild\/protobuf)\//.test(input)));
+      const allowedLiteEntry = /\/dist\/(?:lite\.js|exports\/lite\/|api-[^/]+\.js|lite-[^/]+\.js|script-convert-[^/]+\.js|watermark-[^/]+\.js|runtime-[^/]+\.js)/;
+      assert.ok(!inputs.some(input => /node_modules\/@dan-uni\/dan-any\//.test(input) && !allowedLiteEntry.test(input)));
+      assert.ok(inputs.some(input => /@dan-uni\/dan-any\/dist\/|dan-any\/bindings\/js\/dist\//.test(input)));
       assert.ok(inputs.some(input => input.includes('brotli/dec/dictionary.bin.js')));
-      assert.ok(inputs.some(input => input.includes('opencc-js/') && input.includes('STCharacters')));
-      assert.ok(inputs.some(input => input.includes('opencc-js/') && input.includes('TSCharacters')));
+      assert.ok(!inputs.some(input => input.includes('opencc-js/')));
       assert.ok(Object.values(metadata.outputs).every(output => output.imports.every(entry => !entry.external)));
-      assert.doesNotMatch(bundle, /\bimport\s*\(|^import\s|^export\s/m);
+      assert.doesNotMatch(bundle.replace(/use import\(\) or register via \.\/lite\/adapters\/all/g, ''), /\bimport\s*\(|^import\s|^export\s/m);
       const context = createRuntime(bundle);
       for (const name of ['searchDanmu', 'getDetailById', 'getCommentsById', 'getDanmuWithSegmentTime']) {
         assert.equal(typeof context[name], 'function');
@@ -68,7 +70,7 @@ test('Forward slim release and readable debug preserve dependencies, names and t
       assert.deepEqual(Array.from(vm.runInContext('SOURCE_REGISTRY.map(source => source.key)', context)), getAllSourceMetas().map(source => source.key));
       assert.equal(typeof context.__forwardDebugHttpGet, debug ? 'function' : 'undefined');
       assert.equal(typeof context.__forwardDebugHttpPost, debug ? 'function' : 'undefined');
-      for (const name of ['fetch', 'process', 'Buffer', 'require', 'TextEncoder', 'TextDecoder']) {
+      for (const name of ['fetch', 'process', 'Buffer', 'require']) {
         assert.equal(vm.runInContext(`typeof ${name}`, context), 'undefined');
       }
     });
