@@ -294,6 +294,19 @@ function isAssAdapter(adapterId) {
   return adapterId === ASS_ADAPTER_ID || adapterId === 'generic-ass';
 }
 
+// 基准结论的优先级判断（上游 README + 本机 scripts/bench.mjs 校准）：
+// - Full：WasmGC 全面优于 JS；线性 WASM 不启用
+// - Lite：process / JSON·XML 导入导出 / 对象直通以 JS 更快；
+//         二进制导入、ASS 与二进制导出、transcode 仅 WasmGC 收益超过冷启动
+function benchmarkWinsWasm(engine, op, adapterId, isObjectInput, capability) {
+  if (capability === 'none' || isObjectInput) return false;
+  if (engine === 'full') return capability === 'wasm-gc';
+  if (op === 'import') return isBinaryAdapter(adapterId);
+  if (op === 'export') return isAssAdapter(adapterId) || isBinaryAdapter(adapterId);
+  if (op === 'transcode') return capability === 'wasm-gc';
+  return false;
+}
+
 export function selectDanAnyBackend({
   engine = 'full',
   op = 'import',
@@ -303,50 +316,25 @@ export function selectDanAnyBackend({
   hostProfile = getHostResourceProfile(),
 } = {}) {
   const preferred = effectivePreferredBackend();
-  if (preferred === 'wasm') return 'wasm';
-  if (preferred === 'js') return 'js';
+  if (preferred === 'wasm' || preferred === 'js') return preferred;
+  if (hostProfile?.tier === 'constrained') return 'js';
+  if (!benchmarkWinsWasm(engine, op, adapterId, isObjectInput, capability)) return 'js';
 
-  // 低内存/低配设备（≤ 1024 MiB 或单核或 Workers）始终避免预热/加载任何 WASM 模块，防止常驻与峰值 OOM
-  if (hostProfile?.tier === 'constrained') {
-    return 'js';
-  }
-
-  if (engine === 'full') {
-    // Full WASM 仅在支持 WasmGC 且内存未承压时启用；线性 WASM 内存只涨不还且更慢，走 JS
-    if (capability !== 'wasm-gc') return 'js';
-    return isMemoryUnderPressure(hostProfile) ? 'js' : 'wasm';
-  }
-
-  if (capability === 'none') return 'js';
-
-  // 中配设备若不支持 WasmGC 或内存偏紧，Lite 侧不额外预热线性 WASM，复用已加载的 Lite JS 省内存
-  if (hostProfile?.tier === 'balanced' && (capability !== 'wasm-gc' || isMemoryUnderPressure(hostProfile, 0.6))) {
-    return 'js';
-  }
-
-  if (op === 'import') {
-    if (isObjectInput) return 'js';
-    return isBinaryAdapter(adapterId) ? 'wasm' : 'js';
-  }
-
-  if (op === 'export') {
-    if (isAssAdapter(adapterId) || isBinaryAdapter(adapterId)) return 'wasm';
-    return 'js';
-  }
-
-  if (op === 'transcode') {
-    return 'wasm';
-  }
-
-  return 'js';
+  // 选中 WASM 后验证资源：内存水位、堆预算与线性 WASM 的设备档位
+  if (capability === 'wasm-linear' && hostProfile?.tier !== 'high') return 'js';
+  if (isMemoryUnderPressure(hostProfile)) return 'js';
+  if (engine === 'full' && !canFitDanAnyFullTask(2000, hostProfile)) return 'js';
+  return 'wasm';
 }
 
 function getJsLiteRuntime() {
   if (!jsLitePromise) {
-    jsLitePromise = import('@dan-uni/dan-any/lite').catch(error => {
-      jsLitePromise = null;
-      throw error;
-    });
+    jsLitePromise = import('@dan-uni/dan-any/lite')
+      .then(mod => mod.createLiteClient())
+      .catch(error => {
+        jsLitePromise = null;
+        throw error;
+      });
   }
   return jsLitePromise;
 }
@@ -354,10 +342,7 @@ function getJsLiteRuntime() {
 function getWasmLiteRuntime() {
   if (!wasmLitePromise) {
     wasmLitePromise = import('@ani-uni/dan-any/lite')
-      .then(async mod => {
-        await mod.readyLite();
-        return mod;
-      })
+      .then(mod => mod.createLiteClient())
       .catch(error => {
         wasmLitePromise = null;
         throw error;
@@ -875,13 +860,9 @@ async function importSourceDanAnyLite(adapterId, input, options) {
   const isObjectInput = typeof input !== 'string' && !(input instanceof Uint8Array);
   const { lite } = await getLiteRuntimeForTask({ op: 'import', adapterId, isObjectInput });
   if (isObjectInput) {
-    records = typeof lite.importLiteObjectSync === 'function'
-      ? lite.importLiteObjectSync(input, adapterId)
-      : await lite.importLiteObject(input, adapterId);
+    records = lite.importObject(input, adapterId);
   } else {
-    records = typeof lite.importLiteSync === 'function'
-      ? lite.importLiteSync(input, adapterId)
-      : await lite.importLite(input, adapterId);
+    records = lite.import(input, adapterId);
   }
 
   const adOffset = Number.isFinite(adDurationMs) && adDurationMs > 0 ? Math.trunc(adDurationMs) : 0;
@@ -1013,7 +994,10 @@ export async function importSourceDanAny(adapterId, input, options = {}) {
 
   let likesMap = new Map();
   if (steps.length > 0) {
-    const result = client.runPipeline(bundleBytes, steps, { digestMode: 'once_at_end' });
+    const digestMode = steps.some(step => step.pluginId === WEIGHT_FORMULA_PLUGIN_ID)
+      ? 'once_at_end'
+      : 'skip_for_view';
+    const result = client.runPipeline(bundleBytes, steps, { digestMode });
     if (result?.bundle?.length) bundleBytes = result.bundle;
     const likeReport = result?.stepReports?.find(step => step.pluginId === WEIGHT_FORMULA_PLUGIN_ID);
     if (likeReport?.report?.length) {
@@ -1245,9 +1229,7 @@ async function convertAssLite(danmuData, envs) {
     assDropOverflow: true,
     lossyMarker: false,
   };
-  const data = typeof lite.exportLiteTextSync === 'function'
-    ? lite.exportLiteTextSync(records, ASS_ADAPTER_ID, exportOpts)
-    : await lite.exportLiteText(records, ASS_ADAPTER_ID, exportOpts);
+  const data = lite.exportText(records, ASS_ADAPTER_ID, exportOpts);
   return { type: 'ass', data };
 }
 
@@ -1311,9 +1293,7 @@ async function convertLegacyXmlLite(danmuData) {
   const records = commentsToLiteRecords(danmuData.comments);
   const { lite } = await getLiteRuntimeForTask({ op: 'export', adapterId: BILI_XML_ADAPTER_ID });
   const exportOpts = { biliXmlLegacyP8: true, lossyMarker: false };
-  const data = typeof lite.exportLiteTextSync === 'function'
-    ? lite.exportLiteTextSync(records, BILI_XML_ADAPTER_ID, exportOpts)
-    : await lite.exportLiteText(records, BILI_XML_ADAPTER_ID, exportOpts);
+  const data = lite.exportText(records, BILI_XML_ADAPTER_ID, exportOpts);
   return { type: 'xml', data };
 }
 
@@ -1356,9 +1336,7 @@ async function convertDanAnyLite(danmuData, format, envs = {}) {
     ...(spec.adapterId === DDPLAY_ADAPTER_ID ? { ddplayEmitColorV2: true } : {}),
     lossyMarker: false,
   };
-  const bytes = typeof lite.exportLiteSync === 'function'
-    ? lite.exportLiteSync(records, spec.adapterId, exportOpts)
-    : await lite.exportLite(records, spec.adapterId, exportOpts);
+  const bytes = lite.export(records, spec.adapterId, exportOpts);
 
   if (spec.type === 'json') {
     return { type: 'json', data: JSON.parse(textDecoder.decode(bytes)) };

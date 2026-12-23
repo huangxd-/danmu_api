@@ -6,8 +6,10 @@ import { Globals } from './danmu_api/configs/globals.js';
 const debugBuild = process.argv.includes('--debug');
 const outputFile = debugBuild ? 'dist/logvar-danmu.debug.js' : 'dist/logvar-danmu.js';
 const customPolyfillContent = fs.readFileSync('forward/custom-polyfill.js', 'utf8');
+const liteProcessForwardContent = fs.readFileSync('forward/dan-any-process-fwd.js', 'utf8');
 
 const optionalModules = {
+  'danmu_api/utils/dan-any-process.js': liteProcessForwardContent,
   'danmu_api/utils/dan-any.js': `
     export const danAnyFormats = [];
     export const danAnyFormatCatalog = [];

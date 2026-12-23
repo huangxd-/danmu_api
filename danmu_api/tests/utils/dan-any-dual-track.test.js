@@ -480,10 +480,25 @@ test('selectDanAnyBackend 依据 benchmark 按引擎、操作类型、载体与�
     assert.equal(selectDanAnyBackend({ engine: 'lite', op: 'export', adapterId: 'dan_any.adapter.danuni-v3-bundle', capability: 'wasm-linear' }), 'wasm');
     assert.equal(selectDanAnyBackend({ engine: 'lite', op: 'export', adapterId: 'dan_any.adapter.bili-pb', capability: 'none' }), 'js');
 
-    // Lite transcode：支持 wasm 时选 wasm，否则 js
+    // Lite transcode：WASM-GC 明确更快；线性 WASM 含冷启动后不足 5% 收益，保留 JS
     assert.equal(selectDanAnyBackend({ engine: 'lite', op: 'transcode', capability: 'wasm-gc' }), 'wasm');
-    assert.equal(selectDanAnyBackend({ engine: 'lite', op: 'transcode', capability: 'wasm-linear' }), 'wasm');
+    assert.equal(selectDanAnyBackend({ engine: 'lite', op: 'transcode', capability: 'wasm-linear' }), 'js');
     assert.equal(selectDanAnyBackend({ engine: 'lite', op: 'transcode', capability: 'none' }), 'js');
+
+    // Lite process：本机基准 JS 21.4ms 优于 WASM-GC 49.9ms，任何能力均走 JS
+    for (const cap of ['wasm-gc', 'wasm-linear', 'none']) {
+      assert.equal(selectDanAnyBackend({ engine: 'lite', op: 'process', capability: cap }), 'js');
+    }
+
+    // 选中 WASM 时验证资源：内存水位或低配设备回退 JS
+    setMemoryUsageForTest(() => ({ rss: 7 * 1024 * 1024 * 1024 }));
+    assert.equal(selectDanAnyBackend({ engine: 'full', op: 'import', capability: 'wasm-gc' }), 'js');
+    assert.equal(selectDanAnyBackend({ engine: 'lite', op: 'export', adapterId: 'dan_any.adapter.generic-ass', capability: 'wasm-gc' }), 'js');
+    setMemoryUsageForTest(null);
+    setHostResourceProfileForTest({ tier: 'constrained', memoryLimitMB: 1024, heapLimitMB: 1024, cpuCount: 1, runtime: 'node' });
+    assert.equal(selectDanAnyBackend({ engine: 'full', op: 'import', capability: 'wasm-gc' }), 'js');
+    assert.equal(selectDanAnyBackend({ engine: 'lite', op: 'import', adapterId: 'dan_any.adapter.bili-pb', capability: 'wasm-gc' }), 'js');
+    setHostResourceProfileForTest({ tier: 'high', memoryLimitMB: 8192, heapLimitMB: 8192, cpuCount: 8, runtime: 'node' });
 
     // 显式强制后端覆盖自动选择
     setDanAnyBackendForTest('js');

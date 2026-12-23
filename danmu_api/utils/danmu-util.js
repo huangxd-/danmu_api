@@ -9,7 +9,8 @@ import {
   scheduleDanAnyBackgroundTask,
   shouldAllowBackgroundFullUpgrade,
 } from './dan-any.js';
-import { processCommentsLite, readSourceTag } from './dan-any-process.js';
+import { processCommentsLite } from './dan-any-process.js';
+import { readSourceTag } from './dan-any-lite-mapping.js';
 import { applyDanmuWatermarks, resolveWatermarkConfig } from './watermark-util.js';
 import {
   buildFormatCacheKey,
@@ -589,25 +590,6 @@ export function hexToInt(hex) {
 }
 
 // 将弹幕 JSON 数据转换为 XML 格式（Bilibili 标准格式）
-export function convertDanmuToXml(danmuData) {
-  let xml = '<?xml version="1.0" ?>\n';
-  xml += '<i>\n';
-
-  // 添加弹幕数据
-  const comments = danmuData.comments || [];
-  if (Array.isArray(comments)) {
-    for (const comment of comments) {
-      // 解析原有的 p 属性，转换为 Bilibili 格式
-      const pValue = buildBilibiliDanmuP(comment);
-      xml += '    <d p="' + escapeXmlAttr(pValue) + '">' + escapeXmlText(comment.m) + '</d>\n';
-    }
-  }
-
-  xml += '</i>';
-  return xml;
-}
-
-// 生成弹幕ID（11位数字）
 function generateDanmuId() {
   // 生成11位数字ID
   // 格式: 时间戳后8位 + 随机3位
@@ -673,14 +655,14 @@ function buildConvertedResponse(converted, fallbackData) {
   return jsonResponse(fallbackData);
 }
 
+
 async function convertFormatPayload(danmuData, format, envs, mode) {
-  if (format === 'xml') {
-    const convertedXml = await convertDanAny(danmuData, 'xml', envs, { mode });
-    if (convertedXml?.type === 'xml') return convertedXml;
-    return { type: 'xml', data: convertDanmuToXml(danmuData) };
-  }
-  return convertDanAny(danmuData, format, envs, { mode });
+  const converted = await convertDanAny(danmuData, format, envs, { mode });
+  if (converted) return converted;
+  // Lite JS 作为统一兜底：全环境可跑，替代手写 XML 转换
+  return mode === 'lite' ? null : convertDanAny(danmuData, format, envs, { mode: 'lite' });
 }
+
 
 function scheduleFormattedCacheUpgrade(cacheKey, formatKey, format, comments, envsSnapshot, expectedGeneration, expectedEpoch) {
   if (!cacheKey || !formatKey || !Array.isArray(comments)) return;
