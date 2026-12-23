@@ -146,6 +146,7 @@ try {
     metafile: true,
     minify: !debugBuild,
     keepNames: !debugBuild,
+    ...(debugBuild ? {} : { drop: ['console', 'debugger'] }),
     charset: 'utf8',
     sourcemap: false,
     platform: 'neutral',
@@ -158,7 +159,7 @@ try {
       'globalThis.__FORWARD_WIDGET__': 'true',
       'globalThis.__FORWARD_WIDGET_DEBUG__': String(debugBuild),
     },
-    banner: { js: customPolyfillContent },
+    banner: { js: debugBuild ? customPolyfillContent : (await esbuild.transform(customPolyfillContent, { minify: true, target: 'es2020', charset: 'utf8', drop: ['console'] })).code },
     logLevel: 'silent',
   });
   const allowedLiteEntry = /\/dist\/(?:lite\.js|exports\/lite\/|api-[^/]+\.js|lite-[^/]+\.js|script-convert-[^/]+\.js|watermark-[^/]+\.js|runtime-[^/]+\.js)/;
@@ -170,17 +171,11 @@ try {
   if (forbiddenInputs.length || externalImports.length) {
     throw new Error(`Unexpected Forward dependencies: ${JSON.stringify({ forbiddenInputs, externalImports })}`);
   }
-  const transformed = await esbuild.transform(result.outputFiles[0].text, {
-    minify: !debugBuild,
-    keepNames: true,
-    charset: 'utf8',
-    target: 'es2020',
-    legalComments: 'eof',
-  });
-  const bytes = Buffer.byteLength(transformed.code);
+  const code = result.outputFiles[0].text;
+  const bytes = Buffer.byteLength(code);
   if (!debugBuild && bytes > 1_000_000) throw new Error(`Forward release bundle exceeds 1,000,000 bytes: ${bytes}`);
   fs.mkdirSync(path.dirname(outputFile), { recursive: true });
-  fs.writeFileSync(outputFile, transformed.code);
+  fs.writeFileSync(outputFile, code);
   fs.writeFileSync(`${outputFile}.meta.json`, JSON.stringify({ ...result.metafile, finalBytes: bytes }, null, 2));
   console.log(`Forward widget ${debugBuild ? 'debug' : 'release'} bundle: ${outputFile} (${bytes} bytes, ${(bytes / 1024).toFixed(1)} KiB)`);
 } catch (error) {

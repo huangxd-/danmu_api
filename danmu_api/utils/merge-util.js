@@ -3705,51 +3705,6 @@ export async function applyMergeLogic(curAnimes, detailStore = null) {
 // ==============================================================================
 
 /**
- * 获取弹幕时间戳（秒）
- * 兼容三种格式：
- *   dandan  : p 字符串（"12.5,1,16777215,弹幕文本"）
- *   bilibili: t 字段（数值，单位秒）
- *   legacy  : progress 字段（毫秒）
- * @param {Object} danmu - 弹幕对象
- * @returns {number} 时间戳（秒），解析失败返回 0
- */
-function getDanmuTime(danmu) {
-    if (danmu.p && typeof danmu.p === 'string') {
-        const pTime = parseFloat(danmu.p.split(',')[0]);
-        if (!isNaN(pTime)) return pTime;
-    }
-    if (danmu.t !== undefined && danmu.t !== null) return Number(danmu.t);
-    if (typeof danmu.progress === 'number') return danmu.progress / 1000;
-    return 0;
-}
-
-/**
- * 获取弹幕文本内容
- * 兼容 dandan (m 字段) / bilibili (text 字段) / 其他 (content 字段) 格式
- * @param {Object} danmu - 弹幕对象
- * @returns {string} 文本内容，解析失败返回空字符串
- */
-function getDanmuText(danmu) {
-    if (danmu) {
-        if (typeof danmu.m       === 'string') return danmu.m;
-        if (typeof danmu.text    === 'string') return danmu.text;
-        if (typeof danmu.content === 'string') return danmu.content;
-    }
-    return '';
-}
-
-/**
- * 弹幕文本标准化
- * 移除所有标点、括号、空白字符并转小写，用于跨源弹幕匹配
- * @param {string} text - 原始文本
- * @returns {string} 标准化后的文本
- */
-function normalizeText(text) {
-    if (!text || typeof text !== 'string') return '';
-    return text.replace(/[\s.,!?"'(){}\[\]<>;:，。！？、""''（）【】《》；：~～]/g, '').toLowerCase();
-}
-
-/**
  * 弹幕列表合并工具
  * 合并两个弹幕列表并按时间戳升序排列，兼容所有已知弹幕格式
  * @param {Array} listA - 弹幕列表 A

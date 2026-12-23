@@ -3,7 +3,6 @@ import { plugin as detaoluPlugin } from '@dan-uni/dan-any/lite/plugins/detaolu';
 import { plugin as transformPlugin } from '@dan-uni/dan-any/lite/plugins/transform';
 import { plugin as curationPlugin } from '@dan-uni/dan-any/lite/plugins/curation';
 import {
-  readSourceTag,
   toLiteRecords,
   fromLiteRecords,
   buildLiteProcessOptions,

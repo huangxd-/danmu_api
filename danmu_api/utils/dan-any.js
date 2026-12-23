@@ -118,7 +118,10 @@ export function isMemoryUnderPressure(profile = getHostResourceProfile(), thresh
     if (!profile?.memoryLimitMB) return false;
     try {
       const usage = testMemoryUsageOverride();
-      return (usage?.rss || 0) / MiB >= profile.memoryLimitMB * thresholdRatio;
+      const rssPressure = (usage?.rss || 0) / MiB >= profile.memoryLimitMB * thresholdRatio;
+      const heapPressure = Number.isFinite(profile.heapLimitMB)
+        && (usage?.heapUsed || 0) / MiB >= profile.heapLimitMB * thresholdRatio;
+      return rssPressure || heapPressure;
     } catch {
       return false;
     }
@@ -709,12 +712,6 @@ async function applyNativeDowngradeIfNeeded(runtime, bundleBytes, modeOverride) 
 function placementToMode(placement) {
   if (placement === 4) return 4;
   if (placement === 3) return 5;
-  return 1;
-}
-
-function litePlacementToMode(placement) {
-  if (placement === 4) return 4;
-  if (placement === 3) return 5;
   if (placement === 2) return 6;
   return 1;
 }
@@ -797,7 +794,7 @@ async function importSourceDanAnyLite(adapterId, input, options) {
     const text = String(rec.text ?? '');
     if (!text.trim()) continue;
 
-    const mode = overrideMode ?? litePlacementToMode(rec.placement);
+    const mode = overrideMode ?? placementToMode(rec.placement);
     const defaultColor = Number.isFinite(rec.colorRgb) ? (rec.colorRgb & 0xFFFFFF) : 0xFFFFFF;
     const color = overrideColor !== undefined ? overrideColor : defaultColor;
     const colorV2 = preserveGradient && Number.isFinite(rec.gradEndRgb) && rec.gradEndRgb >= 0
@@ -1157,7 +1154,7 @@ async function convertAssLite(danmuData, envs) {
 
 function buildFullBundleFromComments(runtime, comments) {
   const bundle = runtime.client.importRecords(commentsToFullBundleRecords(comments), { platform: 'ddplay' });
-  // 与 ddplay-json 导入保持一致：colorArgb 高 8 位留给 ASS 透明度，不预设 0xFF
+  // colorArgb 高 8 位对应 ASS 透明度，也与既有 ddplay-json 导入保持一致
   for (const record of bundle.records || []) {
     const font = record?.data?.appearance?.font;
     if (font && Number.isFinite(font.colorArgb)) font.colorArgb = (font.colorArgb & 0xFFFFFF) >>> 0;
@@ -1192,13 +1189,6 @@ function commentsToFullBundleRecords(comments) {
   });
 }
 
-function readGradientEndRgb(comment) {
-  const raw = String(comment?.color_v2 ?? '');
-  if (!raw.includes(',')) return -1;
-  const end = Number(raw.split(',').at(-1));
-  return Number.isInteger(end) && end >= 0 && end <= 0xFFFFFF ? end : -1;
-}
-
 async function convertAss(danmuData, envs) {
   if (!Array.isArray(danmuData?.comments)) return null;
   const params = resolveAssParams(envs);
@@ -1216,10 +1206,7 @@ async function convertAss(danmuData, envs) {
   });
 
   const runtime = await getRuntime();
-  await Promise.all([
-    runtime.ensureAdapter(DDPLAY_ADAPTER_ID),
-    runtime.ensureAdapter(ASS_ADAPTER_ID),
-  ]);
+  await runtime.ensureAdapter(ASS_ADAPTER_ID);
   const { pkg, client } = runtime;
   const bundle = buildFullBundleFromComments(runtime, comments);
   const config = pkg.toBinary(
@@ -1263,10 +1250,7 @@ async function convertLegacyXmlLite(danmuData) {
 async function convertLegacyXml(danmuData) {
   if (!Array.isArray(danmuData?.comments)) return null;
   const runtime = await getRuntime();
-  await Promise.all([
-    runtime.ensureAdapter(DDPLAY_ADAPTER_ID),
-    runtime.ensureAdapter(BILI_XML_ADAPTER_ID),
-  ]);
+  await runtime.ensureAdapter(BILI_XML_ADAPTER_ID);
   const { pkg, client } = runtime;
   const bundle = buildFullBundleFromComments(runtime, danmuData.comments);
   const config = pkg.toBinary(
@@ -1340,16 +1324,9 @@ export async function convertDanAny(danmuData, format, envs = {}, options = {}) 
   if (!Array.isArray(danmuData?.comments)) return null;
 
   const runtime = await getRuntime();
-  await Promise.all([
-    runtime.ensureAdapter(DDPLAY_ADAPTER_ID),
-    runtime.ensureAdapter(spec.adapterId),
-  ]);
+  await runtime.ensureAdapter(spec.adapterId);
 
   const { pkg, client } = runtime;
-  const input = JSON.stringify({
-    count: danmuData.comments.length,
-    comments: danmuData.comments,
-  });
   const bundle = buildFullBundleFromComments(runtime, danmuData.comments);
 
   const exportEmbedSetting = envs?.danAnyExportEmbed || configuredExportEmbed;
