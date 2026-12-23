@@ -1,5 +1,5 @@
 import { globals } from '../configs/globals.js';
-import { processLiteWithReportSync, stripWatermarkLiteSync, verifyWatermarkLiteSync } from '@dan-uni/dan-any/lite';
+import { injectWatermarkLiteSync, stripWatermarkLiteSync, verifyWatermarkLiteSync } from '@dan-uni/dan-any/lite/plugins/watermark';
 import { log } from './log-util.js';
 
 const ZERO_WIDTH_CHARS = ['\u200B', '\u200C', '\u200D', '\u2060'];
@@ -129,7 +129,7 @@ export function applyDanmuWatermarks(danmuData, context = {}, options = {}) {
     id: String(item.index),
     positionMs: Math.max(0, Math.round(item.time * 1000)),
   }));
-  const { records: processed, report } = processLiteWithReportSync(records, {
+  const { records: processed, report } = injectWatermarkLiteSync(records, {
     watermarkText: config.text,
     watermarkSecret: config.secret,
     watermarkResourceKey: String(context.resourceKey ?? 'unknown'),

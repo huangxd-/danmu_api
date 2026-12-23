@@ -1,4 +1,4 @@
-import { convertScriptTextLiteSync } from '@dan-uni/dan-any/lite';
+import { convertScriptTextLiteSync } from '@dan-uni/dan-any/lite/plugins/script-convert';
 
 const TRADITIONAL_CUSTOM = [{ from: '面条', to: '面條' }];
 

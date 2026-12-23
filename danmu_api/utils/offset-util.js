@@ -1,4 +1,4 @@
-import { processLiteSync } from '@dan-uni/dan-any/lite';
+import { timelineLiteSync } from '@dan-uni/dan-any/lite/plugins/timeline';
 import { normalizeTitleForMatch } from './common-util.js';
 import { platformKey } from './platform-util.js';
 
@@ -224,7 +224,7 @@ export function applyOffset(danmus, offsetSeconds, options = {}) {
       text: '',
     };
   });
-  const processed = processLiteSync(records, {
+  const { records: processed } = timelineLiteSync(records, {
     ...(scaleRatio !== null ? { scaleRatio } : { offsetMs: offset * 1000 }),
     negativePolicy: 'clamp_zero',
     dedupe: false,

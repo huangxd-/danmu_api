@@ -247,7 +247,7 @@ export function selectDanAnyBackend({
 
 function getJsLiteRuntime() {
   if (!jsLitePromise) {
-    jsLitePromise = import('@dan-uni/dan-any/lite')
+    jsLitePromise = import('@dan-uni/dan-any/lite/all')
       .then(mod => mod.createLiteClient().use(mod.liteAll))
       .catch(error => {
         jsLitePromise = null;
@@ -259,7 +259,7 @@ function getJsLiteRuntime() {
 
 function getWasmLiteRuntime() {
   if (!wasmLitePromise) {
-    wasmLitePromise = import('@ani-uni/dan-any/lite')
+    wasmLitePromise = import('@ani-uni/dan-any/lite/all')
       .then(mod => mod.createLiteClient())
       .catch(error => {
         wasmLitePromise = null;
@@ -1155,6 +1155,50 @@ async function convertAssLite(danmuData, envs) {
   return { type: 'ass', data };
 }
 
+function buildFullBundleFromComments(runtime, comments) {
+  const bundle = runtime.client.importRecords(commentsToFullBundleRecords(comments), { platform: 'ddplay' });
+  // 与 ddplay-json 导入保持一致：colorArgb 高 8 位留给 ASS 透明度，不预设 0xFF
+  for (const record of bundle.records || []) {
+    const font = record?.data?.appearance?.font;
+    if (font && Number.isFinite(font.colorArgb)) font.colorArgb = (font.colorArgb & 0xFFFFFF) >>> 0;
+  }
+  return runtime.pkg.fillBundleDigests(bundle);
+}
+
+function commentsToFullBundleRecords(comments) {
+  return comments.map((comment, index) => {
+    const parts = String(comment?.p ?? '').split(',');
+    const time = Number(comment?.t ?? parts[0]);
+    const mode = Number(parts[1]);
+    const color = Number(parts[2]);
+    const rgb = Number.isInteger(color) && color >= 0 && color <= 0xFFFFFF ? color : 0xFFFFFF;
+    const gradientStops = typeof comment?.color_v2 === 'string' && comment.color_v2.includes(',')
+      ? comment.color_v2.split(',').map(v => Number(v.trim())).filter(v => Number.isInteger(v) && v >= 0 && v <= 0xFFFFFF)
+      : [];
+    const author = parts[3] ?? '';
+    return {
+      id: String(comment?.cid ?? index + 1),
+      positionMs: Math.max(0, Math.round(time * 1000)),
+      placement: mode === 4 ? 4 : mode === 5 ? 3 : mode === 6 ? 2 : 1,
+      colorRgb: gradientStops.length >= 2 ? gradientStops[0] : rgb,
+      gradEndRgb: gradientStops.length >= 2 ? gradientStops.at(-1) : -1,
+      likeCount: Number.isFinite(comment?.like) && comment.like >= 0 ? Math.trunc(comment.like) : -1,
+      fontSize: 25,
+      opacity: -1,
+      sendTime: 0,
+      author,
+      text: String(comment?.m ?? ''),
+    };
+  });
+}
+
+function readGradientEndRgb(comment) {
+  const raw = String(comment?.color_v2 ?? '');
+  if (!raw.includes(',')) return -1;
+  const end = Number(raw.split(',').at(-1));
+  return Number.isInteger(end) && end >= 0 && end <= 0xFFFFFF ? end : -1;
+}
+
 async function convertAss(danmuData, envs) {
   if (!Array.isArray(danmuData?.comments)) return null;
   const params = resolveAssParams(envs);
@@ -1177,10 +1221,7 @@ async function convertAss(danmuData, envs) {
     runtime.ensureAdapter(ASS_ADAPTER_ID),
   ]);
   const { pkg, client } = runtime;
-  const bundle = await client.importBytes(
-    JSON.stringify({ count: comments.length, comments }),
-    DDPLAY_ADAPTER_ID,
-  );
+  const bundle = buildFullBundleFromComments(runtime, comments);
   const config = pkg.toBinary(
     pkg.ass.AssOptionsSchema,
     pkg.create(pkg.ass.AssOptionsSchema, {
@@ -1227,10 +1268,7 @@ async function convertLegacyXml(danmuData) {
     runtime.ensureAdapter(BILI_XML_ADAPTER_ID),
   ]);
   const { pkg, client } = runtime;
-  const bundle = await client.importBytes(
-    JSON.stringify({ count: danmuData.comments.length, comments: danmuData.comments }),
-    DDPLAY_ADAPTER_ID,
-  );
+  const bundle = buildFullBundleFromComments(runtime, danmuData.comments);
   const config = pkg.toBinary(
     pkg.adapterOptions.AdapterExportOptionsSchema,
     pkg.create(pkg.adapterOptions.AdapterExportOptionsSchema, {
@@ -1280,16 +1318,12 @@ async function convertDanAnyLite(danmuData, format, envs = {}) {
 
 export async function convertDanAny(danmuData, format, envs = {}, options = {}) {
   if (typeof format !== 'string' || !format) return null;
-  const requestedMode = options.mode || getActiveDanAnyMode() || 'full';
-  // Lite 不支持无损 embedMode，需 Full DanmakuBundle 运行时
-  const mode = (requestedMode === 'lite' && (envs?.danAnyExportEmbed || configuredExportEmbed) === 'embed')
-    ? 'full'
-    : requestedMode;
+  const mode = options.mode || getActiveDanAnyMode() || 'full';
   if (mode === 'lite') {
     return convertDanAnyLite(danmuData, format, envs);
   }
   if (Array.isArray(danmuData?.comments) && !canFitDanAnyFullTask(danmuData.comments.length)) {
-    if (requestedMode === 'full') {
+    if (mode === 'full') {
       log('warn', `[system] [dan-any] Full 导出预估超出当前 V8 堆预算，跳过 (${danmuData.comments.length} 条)`);
       throw new Error(`Full dan-any export exceeds the available heap budget (${danmuData.comments.length} comments)`);
     }
@@ -1316,7 +1350,7 @@ export async function convertDanAny(danmuData, format, envs = {}, options = {}) 
     count: danmuData.comments.length,
     comments: danmuData.comments,
   });
-  const bundle = await client.importBytes(input, DDPLAY_ADAPTER_ID);
+  const bundle = buildFullBundleFromComments(runtime, danmuData.comments);
 
   const exportEmbedSetting = envs?.danAnyExportEmbed || configuredExportEmbed;
   const exportConfigInit = {};

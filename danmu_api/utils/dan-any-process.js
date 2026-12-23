@@ -1,9 +1,7 @@
-import {
-  createLiteClient,
-  litePluginCuration,
-  litePluginDetaolu,
-  litePluginTransform,
-} from '@dan-uni/dan-any/lite';
+import { createLiteClient } from '@dan-uni/dan-any/lite';
+import { plugin as detaoluPlugin } from '@dan-uni/dan-any/lite/plugins/detaolu';
+import { plugin as transformPlugin } from '@dan-uni/dan-any/lite/plugins/transform';
+import { plugin as curationPlugin } from '@dan-uni/dan-any/lite/plugins/curation';
 import {
   readSourceTag,
   toLiteRecords,
@@ -11,7 +9,7 @@ import {
   buildLiteProcessOptions,
 } from './dan-any-lite-mapping.js';
 
-const liteClient = createLiteClient().use(litePluginDetaolu).use(litePluginTransform).use(litePluginCuration);
+const liteClient = createLiteClient().use(detaoluPlugin).use(transformPlugin).use(curationPlugin);
 const ALIGN_PLUGIN_ID = 'dan_any.plugin.curation';
 
 export function alignSourcesLite(results, referenceIndex) {

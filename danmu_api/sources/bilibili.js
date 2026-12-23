@@ -1,4 +1,4 @@
-import { processLiteSync } from '@dan-uni/dan-any/lite';
+import { timelineLiteSync } from '@dan-uni/dan-any/lite/plugins/timeline';
 import BaseSource from './base.js';
 import { globals } from '../configs/globals.js';
 import { log } from "../utils/log-util.js";
@@ -1239,7 +1239,7 @@ export default class BilibiliSource extends BaseSource {
               text: '',
             };
           });
-          const processed = processLiteSync(records, {
+          const { records: processed } = timelineLiteSync(records, {
             clipStartMs: start * 1000,
             clipEndMs: end * 1000,
             offsetMs: (offset - start) * 1000,
