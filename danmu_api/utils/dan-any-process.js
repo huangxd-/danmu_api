@@ -1,4 +1,8 @@
-import { createLiteClient } from '@dan-uni/dan-any/lite';
+import {
+  createLiteClient,
+  litePluginCuration,
+  litePluginProcess,
+} from '@dan-uni/dan-any/lite';
 import {
   readSourceTag,
   toLiteRecords,
@@ -6,8 +10,7 @@ import {
   buildLiteProcessOptions,
 } from './dan-any-lite-mapping.js';
 
-const liteClient = createLiteClient();
-const PROCESS_PLUGIN_ID = 'dan_any.plugin.detaolu';
+const liteClient = createLiteClient().use(litePluginProcess).use(litePluginCuration);
 const ALIGN_PLUGIN_ID = 'dan_any.plugin.curation';
 
 export function alignSourcesLite(results, referenceIndex) {
@@ -28,11 +31,9 @@ export function alignSourcesLite(results, referenceIndex) {
 export function processCommentsLite(comments, envs, context = {}) {
   if (!Array.isArray(comments) || comments.length === 0) return { comments, report: null };
   const records = toLiteRecords(comments);
-  const { records: processed, report } = liteClient.plugin(
-    PROCESS_PLUGIN_ID,
-    'apply',
-    buildLiteProcessOptions(envs, context),
+  const { records: processed, report } = liteClient.process(
     records,
+    buildLiteProcessOptions(envs, context),
   );
   return { comments: fromLiteRecords(processed, comments), report };
 }

@@ -330,7 +330,7 @@ export function selectDanAnyBackend({
 function getJsLiteRuntime() {
   if (!jsLitePromise) {
     jsLitePromise = import('@dan-uni/dan-any/lite')
-      .then(mod => mod.createLiteClient())
+      .then(mod => mod.createLiteClient().use(mod.liteAll))
       .catch(error => {
         jsLitePromise = null;
         throw error;
@@ -1332,9 +1332,11 @@ async function convertDanAnyLite(danmuData, format, envs = {}) {
 
   const records = commentsToLiteRecords(danmuData.comments);
   const { lite } = await getLiteRuntimeForTask({ op: 'export', adapterId: spec.adapterId });
+  const embedSetting = envs?.danAnyExportEmbed || configuredExportEmbed;
   const exportOpts = {
     ...(spec.adapterId === DDPLAY_ADAPTER_ID ? { ddplayEmitColorV2: true } : {}),
     lossyMarker: false,
+    ...(embedSetting === 'lossy' || embedSetting === 'none' ? { embedMode: embedSetting } : {}),
   };
   const bytes = lite.export(records, spec.adapterId, exportOpts);
 
@@ -1356,7 +1358,11 @@ async function convertDanAnyLite(danmuData, format, envs = {}) {
 
 export async function convertDanAny(danmuData, format, envs = {}, options = {}) {
   if (typeof format !== 'string' || !format) return null;
-  const mode = options.mode || getActiveDanAnyMode() || 'full';
+  const requestedMode = options.mode || getActiveDanAnyMode() || 'full';
+  // Lite 不支持无损 embedMode，需 Full DanmakuBundle 运行时
+  const mode = (requestedMode === 'lite' && (envs?.danAnyExportEmbed || configuredExportEmbed) === 'embed')
+    ? 'full'
+    : requestedMode;
   if (mode === 'lite') {
     return convertDanAnyLite(danmuData, format, envs);
   }

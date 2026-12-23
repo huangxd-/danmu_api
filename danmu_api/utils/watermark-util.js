@@ -1,5 +1,5 @@
 import { globals } from '../configs/globals.js';
-import { processLiteSync, stripWatermarkLiteSync, verifyWatermarkLiteSync } from '@dan-uni/dan-any/lite';
+import { processLiteWithReportSync, stripWatermarkLiteSync, verifyWatermarkLiteSync } from '@dan-uni/dan-any/lite';
 import { log } from './log-util.js';
 
 const ZERO_WIDTH_CHARS = ['\u200B', '\u200C', '\u200D', '\u2060'];
@@ -65,16 +65,6 @@ export function resolveWatermarkConfig(envs = globals.envs) {
   };
 }
 
-function createRandom(seed) {
-  let state = (seed >>> 0) || 0x9E3779B9;
-  return () => {
-    state ^= state << 13;
-    state ^= state >>> 17;
-    state ^= state << 5;
-    return (state >>> 0) / 0x100000000;
-  };
-}
-
 function freshNonce() {
   const bytes = new Uint8Array(2);
   if (globalThis.crypto?.getRandomValues) {
@@ -92,18 +82,6 @@ function commentTime(comment) {
   if (Number.isFinite(explicit) && explicit >= 0) return explicit;
   const parsed = parseFloat(String(comment?.p ?? '').split(',')[0]);
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
-}
-
-function createWatermarkSchedule(maxTime, intervalSeconds, random) {
-  const targets = [FIRST_WATERMARK_SECONDS];
-  let target = FIRST_WATERMARK_SECONDS;
-  while (target + intervalSeconds <= maxTime && targets.length < MAX_WATERMARKS_PER_RESPONSE) {
-    const jitter = (random() * 0.4 - 0.2) * intervalSeconds;
-    target += intervalSeconds + jitter;
-    if (target < FIRST_WATERMARK_SECONDS || target > maxTime) break;
-    targets.push(target);
-  }
-  return targets;
 }
 
 function toLiteRecord(text) {
@@ -146,35 +124,30 @@ export function applyDanmuWatermarks(danmuData, context = {}, options = {}) {
     ? [Number(options.nonce[0]) & 0xFF, Number(options.nonce[1]) & 0xFF]
     : freshNonce();
   const now = Number.isFinite(options.now) ? options.now : Date.now();
-  const random = createRandom(((nonce[0] << 8) | nonce[1]) ^ (now >>> 0));
-  const maxTime = timed[timed.length - 1].time;
-  const schedule = createWatermarkSchedule(maxTime, config.intervalSeconds, random);
-  const resourceKey = String(context.resourceKey ?? 'unknown');
-  const processOptions = {
+  const records = timed.map(item => ({
+    ...toLiteRecord(item.comment.m),
+    id: String(item.index),
+    positionMs: Math.max(0, Math.round(item.time * 1000)),
+  }));
+  const { records: processed, report } = processLiteWithReportSync(records, {
     watermarkText: config.text,
     watermarkSecret: config.secret,
-    watermarkResourceKey: resourceKey,
-    watermarkFirstSec: 0,
-    watermarkMax: 1,
+    watermarkResourceKey: String(context.resourceKey ?? 'unknown'),
+    watermarkIntervalSec: config.intervalSeconds,
+    watermarkFirstSec: FIRST_WATERMARK_SECONDS,
+    watermarkMax: MAX_WATERMARKS_PER_RESPONSE,
     watermarkTimestampMs: now,
     watermarkNonce: (nonce[0] << 8) | nonce[1],
-  };
-  const usedIndexes = new Set();
-  let injected = 0;
-
-  for (const target of schedule) {
-    // 调度从 5s 起，先按时间挑选候选再由 Lite 注入，保留「片头 5s 不注入」契约
-    const candidate = timed.find(item => !usedIndexes.has(item.index) && item.time >= target)
-      || (injected === 0 ? timed.find(item => !usedIndexes.has(item.index)) : null);
-    if (!candidate) continue;
-
-    usedIndexes.add(candidate.index);
-    const processed = processLiteSync([toLiteRecord(candidate.comment.m)], processOptions);
-    comments[candidate.index] = { ...candidate.comment, m: processed[0].text };
-    injected++;
-  }
-
+  });
+  const injected = report?.watermarksInjected ?? 0;
   if (injected === 0) return danmuData;
+
+  for (const rec of processed) {
+    const index = Number(rec.id);
+    if (Number.isInteger(index) && comments[index] && rec.text !== timed.find(item => item.index === index)?.comment.m) {
+      comments[index] = { ...comments[index], m: rec.text };
+    }
+  }
   log('info', `[system] [watermark] Injected ${injected} visible watermark${injected === 1 ? '' : 's'}${config.secret ? ' with trace signatures' : ''}`);
   return { ...danmuData, comments };
 }
