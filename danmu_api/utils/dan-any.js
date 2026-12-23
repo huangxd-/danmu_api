@@ -6,6 +6,11 @@ import {
   PLUGIN_LOADERS,
   selectAdapterIdsForFilename,
 } from '@dan-uni/dan-any/lazy';
+import {
+  detectRuntimeProfile,
+  detectWasmCapability,
+  isMemoryUnderPressure as probeMemoryUnderPressure,
+} from '@dan-uni/dan-any/runtime';
 import { log } from './log-util.js';
 import { runWithTrace } from './pipeline-trace.js';
 
@@ -15,10 +20,6 @@ const ASS_ADAPTER_ID = 'dan_any.adapter.generic-ass';
 const TIMELINE_PLUGIN_ID = 'dan_any.plugin.timeline';
 const NATIVE_DOWNGRADE_PLUGIN_ID = 'dan_any.plugin.native-downgrade';
 const WEIGHT_FORMULA_PLUGIN_ID = 'dan_any.plugin.weight-formula';
-
-const WASM_GC_PROBE = Uint8Array.from([
-  0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x5f, 0x01, 0x7f, 0x00,
-]);
 
 function resolveBinaryFilename(format, entry) {
   const primaryExt = entry.primaryExtension || '.bin';
@@ -51,15 +52,13 @@ const textDecoder = new TextDecoder();
 const danAnySessionStorage = new AsyncLocalStorage();
 const lifecycleContextStorage = new AsyncLocalStorage();
 const directCaptureStorage = new AsyncLocalStorage();
-const nodeRequire = createRequire(import.meta.url);
 const pendingBackgroundTasks = new Map();
 const pendingBackgroundTimers = new Set();
 const backgroundTaskQueue = [];
 let backgroundTaskRunning = false;
 
+const nodeRequire = createRequire(import.meta.url);
 const MiB = 1024 * 1024;
-const LOW_MEMORY_LIMIT_MB = 1024;
-const BALANCED_MEMORY_LIMIT_MB = 2048;
 const MAX_BACKGROUND_QUEUE_SIZE = 4;
 const DEFAULT_RSS_PRESSURE_RATIO = 0.7;
 const BALANCED_MAX_FULL_COMMENTS = 15000;
@@ -84,91 +83,23 @@ function effectivePreferredBackend() {
   return testBackendOverride ?? configuredBackend;
 }
 
-function readCgroupMemoryLimitBytes() {
-  const proc = globalThis.process;
+function readFallbackHeapLimitMB() {
   try {
-    const fs = typeof proc?.getBuiltinModule === 'function'
-      ? proc.getBuiltinModule('node:fs')
-      : nodeRequire('node:fs');
-    for (const filePath of ['/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory/memory.limit_in_bytes']) {
-      if (!fs.existsSync(filePath)) continue;
-      const raw = String(fs.readFileSync(filePath, 'utf8')).trim();
-      if (!raw || raw === 'max') continue;
-      const bytes = Number(raw);
-      // Linux cgroup v1 无限制时常为 ~9e18，大于 1 PiB 视为未设置上限
-      if (Number.isFinite(bytes) && bytes >= 64 * MiB && bytes < 1024 * 1024 * 1024 * MiB) {
-        return bytes;
-      }
-    }
-  } catch {}
-  return null;
-}
-
-function readV8HeapStatistics() {
-  const proc = globalThis.process;
-  if (typeof proc?.versions?.node !== 'string') return null;
-  try {
-    const v8 = typeof proc.getBuiltinModule === 'function'
-      ? proc.getBuiltinModule('node:v8')
-      : nodeRequire('node:v8');
-    const stats = v8.getHeapStatistics?.();
-    return Number.isFinite(stats?.heap_size_limit) && stats.heap_size_limit > 0
-      ? stats
-      : null;
+    const limit = nodeRequire('node:v8').getHeapStatistics?.()?.heap_size_limit;
+    return Number.isFinite(limit) && limit > 0 ? Math.round(limit / MiB) : undefined;
   } catch {
-    return null;
+    return undefined;
   }
-}
-
-function detectHostResourceProfileUncached() {
-  if (globalThis.navigator?.userAgent === 'Cloudflare-Workers') {
-    return { tier: 'constrained', memoryLimitMB: 128, cpuCount: 1, runtime: 'workers' };
-  }
-  const proc = globalThis.process;
-  if (typeof proc?.versions?.node !== 'string') {
-    return { tier: 'constrained', memoryLimitMB: 256, cpuCount: 1, runtime: 'edge' };
-  }
-
-  let totalMemBytes = null;
-  let cpuCount = 1;
-  try {
-    const os = typeof proc.getBuiltinModule === 'function'
-      ? proc.getBuiltinModule('node:os')
-      : nodeRequire('node:os');
-    totalMemBytes = os.totalmem();
-    cpuCount = typeof os.availableParallelism === 'function'
-      ? os.availableParallelism()
-      : (Array.isArray(os.cpus?.()) ? os.cpus().length : 1);
-  } catch {}
-
-  const cgroupBytes = readCgroupMemoryLimitBytes();
-  let effectiveBytes = totalMemBytes;
-  if (cgroupBytes !== null) {
-    effectiveBytes = effectiveBytes !== null ? Math.min(effectiveBytes, cgroupBytes) : cgroupBytes;
-  }
-
-  const heapStats = readV8HeapStatistics();
-  if (heapStats) {
-    effectiveBytes = effectiveBytes !== null
-      ? Math.min(effectiveBytes, heapStats.heap_size_limit)
-      : heapStats.heap_size_limit;
-  }
-
-  const memoryLimitMB = effectiveBytes !== null ? Math.round(effectiveBytes / MiB) : 512;
-  const heapLimitMB = heapStats ? Math.round(heapStats.heap_size_limit / MiB) : null;
-  const tier = (memoryLimitMB <= LOW_MEMORY_LIMIT_MB || cpuCount <= 1)
-    ? 'constrained'
-    : (memoryLimitMB <= BALANCED_MEMORY_LIMIT_MB || cpuCount <= 2)
-      ? 'balanced'
-      : 'high';
-
-  return { tier, memoryLimitMB, heapLimitMB, cpuCount, runtime: 'node' };
 }
 
 export function getHostResourceProfile() {
   if (testHostProfileOverride) return testHostProfileOverride;
   if (!cachedHostProfile) {
-    cachedHostProfile = detectHostResourceProfileUncached();
+    const heapLimitMB = typeof process?.versions?.node === 'string'
+      && typeof process.getBuiltinModule !== 'function'
+      ? readFallbackHeapLimitMB()
+      : undefined;
+    cachedHostProfile = detectRuntimeProfile(heapLimitMB ? { heapLimitMB } : undefined);
   }
   return cachedHostProfile;
 }
@@ -183,15 +114,16 @@ export function setMemoryUsageForTest(fn = null) {
 }
 
 export function isMemoryUnderPressure(profile = getHostResourceProfile(), thresholdRatio = DEFAULT_RSS_PRESSURE_RATIO) {
-  const memFn = testMemoryUsageOverride || (typeof process !== 'undefined' && typeof process.memoryUsage === 'function' ? () => process.memoryUsage() : null);
-  if (!memFn || !profile?.memoryLimitMB) return false;
-  try {
-    const usage = memFn();
-    const rssMB = (usage?.rss || 0) / MiB;
-    return rssMB >= profile.memoryLimitMB * thresholdRatio;
-  } catch {
-    return false;
+  if (testMemoryUsageOverride) {
+    if (!profile?.memoryLimitMB) return false;
+    try {
+      const usage = testMemoryUsageOverride();
+      return (usage?.rss || 0) / MiB >= profile.memoryLimitMB * thresholdRatio;
+    } catch {
+      return false;
+    }
   }
+  return probeMemoryUnderPressure(profile, thresholdRatio);
 }
 
 export function canFitDanAnyFullTask(commentCount, profile = getHostResourceProfile()) {
@@ -262,25 +194,6 @@ export function configureDanAny({
   }
 }
 
-function supportsWasmGc() {
-  try {
-    return typeof WebAssembly !== 'undefined' && WebAssembly.validate(WASM_GC_PROBE);
-  } catch {
-    return false;
-  }
-}
-
-function canLoadWasm() {
-  if (typeof WebAssembly === 'undefined') return false;
-  if (globalThis.navigator?.userAgent === 'Cloudflare-Workers') return false;
-  return true;
-}
-
-function detectRuntimeWasmCapability() {
-  if (!canLoadWasm()) return 'none';
-  return supportsWasmGc() ? 'wasm-gc' : 'wasm-linear';
-}
-
 function isBinaryAdapter(adapterId) {
   if (!adapterId) return false;
   const canonical = adapterId.startsWith('dan_any.adapter.')
@@ -312,7 +225,7 @@ export function selectDanAnyBackend({
   op = 'import',
   adapterId = '',
   isObjectInput = false,
-  capability = detectRuntimeWasmCapability(),
+  capability = detectWasmCapability(),
   hostProfile = getHostResourceProfile(),
 } = {}) {
   const preferred = effectivePreferredBackend();
