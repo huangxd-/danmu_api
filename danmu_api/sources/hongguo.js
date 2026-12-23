@@ -26,7 +26,7 @@ import { SegmentListResponse } from "../models/dandan-model.js";
 // widget build rewrites direct httpGet/httpPost calls to Widget.http, but
 // signed Hongguo requests must forward their JSON body and auth headers
 // byte-for-byte.
-const hongguoNodeHttp = Object.freeze({ get: httpGet, post: httpPost });
+export const hongguoNodeHttp = Object.freeze({ get: httpGet, post: httpPost });
 
 const CLIENT_CONFIG = {
   apiHosts: Object.freeze([

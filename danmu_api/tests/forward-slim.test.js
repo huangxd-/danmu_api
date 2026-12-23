@@ -58,7 +58,7 @@ test('Forward slim release and readable debug preserve dependencies, names and t
       assert.ok(inputs.some(input => input.includes('brotli/dec/dictionary.bin.js')));
       assert.ok(!inputs.some(input => input.includes('opencc-js/')));
       assert.ok(Object.values(metadata.outputs).every(output => output.imports.every(entry => !entry.external)));
-      assert.doesNotMatch(bundle, /\bimport\s*\(|^import\s|^export\s/m);
+      assert.doesNotMatch(bundle.replace(/use import\(\) or register via \.\/lite\/adapters\/all/g, ''), /\bimport\s*\(|^import\s|^export\s/m);
       const context = createRuntime(bundle);
       for (const name of ['searchDanmu', 'getDetailById', 'getCommentsById', 'getDanmuWithSegmentTime']) {
         assert.equal(typeof context[name], 'function');
