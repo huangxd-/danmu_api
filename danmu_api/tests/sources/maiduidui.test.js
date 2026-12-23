@@ -201,7 +201,7 @@ test('maiduidui retries transient empty searches before returning no matches', a
   SEARCH_EMPTY_RETRY_DELAYS_MS.forEach((delay, index) => {
     assert.match(emptyLogs.join('\n'), new RegExp(`上游搜索返回空 searchResultList（第 ${index + 1}/${SEARCH_EMPTY_RETRY_DELAYS_MS.length + 1} 次），${delay}ms 后重试`));
   });
-  assert.match(emptyLogs.join('\n'), new RegExp(`上游搜索连续 ${SEARCH_EMPTY_RETRY_DELAYS_MS.length + 1} 次返回空 searchResultList \\(HTTP 200, msgType=0\\)`));
+  assert.match(emptyLogs.join('\n'), new RegExp(`上游搜索连续 ${SEARCH_EMPTY_RETRY_DELAYS_MS.length + 1} 次返回空 searchResultList \\(HTTP 200, msgType=0, keyword 3 字/非 ASCII 3 字`));
 });
 
 test('maiduidui native search maps vodList and skips web search', async context => {

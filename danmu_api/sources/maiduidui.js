@@ -316,7 +316,11 @@ class MaiduiduiSource extends BaseSource {
         if (hasSearchItems) break;
 
         if (attempt === maxAttempts - 1) {
-          log("info", `[maiduidui] 上游搜索连续 ${maxAttempts} 次返回空 searchResultList (HTTP ${status}, msgType=0)`);
+          // 空结果的两种来源要能区分：关键词被改写（长度/编码异常）和上游按出口 IP 软性降级。
+          // 把关键词长度与响应字节数一起打出来，便于下次失败时直接判断属于哪一种。
+          const label = String(keyword ?? "");
+          const nonAscii = Array.from(label).filter(ch => ch.codePointAt(0) > 0x7f).length;
+          log("info", `[maiduidui] 上游搜索连续 ${maxAttempts} 次返回空 searchResultList (HTTP ${status}, msgType=0, keyword ${label.length} 字/非 ASCII ${nonAscii} 字, ${response?.bytes ?? "?"} bytes)`);
           return [];
         }
         log("info", `[maiduidui] 上游搜索返回空 searchResultList（第 ${attempt + 1}/${maxAttempts} 次），${SEARCH_EMPTY_RETRY_DELAYS_MS[attempt]}ms 后重试`);
