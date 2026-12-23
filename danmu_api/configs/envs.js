@@ -7,6 +7,7 @@ import { parseOffsetRules } from '../utils/offset-util.js';
 import { parseAutoMatchMappingRules } from '../utils/auto-match-mapping-util.js';
 import { normalizePlatformGroup, platformTitleKey } from '../utils/platform-util.js';
 import { registerTraceConfigAccessors } from '../utils/pipeline-trace.js';
+import { parseIpCidrList } from '../utils/http-shared-ssrf.js';
 
 export class Envs {
   static env;
@@ -520,6 +521,20 @@ export class Envs {
     return rules;
   }
 
+  static resolveSsrfCheckMode() {
+    const raw = this.get('SSRF_CHECK_MODE', 'auto', 'string').trim().toLowerCase();
+    return ['auto', 'strict', 'host-only'].includes(raw) ? raw : 'auto';
+  }
+
+  static resolveSsrfAllowCidrs() {
+    const rawList = this.get('SSRF_ALLOW_CIDRS', '', 'string').trim();
+    const parsed = parseIpCidrList(rawList);
+    for (const entry of parsed.invalid) {
+      console.warn(`Invalid SSRF_ALLOW_CIDRS entry: ${entry}, skipped.`);
+    }
+    return { rules: parsed.rules, disableDefault: parsed.disableDefault };
+  }
+
   /**
    * 校验 IPv4 地址合法性
    * @param {string} ip IPv4 地址
@@ -797,6 +812,8 @@ export class Envs {
       'DEPLOY_PLATFROM_TOKEN': { category: 'system', type: 'text', description: '部署平台访问令牌', accessor: 'deployPlatformToken' , sensitive: true },
       'NODE_TLS_REJECT_UNAUTHORIZED': { category: 'system', type: 'number', description: '在建立 HTTPS 连接时是否验证服务器的 SSL/TLS 证书，0表示忽略，默认为1', min: 0, max: 1, accessor: 'NODE_TLS_REJECT_UNAUTHORIZED' },
       'IP_BLACKLIST': { category: 'system', type: 'text', description: 'IP 黑名单列表，支持逗号/分号/换行分隔，支持 /regex/ 或 /regex/i 正则，支持 IPv4/IPv6 CIDR（如 10.0.0.0/4、2001:db8::/64）。命中则拒绝请求', accessor: 'ipBlacklist' , sensitive: true },
+      'SSRF_CHECK_MODE': { category: 'system', type: 'select', options: ['auto', 'strict', 'host-only'], description: 'SSRF 出站校验模式：auto（默认，自建 Node/Docker 自动放行标准透明代理 FakeIP DNS 解析段，Vercel/Netlify/EdgeOne/Cloudflare/HuggingFace 等云与 Serverless 容器自动收紧为纯严格模式）、strict（始终严格校验 DNS 且不启用默认 FakeIP 白名单）、host-only（保留 URL/重定向主机校验并跳过 DNS IP 校验）', accessor: 'ssrfCheckMode' },
+      'SSRF_ALLOW_CIDRS': { category: 'system', type: 'text', description: 'SSRF DNS 解析结果额外放行的 IP/CIDR 列表（仅作用于域名 DNS 解析，不放行 URL 字面 IP；命中时跳过连接 IP 固定）。逗号/分号/换行分隔，填 none 可在 auto 模式下禁用默认 FakeIP 白名单', accessor: 'ssrfAllowCidrs' },
     };
     
     // 配置目录是展示名的唯一来源，按其中 accessor 注册追踪映射
@@ -896,6 +913,8 @@ export class Envs {
       autoMatchMappingTable: this.resolveAutoMatchMappingTable(), // 自动匹配标题/季度/集数映射规则
       autoMatchMappingTableUrl: this.get('AUTO_MATCH_MAPPING_TABLE_URL', '', 'string', true), // 远程季集映射表地址
       ipBlacklist: this.resolveIpBlacklist(), // IP 黑名单（支持正则）
+      ssrfCheckMode: this.resolveSsrfCheckMode(),
+      ssrfAllowCidrs: this.resolveSsrfAllowCidrs(),
       aiBaseUrl: this.get('AI_BASE_URL', 'https://api.openai.com/v1', 'string'), // AI服务基础URL
       aiModel: this.get('AI_MODEL', 'gpt-4o', 'string'), // AI模型名称
       aiApiKey: this.get('AI_API_KEY', '', 'string', true), // AI服务API密钥

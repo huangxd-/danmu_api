@@ -1,6 +1,7 @@
-import { searchDanmu, getDetailById, getCommentsById, getDanmuWithSegmentTime } from './forward-widget.js';
+import { searchDanmu, getDetailById, getCommentsById, getDanmuWithSegmentTime, initGlobals, getSegmentCacheKey } from './forward-widget.js';
 import { Globals } from '../danmu_api/configs/globals.js';
-import { SOURCE_REGISTRY } from '../danmu_api/sources/registry.js';
+import { SOURCE_REGISTRY, getSourceByKey } from '../danmu_api/sources/registry.js';
+import { addAnime } from '../danmu_api/utils/cache-util.js';
 import { formatDanmuResponse } from '../danmu_api/utils/danmu-util.js';
 import { httpGet, httpPost } from './http-util.js';
 import { hongguoNodeHttp } from '../danmu_api/sources/hongguo.js';
@@ -18,8 +19,8 @@ import { maskCredentialParams } from '../danmu_api/utils/pipeline-trace.js';
 import { simplized, traditionalized } from '../danmu_api/utils/zh-util.js';
 
 const exposed = {
-  searchDanmu, getDetailById, getCommentsById, getDanmuWithSegmentTime,
-  Globals, SOURCE_REGISTRY, formatDanmuResponse,
+  searchDanmu, getDetailById, getCommentsById, getDanmuWithSegmentTime, initGlobals, getSegmentCacheKey,
+  Globals, SOURCE_REGISTRY, getSourceByKey, addAnime, formatDanmuResponse,
   httpGet, httpPost, hongguoNodeHttp, sourceLogContext,
   runWithHttpCache, httpCacheContext, httpGetWithStreamCheck, getPageTitle,
   BilibiliSource, IqiyiSource, LeshiSource, XiguaSource, MaiduiduiSource, HongguoSource, maskCredentialParams,
