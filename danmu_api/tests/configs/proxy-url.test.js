@@ -73,7 +73,6 @@ test('makeProxyUrl 特定反代无路径前缀时保持目标路径', () => {
   );
 });
 
-
 test('makeProxyUrl dandan 特定反代仅匹配 danmaku-anywhere 镜像域名', () => {
   withProxy('dandan@https://dandan-proxy.example/ddp');
   assert.equal(
@@ -90,4 +89,27 @@ test('makeProxyUrl dandan 特定反代仅匹配 danmaku-anywhere 镜像域名', 
     'https://evil-weeblify.app/x',
     '非 weeblify.app 域名不命中 dandan 特定反代'
   );
+});
+
+test('makeProxyUrl 在 Vercel/Cloudflare 等 Serverless 平台不回退 127.0.0.1:5321，反代规则仍正常生效', () => {
+  const prevPlatform = Globals.deployPlatform;
+  try {
+    const target = 'https://api.gamer.com.tw/mobile_app/anime/v1/search.php?kw=abc';
+    for (const platform of ['vercel', 'cloudflare', 'netlify', 'edgeone']) {
+      Globals.init({ LOG_LEVEL: 'error', PROXY_URL: 'http://127.0.0.1:7890' });
+      Globals.deployPlatform = platform;
+      assert.equal(globals.makeProxyUrl(target), target, `${platform} 无 5321 回环代理，应保持直连`);
+
+      Globals.init({ LOG_LEVEL: 'error', PROXY_URL: 'http://127.0.0.1:7890,@https://universal.example' });
+      Globals.deployPlatform = platform;
+      assert.equal(
+        globals.makeProxyUrl(target),
+        `https://universal.example/${target}`,
+        `${platform} 万能反代仍生效`
+      );
+    }
+  } finally {
+    Globals.init({ LOG_LEVEL: 'error' });
+    Globals.deployPlatform = prevPlatform;
+  }
 });

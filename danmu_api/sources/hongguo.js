@@ -18,7 +18,7 @@ import {
 } from "../utils/codec-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { generateValidStartDate } from "../utils/time-util.js";
-import { importSourceDanAny } from "../utils/dan-any.js";
+import { getActiveDanAnyMode, importSourceDanAny } from "../utils/dan-any.js";
 import { titleMatches } from "../utils/common-util.js";
 import { SegmentListResponse } from "../models/dandan-model.js";
 
@@ -26,7 +26,7 @@ import { SegmentListResponse } from "../models/dandan-model.js";
 // widget build rewrites direct httpGet/httpPost calls to Widget.http, but
 // signed Hongguo requests must forward their JSON body and auth headers
 // byte-for-byte.
-const hongguoNodeHttp = Object.freeze({ get: httpGet, post: httpPost });
+export const hongguoNodeHttp = Object.freeze({ get: httpGet, post: httpPost });
 
 const CLIENT_CONFIG = {
   apiHosts: Object.freeze([
@@ -1606,9 +1606,10 @@ export default class HongguoSource extends BaseSource {
           text: text.trim(),
           diggCount: like ?? 0,
         }),
+        postProcess: items => items.filter((comment) => comment.text && comment.offsetMs >= windowStartMs && comment.offsetMs < windowEndMs),
       });
       if (parsed !== null) {
-        comments = parsed.filter((comment) => comment.text && comment.offsetMs >= windowStartMs && comment.offsetMs < windowEndMs);
+        comments = parsed;
       }
     } catch (error) {
       log("warn", `[Hongguo] dan-any hongguo-json 网页弹幕解析失败，回退内置解析: ${error?.message || error}`);
@@ -1683,9 +1684,11 @@ export default class HongguoSource extends BaseSource {
         cursor: String(listInfo.cursor || ""),
         hasMore: Boolean(listInfo.has_more),
       };
-      this.commentWindowCache.set(cacheKey, result);
-      while (this.commentWindowCache.size > COMMENT_WINDOW_CACHE_MAX) {
-        this.commentWindowCache.delete(this.commentWindowCache.keys().next().value);
+      if (getActiveDanAnyMode() !== 'lite') {
+        this.commentWindowCache.set(cacheKey, result);
+        while (this.commentWindowCache.size > COMMENT_WINDOW_CACHE_MAX) {
+          this.commentWindowCache.delete(this.commentWindowCache.keys().next().value);
+        }
       }
       return result;
     })().finally(() => {
@@ -1800,9 +1803,11 @@ export default class HongguoSource extends BaseSource {
         log("warn", `[Hongguo] 全集弹幕部分完成: ${failed.length}/${attempted.length} 集抓取失败`);
       }
       const comments = dedupeDanmus(groupedResults.flatMap((result) => result.comments));
-      this.seriesDanmuCache.set(normalizedSeriesId, { comments, timestamp: Date.now() });
-      while (this.seriesDanmuCache.size > SERIES_DANMU_CACHE_MAX) {
-        this.seriesDanmuCache.delete(this.seriesDanmuCache.keys().next().value);
+      if (getActiveDanAnyMode() !== 'lite') {
+        this.seriesDanmuCache.set(normalizedSeriesId, { comments, timestamp: Date.now() });
+        while (this.seriesDanmuCache.size > SERIES_DANMU_CACHE_MAX) {
+          this.seriesDanmuCache.delete(this.seriesDanmuCache.keys().next().value);
+        }
       }
       return comments;
     })().finally(() => {

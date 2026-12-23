@@ -811,40 +811,6 @@ export function utf8BytesToString(bytes) {
   return str;
 }
 
-const utf8TextDecoder = typeof TextDecoder === 'function' ? new TextDecoder('utf-8', { fatal: true }) : null;
-
-/**
- * 判断二进制数据能否无损解码为 UTF-8 文本（拒绝控制字符与不可见字符）。
- * 用于识别平台原生高级弹幕（如 B 站 mode 7 JSON），避免把二进制原样拼成文本。
- * @param {Uint8Array} bytes - 字节序列
- * @returns {boolean} 是否为可展示的 UTF-8 文本
- */
-export function isPrintableUtf8(bytes) {
-  if (!(bytes instanceof Uint8Array) || bytes.length === 0) return false;
-  let text;
-  try {
-    text = utf8TextDecoder ? utf8TextDecoder.decode(bytes) : utf8BytesToString(bytes);
-  } catch {
-    return false;
-  }
-  // eslint-disable-next-line no-control-regex
-  return text.length > 0 && !/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(text);
-}
-
-/**
- * 将二进制数据解码为 UTF-8 文本，解码失败时返回空字符串
- * @param {Uint8Array} bytes - 字节序列
- * @returns {string} 解码后的文本
- */
-export function utf8BytesToText(bytes) {
-  if (!(bytes instanceof Uint8Array) || bytes.length === 0) return '';
-  try {
-    return utf8TextDecoder ? utf8TextDecoder.decode(bytes) : utf8BytesToString(bytes);
-  } catch {
-    return '';
-  }
-}
-
 // 同时替换 TextEncoder
 export function stringToUtf8Bytes(str) {
   const bytes = [];

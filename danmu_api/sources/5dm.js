@@ -429,9 +429,10 @@ export default class FiveDmSource extends BaseSource {
             platformTag: '5dm',
             extractLikes: false,
             formatTime: time => String(Number(time.toFixed(3))),
+            postProcess: items => items.filter(item => item.m && item.m !== DANMU_PLACEHOLDER),
           });
           if (parsed !== null) {
-            comments = parsed.filter(item => item.m && item.m !== DANMU_PLACEHOLDER);
+            comments = parsed;
           }
         } catch (error) {
           log('warn', `[5dm] dan-any 5dm-json 解析失败，回退内置解析: ${error?.message || error}`);

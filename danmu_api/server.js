@@ -12,6 +12,8 @@ import { Envs } from './configs/envs.js';
 import { clearBangumiDataCache, initBangumiData, syncBangumiDataLifecycleOnConfigChange } from './utils/bangumi-data-util.js';
 import { judgeRedisValid, initializePersistentCaches } from './utils/redis-util.js';
 import { persistFavorites, refreshFavoriteByKeyword } from './apis/favorite-api.js';
+import { flushPendingSearchPersistence } from './apis/dandan-api.js';
+import { waitForPendingDanAnyUpgrades } from './utils/dan-any.js';
 import { startFavoriteScheduler, stopFavoriteScheduler } from './utils/favorite-schedule-util.js';
 import { formatHostForUrl, listenOnAllInterfaces } from './utils/server-listen-util.js';
 import { createProxyServer } from './utils/proxy-server-util.js';
@@ -277,36 +279,54 @@ async function setupEnvWatcher() {
 /**
  * 优雅关闭：清理文件监听器并关闭服务器
  */
+let cleanupPromise = null;
 function cleanupWatcher(exitCode = 0) {
-  stopFavoriteScheduler();
-  if (envWatcher) {
-    console.log('[server] Closing file watcher...');
-    envWatcher.close();
-    envWatcher = null;
-  }
-  if (reloadTimer) {
-    clearTimeout(reloadTimer);
-    reloadTimer = null;
-  }
-  // 优雅关闭主服务器
-  if (mainServer?.listening) {
-    console.log('[server] Closing main server...');
-    mainServer.close(() => {
-      console.log('[server] Main server closed');
-    });
-  }
-  // 优雅关闭代理服务器
-  if (proxyServer?.listening) {
-    console.log('[server] Closing proxy server...');
-    proxyServer.close(() => {
-      console.log('[server] Proxy server closed');
-    });
-  }
-  // 给服务器一点时间关闭后退出
-  setTimeout(() => {
+  if (cleanupPromise) return cleanupPromise;
+  cleanupPromise = (async () => {
+    stopFavoriteScheduler();
+    if (envWatcher) {
+      console.log('[server] Closing file watcher...');
+      envWatcher.close();
+      envWatcher = null;
+    }
+    if (reloadTimer) {
+      clearTimeout(reloadTimer);
+      reloadTimer = null;
+    }
+    const withTimeout = (promise, ms, label) => Promise.race([
+      promise,
+      new Promise(resolve => setTimeout(() => {
+        console.warn(`[server] Shutdown timed out waiting for ${label} (${ms}ms)`);
+        resolve();
+      }, ms).unref()),
+    ]);
+    // 优雅关闭主服务器与代理服务器，限制总时长避免超过容器 grace period
+    if (mainServer?.listening) {
+      console.log('[server] Closing main server...');
+      mainServer.closeIdleConnections?.();
+      await withTimeout(new Promise(resolve => mainServer.close(() => {
+        console.log('[server] Main server closed');
+        resolve();
+      })), 3000, 'main server');
+    }
+    if (proxyServer?.listening) {
+      console.log('[server] Closing proxy server...');
+      proxyServer.closeIdleConnections?.();
+      await withTimeout(new Promise(resolve => proxyServer.close(() => {
+        console.log('[server] Proxy server closed');
+        resolve();
+      })), 3000, 'proxy server');
+    }
+    try {
+      await withTimeout(Promise.all([flushPendingSearchPersistence(), waitForPendingDanAnyUpgrades()]), 3000, 'pending persistence');
+    } catch (error) {
+      console.error('[server] Failed to flush pending persistence during shutdown:', error);
+      exitCode ||= 1;
+    }
     console.log('[server] Exit complete.');
     process.exit(exitCode);
-  }, 500);
+  })();
+  return cleanupPromise;
 }
 
 // 监听进程退出信号
