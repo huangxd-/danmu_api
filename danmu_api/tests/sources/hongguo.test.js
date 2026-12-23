@@ -1,7 +1,7 @@
 // 红果源：由剧集 ID 计算分段（无需联网）
 // 由 danmu_api/tests/manual/live-source-checks.js 中无需联网的用例提取而来，用例名与断言未改。
 
-import test from 'node:test';
+import test, { beforeEach } from 'node:test';
 import assert from 'node:assert';
 import { brotliCompressSync } from 'node:zlib';
 import { getSourceByKey } from '../../sources/registry.js';
@@ -12,7 +12,10 @@ import {
   createHongguoEpisodeId, parseHongguoEpisodeId, createHongguoSeriesId, parseHongguoSeriesId,
   isHongguoSeriesId, isHongguoPlayerUrl, parseHongguoPlayerUrl, parseHongguoPlaybackHint, HongguoEpisodeUnresolved,
 } from '../../sources/hongguo.js';
-import HongguoSource from '../../sources/hongguo.js';
+import HongguoSource, { resetHongguoRiskControl } from '../../sources/hongguo.js';
+
+// 熔断是模块级状态，用例间重置避免互相污染
+beforeEach(() => resetHongguoRiskControl());
 
 const hongguoSource = getSourceByKey('hongguo');
 
@@ -92,16 +95,20 @@ test('hongguo signed URLs use the selected device identity and Widget transport'
   });
   const source = new HongguoSource();
   const serverUrl = new URL(source.buildUrl('/novel/player/multi_video_detail/v1/'));
-  assert.equal(serverUrl.searchParams.get('device_id'), '7928471365018246');
-  assert.equal(serverUrl.searchParams.has('iid'), false);
-  assert.equal(serverUrl.searchParams.has('cdid'), false);
-  assert.equal(serverUrl.searchParams.get('version_code'), '72232');
-  assert.equal(serverUrl.searchParams.get('channel'), 'audit');
-  assert.equal(serverUrl.searchParams.get('device_type'), 'audit-windows');
+  // 每部署生成的持久化身份（7.4.9.32 APK 核对的自洽画像），不再是全网共用硬编码 ID
+  assert.match(serverUrl.searchParams.get('device_id'), /^\d{16}$/);
+  assert.match(serverUrl.searchParams.get('iid'), /^\d{16}$/);
+  assert.match(serverUrl.searchParams.get('cdid'), /^[0-9a-f-]{36}$/i);
+  assert.match(serverUrl.searchParams.get('openudid'), /^[0-9a-f]{16}$/i);
+  assert.equal(serverUrl.searchParams.get('version_code'), '74932');
+  assert.equal(serverUrl.searchParams.get('version_name'), '7.4.9.32');
+  assert.equal(serverUrl.searchParams.get('channel'), 'update_64');
+  assert.equal(serverUrl.searchParams.get('device_type'), '2211133C');
+  assert.equal(serverUrl.searchParams.get('os_version'), '14');
   globalThis.fetch = async () => assert.fail('Widget request must not use fetch');
   globalThis.Widget = {http: {post: async (url, body, options) => {
     assert.doesNotMatch(url, /%2b/i);
-    assert.match(url, /device_id=7928471365018246/);
+    assert.match(url, /device_id=\d{16}/);
     assert.equal(options.headers['accept-encoding'], 'identity');
     assert.equal(options.headers.cookie, '', 'Rex 系统 Cookie 会污染红果请求，必须显式覆盖为空');
     const wireUrl = url.replace(/%2b/gi, '+');
@@ -191,32 +198,28 @@ test('hongguo rotates device identity after an empty response and pins the worki
   Globals.init({ LOG_LEVEL: 'error' });
   const source = new HongguoSource();
   source.throttle = async () => {};
-  const originalFetch = globalThis.fetch;
+  const originalWidget = globalThis.Widget;
+  t.after(() => {
+    if (originalWidget === undefined) delete globalThis.Widget;
+    else globalThis.Widget = originalWidget;
+  });
   const deviceIds = [];
-  globalThis.fetch = async (url) => {
-    const deviceId = new URL(String(url)).searchParams.get('device_id');
-    deviceIds.push(deviceId);
-    if (deviceIds.length === 1) {
-      return new Response('', { status: 200, headers: { 'content-type': 'text/plain' } });
-    }
-    return new Response(JSON.stringify({ code: 0, data: { ok: true } }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    });
-  };
+  globalThis.Widget = { http: { get: async (url) => {
+    deviceIds.push(new URL(String(url)).searchParams.get('device_id'));
+    // 空响应会先触发 transport 的 base64 重试（同一身份），之后才轮换身份
+    if (deviceIds.length <= 2) return { status: 200, data: '' };
+    return { status: 200, data: { code: 0, data: { ok: true } } };
+  } } };
 
-  try {
-    assert.deepEqual(await source.request('GET', '/fixture'), { code: 0, data: { ok: true } });
-    assert.equal(deviceIds.length, 2);
-    assert.notEqual(deviceIds[0], deviceIds[1]);
-    assert.equal(source.preferredDeviceId, deviceIds[1]);
+  assert.deepEqual(await source.request('GET', '/fixture'), { code: 0, data: { ok: true } });
+  assert.equal(deviceIds.length, 3);
+  assert.equal(deviceIds[0], deviceIds[1]);
+  assert.notEqual(deviceIds[0], deviceIds[2]);
+  assert.equal(source.preferredDeviceId, deviceIds[2]);
 
-    assert.deepEqual(await source.request('GET', '/fixture'), { code: 0, data: { ok: true } });
-    assert.equal(deviceIds.length, 3);
-    assert.equal(deviceIds[2], deviceIds[1]);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  assert.deepEqual(await source.request('GET', '/fixture'), { code: 0, data: { ok: true } });
+  assert.equal(deviceIds.length, 4);
+  assert.equal(deviceIds[3], deviceIds[2]);
 });
 
 test('hongguo recovers an empty Widget response through base64 data', async (t) => {
@@ -269,54 +272,51 @@ test('hongguo rotates device identity on an explicit device rejection', async (t
   Globals.init({ LOG_LEVEL: 'error' });
   const source = new HongguoSource();
   source.throttle = async () => {};
-  const originalFetch = globalThis.fetch;
+  const originalWidget = globalThis.Widget;
+  t.after(() => {
+    if (originalWidget === undefined) delete globalThis.Widget;
+    else globalThis.Widget = originalWidget;
+  });
   const deviceIds = [];
-  globalThis.fetch = async (url) => {
+  globalThis.Widget = { http: { get: async (url) => {
     deviceIds.push(new URL(String(url)).searchParams.get('device_id'));
-    if (deviceIds.length === 1) {
-      return new Response(JSON.stringify({ code: 53, message: 'device_id is invalid' }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
-    }
-    return new Response(JSON.stringify({ code: 0, data: { ok: true } }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    });
-  };
+    if (deviceIds.length === 1) return { status: 200, data: { code: 53, message: 'device_id is invalid' } };
+    return { status: 200, data: { code: 0, data: { ok: true } } };
+  } } };
 
-  try {
-    assert.deepEqual(await source.request('GET', '/fixture'), { code: 0, data: { ok: true } });
-    assert.equal(deviceIds.length, 2);
-    assert.equal(new Set(deviceIds).size, 2);
-    assert.equal(source.preferredDeviceId, deviceIds[1]);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  assert.deepEqual(await source.request('GET', '/fixture'), { code: 0, data: { ok: true } });
+  assert.equal(deviceIds.length, 2);
+  assert.equal(new Set(deviceIds).size, 2);
+  assert.equal(source.preferredDeviceId, deviceIds[1]);
 });
 
-test('hongguo stops after every built-in device identity is rejected', async (t) => {
+test('hongguo rotates once then enters cooldown when the new identity is also rejected', async (t) => {
   Globals.init({ LOG_LEVEL: 'error' });
   const source = new HongguoSource();
   source.throttle = async () => {};
-  const originalFetch = globalThis.fetch;
+  const originalWidget = globalThis.Widget;
+  t.after(() => {
+    if (originalWidget === undefined) delete globalThis.Widget;
+    else globalThis.Widget = originalWidget;
+  });
   const deviceIds = [];
   const hosts = [];
-  globalThis.fetch = async (url) => {
+  globalThis.Widget = { http: { get: async (url) => {
     const parsed = new URL(String(url));
     deviceIds.push(parsed.searchParams.get('device_id'));
     hosts.push(parsed.host);
-    return new Response('', { status: 200, headers: { 'content-type': 'text/plain' } });
-  };
+    return { status: 200, data: '' };
+  } } };
 
-  try {
-    await assert.rejects(source.request('GET', '/fixture'), /3 个设备身份、3 条线路均不可用/);
-    assert.equal(deviceIds.length, 3);
-    assert.equal(new Set(deviceIds).size, 3);
-    assert.equal(new Set(hosts).size, 3);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+  // 单身份：首次空响应换新身份重试一次，再失败即熔断，不再多设备×多主机敲门
+  await assert.rejects(source.request('GET', '/fixture'), /空响应/);
+  // 每轮空响应含 transport 的 base64 重试：2 身份 × 2 次，主机不切换
+  assert.equal(deviceIds.length, 4);
+  assert.equal(new Set(deviceIds).size, 2);
+  assert.equal(new Set(hosts).size, 1);
+  // 熔断期内 search 直接返回空，不发请求
+  assert.deepEqual(await source.search('熔断测试'), []);
+  assert.equal(deviceIds.length, 4);
 });
 
 test('hongguo validates Rex statusCode instead of silently accepting HTTP failures', () => {
@@ -1745,4 +1745,27 @@ test('hongguo getEpisodes merges the signed API video list with SSR metadata', a
     globalThis.fetch = originalFetch;
     hongguoSource.episodeListCache.delete(seriesId);
   }
+});
+
+test('hongguo signed API requests use an 8s per-host timeout within a 20s total budget', async (t) => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  const source = new HongguoSource();
+  source.throttle = async () => {};
+  const originalWidget = globalThis.Widget;
+  t.after(() => {
+    if (originalWidget === undefined) delete globalThis.Widget;
+    else globalThis.Widget = originalWidget;
+  });
+  const timeouts = [];
+  const hosts = [];
+  globalThis.Widget = { http: { get: async (url, options) => {
+    hosts.push(new URL(String(url)).host);
+    timeouts.push(options.timeout);
+    throw new Error('connect timeout');
+  } } };
+
+  await assert.rejects(source.request('GET', '/fixture'), /条线路均不可用/);
+  // 5 条线路都试，但每条最多 8s（旧实现 30s × 5 串行约 160s 才失败）
+  assert.equal(new Set(hosts).size, 5);
+  assert.ok(timeouts.every(timeout => timeout > 0 && timeout <= 8_000), `timeouts: ${timeouts}`);
 });
