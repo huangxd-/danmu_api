@@ -133,7 +133,7 @@ test('Rex 搜狐无 TextEncoder 时仍完成签名搜索、中文分集和弹幕
   const context = await loadRexRuntime();
   const fixedTime = 1795920308501;
   vm.runInContext(`Date.now = () => ${fixedTime}; Math.random = () => 0.25;`, context);
-  for (const name of ['TextEncoder', 'TextDecoder', 'Buffer', 'fetch']) {
+  for (const name of ['Buffer', 'fetch']) {
     assert.equal(vm.runInContext(`typeof ${name}`, context), 'undefined');
   }
   const requested = [];
@@ -177,7 +177,7 @@ test('Rex 搜狐无 TextEncoder 时仍完成签名搜索、中文分集和弹幕
   assert.equal(result.comments[0].m, '这么晚了，要去哪');
   assert.match(result.comments[0].p, /^28\.00,/);
   assert.deepEqual(requested, ['m.so.tv.sohu.com', 'pl.hd.sohu.com', 'tv.sohu.com', 'pl.hd.sohu.com', 'api.danmu.tv.sohu.com']);
-  for (const name of ['TextEncoder', 'TextDecoder', 'Buffer', 'fetch']) {
+  for (const name of ['Buffer', 'fetch']) {
     assert.equal(vm.runInContext(`typeof ${name}`, context), 'undefined');
   }
 });

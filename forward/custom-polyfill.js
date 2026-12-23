@@ -466,3 +466,65 @@ class Response {
     return cloned;
   }
 }
+
+// Forward 的 JavaScriptCore 不提供 TextEncoder / TextDecoder；dan-any Lite 的
+// JS 目标 UTF-8 桥接与导出器需要它们，提供零依赖 UTF-8 实现。
+if (typeof forwardGlobal.TextEncoder === 'undefined') {
+  forwardGlobal.TextEncoder = class TextEncoder {
+    encode(input = '') {
+      const text = String(input);
+      const bytes = [];
+      for (let i = 0; i < text.length; i++) {
+        let code = text.charCodeAt(i);
+        if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+          const low = text.charCodeAt(i + 1);
+          if (low >= 0xdc00 && low <= 0xdfff) {
+            code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+            i++;
+          }
+        }
+        if (code < 0x80) bytes.push(code);
+        else if (code < 0x800) bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+        else if (code < 0x10000) bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+        else bytes.push(0xf0 | (code >> 18), 0x80 | ((code >> 12) & 0x3f), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+      }
+      return new Uint8Array(bytes);
+    }
+  };
+}
+
+if (typeof forwardGlobal.TextDecoder === 'undefined') {
+  forwardGlobal.TextDecoder = class TextDecoder {
+    constructor(label = 'utf-8', options = {}) {
+      this.fatal = Boolean(options.fatal);
+      this.ignoreBOM = Boolean(options.ignoreBOM);
+    }
+    decode(input) {
+      const bytes = input instanceof Uint8Array ? input : new Uint8Array(input?.buffer ?? input ?? []);
+      let out = '';
+      for (let i = 0; i < bytes.length;) {
+        const b = bytes[i];
+        let code, size;
+        if (b < 0x80) { code = b; size = 1; }
+        else if ((b & 0xe0) === 0xc0) { code = b & 0x1f; size = 2; }
+        else if ((b & 0xf0) === 0xe0) { code = b & 0x0f; size = 3; }
+        else if ((b & 0xf8) === 0xf0) { code = b & 0x07; size = 4; }
+        else { if (this.fatal) throw new TypeError('Invalid UTF-8 byte'); out += '\uFFFD'; i++; continue; }
+        if (i + size > bytes.length || (size > 1 && (bytes[i + 1] & 0xc0) !== 0x80)) {
+          if (this.fatal) throw new TypeError('Invalid UTF-8 sequence');
+          out += '\uFFFD';
+          i++;
+          continue;
+        }
+        for (let j = 1; j < size; j++) code = (code << 6) | (bytes[i + j] & 0x3f);
+        if (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
+          if (this.fatal) throw new TypeError('Invalid UTF-8 code point');
+          out += '\uFFFD';
+        } else out += String.fromCodePoint(code);
+        i += size;
+      }
+      if (!this.ignoreBOM && out.charCodeAt(0) === 0xfeff) out = out.slice(1);
+      return out;
+    }
+  };
+}

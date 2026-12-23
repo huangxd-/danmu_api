@@ -2,13 +2,14 @@ import { globals } from '../configs/globals.js';
 import { recordConfigEffect } from './pipeline-trace.js';
 import { log } from './log-util.js'
 import { binResponse, jsonResponse, xmlResponse } from "./http-util.js";
+import { simplized, traditionalized } from './zh-util.js';
 import {
   convertDanAny,
   resolveEffectiveDanAnyMode,
   scheduleDanAnyBackgroundTask,
   shouldAllowBackgroundFullUpgrade,
 } from './dan-any.js';
-import { processCommentsLite, readSourceTag, convertDanmuScriptText } from './dan-any-process.js';
+import { processCommentsLite, readSourceTag } from './dan-any-process.js';
 import { applyDanmuWatermarks, resolveWatermarkConfig } from './watermark-util.js';
 import {
   buildFormatCacheKey,
@@ -476,12 +477,11 @@ export function convertToDanmakuJson(contents, platform) {
   }
 
   // 文本字段归一化为 m 后统一转换，确保所有来源及输入格式行为一致。
-  const scriptDirection = globals.danmuSimplifiedTraditional === 'simplified'
-    ? 'simplified'
-    : globals.danmuSimplifiedTraditional === 'traditional' ? 'traditional' : null;
-  const textConverter = scriptDirection
-    ? (value) => convertDanmuScriptText(value, scriptDirection)
-    : null;
+  const textConverter = globals.danmuSimplifiedTraditional === 'simplified'
+    ? simplized
+    : globals.danmuSimplifiedTraditional === 'traditional'
+      ? traditionalized
+      : null;
 
   if (textConverter) {
     danmus = danmus.map(danmu => ({

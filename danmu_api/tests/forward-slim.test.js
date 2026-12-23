@@ -54,10 +54,9 @@ test('Forward slim release and readable debug preserve dependencies, names and t
       assert.ok(!inputs.some(input => /node_modules\/(?:pako|node-fetch|redis)\//.test(input)));
       assert.ok(!inputs.some(input => /node_modules\/(?:@ani-uni\/dan-any|@bufbuild\/protobuf)\//.test(input)));
       assert.ok(!inputs.some(input => /node_modules\/@dan-uni\/dan-any\//.test(input) && !input.endsWith('/dist/lite.js')));
-      assert.ok(inputs.some(input => input.endsWith('node_modules/@dan-uni/dan-any/dist/lite.js')));
+      assert.ok(inputs.some(input => /@dan-uni\/dan-any\/dist\/lite\.js|dan-any\/bindings\/js\/dist\/lite\.js$/.test(input)));
       assert.ok(inputs.some(input => input.includes('brotli/dec/dictionary.bin.js')));
-      assert.ok(inputs.some(input => input.includes('opencc-js/') && input.includes('STCharacters')));
-      assert.ok(inputs.some(input => input.includes('opencc-js/') && input.includes('TSCharacters')));
+      assert.ok(!inputs.some(input => input.includes('opencc-js/')));
       assert.ok(Object.values(metadata.outputs).every(output => output.imports.every(entry => !entry.external)));
       assert.doesNotMatch(bundle, /\bimport\s*\(|^import\s|^export\s/m);
       const context = createRuntime(bundle);
@@ -70,7 +69,7 @@ test('Forward slim release and readable debug preserve dependencies, names and t
       assert.deepEqual(Array.from(vm.runInContext('SOURCE_REGISTRY.map(source => source.key)', context)), getAllSourceMetas().map(source => source.key));
       assert.equal(typeof context.__forwardDebugHttpGet, debug ? 'function' : 'undefined');
       assert.equal(typeof context.__forwardDebugHttpPost, debug ? 'function' : 'undefined');
-      for (const name of ['fetch', 'process', 'Buffer', 'require', 'TextEncoder', 'TextDecoder']) {
+      for (const name of ['fetch', 'process', 'Buffer', 'require']) {
         assert.equal(vm.runInContext(`typeof ${name}`, context), 'undefined');
       }
     });

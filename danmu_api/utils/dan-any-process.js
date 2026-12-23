@@ -1,16 +1,4 @@
-import { alignBatchesLiteSync, convertScriptTextLiteSync, processLiteWithReportSync } from '@dan-uni/dan-any/lite';
-
-const SCRIPT_CUSTOM_ENTRIES = {
-  simplified: [{ from: '記憶體', to: '记忆体' }, { from: '記憶', to: '记忆' }],
-  traditional: [{ from: '里', to: '裡' }],
-};
-
-export function convertDanmuScriptText(text, direction) {
-  return convertScriptTextLiteSync(text, {
-    direction,
-    customEntries: SCRIPT_CUSTOM_ENTRIES[direction] ?? [],
-  });
-}
+import { alignBatchesLiteSync, processLiteWithReportSync } from '@dan-uni/dan-any/lite';
 
 const LOW_THRESHOLD_TAGS = ['hanjutv', 'sohu', 'bilibili1', 'migu'];
 
