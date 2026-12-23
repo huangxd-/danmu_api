@@ -10,6 +10,16 @@ export { toLogSourceName, jsonResponse, xmlResponse, binResponse, buildQueryStri
 // 跨异步生命周期链路的日志上下文追踪器
 export const sourceLogContext = new AsyncLocalStorage();
 
+// 单次请求范围内的上游 HTTP 失败记录，用于区分「上游全挂」与「真实零弹幕」
+export const httpFailureContext = new AsyncLocalStorage();
+
+export function recordHttpFailure(error) {
+  const state = httpFailureContext.getStore();
+  if (!state) return;
+  state.failures++;
+  if (!state.lastError) state.lastError = error;
+}
+
 // 单次搜索请求内的 HTTP 响应复用缓存: 相同 URL 的重复 GET 直接复用, 借助 AsyncLocalStorage 实现请求级隔离
 export const httpCacheContext = new AsyncLocalStorage();
 
@@ -457,6 +467,7 @@ async function httpGetBody(url, options = {}) {
     } catch (error) {
       clearTimeout(timeoutId);
       lastError = error;
+      recordHttpFailure(error);
       const currentSource = sourceLogContext.getStore() || "system";
 
       // 如果是外部信号导致的中断，停止重试并直接抛出
@@ -585,6 +596,7 @@ async function httpPostBody(url, body, options = {}) {
     } catch (error) {
       clearTimeout(timeoutId);
       lastError = error;
+      recordHttpFailure(error);
       const currentSource = sourceLogContext.getStore() || "system";
 
       // 如果是外部信号导致的中断，停止重试并直接抛出
@@ -868,6 +880,7 @@ async function httpGetWithStreamCheckBody(url, options, checkCallback) {
   } catch (error) {
     const currentSource = sourceLogContext.getStore() || "system";
     clearTimeout(timeoutId);
+    recordHttpFailure(error);
     if (error.name === 'AbortError') {
       return null;
     }

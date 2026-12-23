@@ -66,6 +66,7 @@ const DEFAULT_RSS_PRESSURE_RATIO = 0.7;
 const BALANCED_MAX_FULL_COMMENTS = 15000;
 const FULL_TASK_BYTES_PER_COMMENT = 9 * 1024;
 const FULL_TASK_HEAP_RESERVE_RATIO = 0.1;
+const FULL_TASK_ABSOLUTE_BUDGET_BYTES = 2 * 1024 * MiB;
 
 let testBackendOverride = null;
 let testHostProfileOverride = null;
@@ -139,6 +140,7 @@ export function canFitDanAnyFullTask(commentCount, profile = getHostResourceProf
       ? process.memoryUsage()
       : null);
   const estimatedBytes = Math.ceil(commentCount * FULL_TASK_BYTES_PER_COMMENT);
+  if (estimatedBytes > FULL_TASK_ABSOLUTE_BUDGET_BYTES) return false;
   if (!memoryUsage) {
     // 边缘运行时无 process.memoryUsage：按设备内存上限做保守估算，避免 Full 全面失败关闭
     const limitBytes = (profile?.memoryLimitMB || 512) * MiB;

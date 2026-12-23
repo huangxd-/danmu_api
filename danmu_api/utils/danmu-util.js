@@ -4,6 +4,7 @@ import { log } from './log-util.js'
 import { binResponse, jsonResponse, xmlResponse } from "./http-util.js";
 import { simplized, traditionalized } from './zh-util.js';
 import {
+  canFitDanAnyFullTask,
   convertDanAny,
   resolveEffectiveDanAnyMode,
   scheduleDanAnyBackgroundTask,
@@ -657,15 +658,20 @@ function buildConvertedResponse(converted, fallbackData) {
 
 
 async function convertFormatPayload(danmuData, format, envs, mode) {
-  const converted = await convertDanAny(danmuData, format, envs, { mode });
-  if (converted) return converted;
+  try {
+    const converted = await convertDanAny(danmuData, format, envs, { mode });
+    if (converted) return converted;
+  } catch (error) {
+    if (mode === 'lite' || !/available heap budget/.test(error?.message || '')) throw error;
+    return convertDanAny(danmuData, format, envs, { mode: 'lite' });
+  }
   // Lite JS 作为统一兜底：全环境可跑，替代手写 XML 转换
   return mode === 'lite' ? null : convertDanAny(danmuData, format, envs, { mode: 'lite' });
 }
 
 
 function scheduleFormattedCacheUpgrade(cacheKey, formatKey, format, comments, envsSnapshot, expectedGeneration, expectedEpoch) {
-  if (!cacheKey || !formatKey || !Array.isArray(comments)) return;
+  if (!cacheKey || !formatKey || !Array.isArray(comments) || !canFitDanAnyFullTask(comments.length)) return;
   scheduleDanAnyBackgroundTask(`format:${cacheKey}:${formatKey}`, async () => {
     const fullConverted = await convertFormatPayload(
       { count: comments.length, comments },

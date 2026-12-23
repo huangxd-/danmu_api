@@ -1,5 +1,5 @@
 import { globals } from '../configs/globals.js';
-import { getPageTitle, jsonResponse, httpGet, sourceLogContext, runWithHttpCache, httpCacheContext, isHttpUrl, isPublicHttpUrl } from '../utils/http-util.js';
+import { getPageTitle, jsonResponse, httpGet, sourceLogContext, runWithHttpCache, httpCacheContext, httpFailureContext, isHttpUrl, isPublicHttpUrl } from '../utils/http-util.js';
 import { log, probeCommentResponse, probeRecoveryCandidates } from '../utils/log-util.js'
 import { simplized } from '../utils/zh-util.js';
 import { platformKey, platformTitleKey } from '../utils/platform-util.js';
@@ -5149,29 +5149,45 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
     let fetchMode = 'full';
     let sharedFlight = false;
     let usedStaleFallback = false;
-    if (segmentFlag) {
-      danmus = await fetchUrlDanmus();
-    } else {
-      try {
-        const executed = await runSingleFlightCommentFetch(`url:${cacheKey}`, () => runCommentFetchWithConfiguredMode(fetchUrlDanmus));
-        danmus = executed.result;
-        dualTrackSession = executed.session;
-        fetchMode = executed.mode;
-        sharedFlight = executed.shared;
-      } catch (error) {
-        if (Array.isArray(staleComments) && staleComments.length > 0) {
-          log('warn', `[cache] 刷新弹幕失败，回退旧缓存 (${cacheKey}, ${staleComments.length} 条): ${error?.message || error}`);
+    const upstreamFailures = { failures: 0, lastError: null };
+    await httpFailureContext.run(upstreamFailures, async () => {
+      if (segmentFlag) {
+        danmus = await fetchUrlDanmus();
+      } else {
+        try {
+          const executed = await runSingleFlightCommentFetch(`url:${cacheKey}`, () => runCommentFetchWithConfiguredMode(fetchUrlDanmus));
+          danmus = executed.result;
+          dualTrackSession = executed.session;
+          fetchMode = executed.mode;
+          sharedFlight = executed.shared;
+        } catch (error) {
+          if (Array.isArray(staleComments) && staleComments.length > 0) {
+            log('warn', `[cache] 刷新弹幕失败，回退旧缓存 (${cacheKey}, ${staleComments.length} 条): ${error?.message || error}`);
+            danmus = staleComments;
+            usedStaleFallback = true;
+          } else {
+            throw error;
+          }
+        }
+        if (!usedStaleFallback && shouldFallbackToStaleComments(danmus, staleComments)) {
+          log('warn', `[cache] 刷新弹幕数量不足 (${Array.isArray(danmus) ? danmus.length : 0} 条)，回退旧缓存 (${cacheKey}, ${staleComments.length} 条)`);
           danmus = staleComments;
           usedStaleFallback = true;
-        } else {
-          throw error;
         }
       }
-      if (!usedStaleFallback && shouldFallbackToStaleComments(danmus, staleComments)) {
-        log('warn', `[cache] 刷新弹幕数量不足 (${Array.isArray(danmus) ? danmus.length : 0} 条)，回退旧缓存 (${cacheKey}, ${staleComments.length} 条)`);
-        danmus = staleComments;
-        usedStaleFallback = true;
-      }
+    });
+
+    if (!usedStaleFallback && Array.isArray(danmus) && danmus.length === 0 && upstreamFailures.failures > 0) {
+      log('error', `[system] [LogVar-API] Upstream danmaku fetch failed (${upstreamFailures.failures} HTTP failures): ${upstreamFailures.lastError?.message || ''}`);
+      phase('弹幕·抓取与过滤', {
+        status: 'fail',
+        reason: '上游弹幕请求均失败',
+        error: upstreamFailures.lastError?.message,
+      });
+      return jsonResponse(
+        { errorCode: 502, success: false, errorMessage: "Upstream danmaku fetch failed", count: 0, comments: [] },
+        502
+      );
     }
 
     log("info", `[system] [LogVar-API] Successfully fetched ${danmus.length} comments from URL`);
