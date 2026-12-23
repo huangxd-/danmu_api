@@ -17,7 +17,7 @@ const ddplayData = {
   ],
 };
 
-test('danAnyFormats 暴露全部 32 个非 ASS 的 v3.3 可导出格式且顺序稳定', () => {
+test('danAnyFormats 暴露全部 34 个非 ASS 的 v3.6 可导出格式且顺序稳定', () => {
   assert.deepEqual(danAnyFormats, [
     'aiyifan.json',
     'animeko.json',
@@ -51,6 +51,8 @@ test('danAnyFormats 暴露全部 32 个非 ASS 的 v3.3 可导出格式且顺序
     'generic.delimited',
     'lanerc.json',
     '5dm.json',
+    'jiongciyuan.json',
+    'dongmanguo.json',
   ]);
   assert.equal(danAnyFormatCatalog.length, danAnyFormats.length);
   assert.ok(!danAnyFormats.includes('ass'));
@@ -90,7 +92,7 @@ test('convertDanAny 支持全部 v3.3 可导出格式及旧兼容别名并返回
   assert.deepEqual(Buffer.from(legacyPb.data), Buffer.from(v2Pb.data));
 });
 
-test('convertDanAny 支持空弹幕输入覆盖全部 32 个可导出格式', async () => {
+test('convertDanAny 支持空弹幕输入覆盖全部 34 个可导出格式', async () => {
   for (const item of danAnyFormatCatalog) {
     const result = await convertDanAny({ comments: [] }, item.format);
     assert.notEqual(result, null, `${item.format} 空输入不应返回 null`);

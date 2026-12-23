@@ -5,11 +5,11 @@ import { isPrintableUtf8, utf8BytesToText } from './codec-util.js';
 const DDPLAY_ADAPTER_ID = 'dan_any.adapter.ddplay-json';
 const BILI_XML_ADAPTER_ID = 'dan_any.adapter.bili-xml';
 const ASS_ADAPTER_ID = 'dan_any.adapter.generic-ass';
-const AD_OFFSET_PLUGIN_ID = 'dan_any.plugin.ad-offset';
+const TIMELINE_PLUGIN_ID = 'dan_any.plugin.timeline';
 const WEIGHT_FORMULA_PLUGIN_ID = 'dan_any.plugin.weight-formula';
 
 const JS_PLUGIN_LOADERS = {
-  [AD_OFFSET_PLUGIN_ID]: () => import('@dan-uni/dan-any/plugins/ad-offset'),
+  [TIMELINE_PLUGIN_ID]: () => import('@dan-uni/dan-any/plugins/timeline'),
   [WEIGHT_FORMULA_PLUGIN_ID]: () => import('@dan-uni/dan-any/plugins/weight-formula'),
 };
 
@@ -43,6 +43,7 @@ const JS_ADAPTER_LOADERS = {
   'dan_any.adapter.danuni-v2-pb': () => import('@dan-uni/dan-any/adapters/danuni/v2-pb'),
   'dan_any.adapter.danuni-v3-bundle': () => import('@dan-uni/dan-any/adapters/danuni/v3-bundle'),
   'dan_any.adapter.ddplay-json': () => import('@dan-uni/dan-any/adapters/ddplay/json'),
+  'dan_any.adapter.dongmanguo-json': () => import('@dan-uni/dan-any/adapters/dongmanguo/json'),
   'dan_any.adapter.dplayer-json': () => import('@dan-uni/dan-any/adapters/dplayer/json'),
   'dan_any.adapter.generic-ass': () => import('@dan-uni/dan-any/adapters/generic/ass'),
   'dan_any.adapter.generic-delimited': () => import('@dan-uni/dan-any/adapters/generic/delimited'),
@@ -50,6 +51,7 @@ const JS_ADAPTER_LOADERS = {
   'dan_any.adapter.hongguo-json': () => import('@dan-uni/dan-any/adapters/hongguo/json'),
   'dan_any.adapter.iqiyi-pb': () => import('@dan-uni/dan-any/adapters/iqiyi/pb'),
   'dan_any.adapter.iqiyi-xml': () => import('@dan-uni/dan-any/adapters/iqiyi/xml'),
+  'dan_any.adapter.jiongciyuan-json': () => import('@dan-uni/dan-any/adapters/jiongciyuan/json'),
   'dan_any.adapter.lanerc-json': () => import('@dan-uni/dan-any/adapters/lanerc/json'),
   'dan_any.adapter.leshi-json': () => import('@dan-uni/dan-any/adapters/leshi/json'),
   'dan_any.adapter.maiduidui-json': () => import('@dan-uni/dan-any/adapters/maiduidui/json'),
@@ -121,16 +123,16 @@ function shouldPreferWasm() {
 }
 
 async function createWasmRuntime() {
-  const [pkg, adOffsetPb, weightFormulaPb] = await Promise.all([
+  const [pkg, timelinePb, weightFormulaPb] = await Promise.all([
     import('@ani-uni/dan-any'),
-    import('@ani-uni/dan-any/gen/dan_any/v3/ad_offset_pb.js'),
+    import('@ani-uni/dan-any/gen/dan_any/v3/timeline_pb.js'),
     import('@ani-uni/dan-any/gen/dan_any/v3/weight_formula_pb.js'),
   ]);
   const client = await pkg.createClient();
   return {
     backend: 'wasm',
     pkg,
-    adOffsetPb,
+    timelinePb,
     weightFormulaPb,
     client,
     async ensureAdapter() {},
@@ -141,9 +143,9 @@ async function createWasmRuntime() {
 }
 
 async function createJsRuntime() {
-  const [pkg, adOffsetPb, weightFormulaPb] = await Promise.all([
+  const [pkg, timelinePb, weightFormulaPb] = await Promise.all([
     import('@dan-uni/dan-any'),
-    import('@dan-uni/dan-any/gen/dan_any/v3/ad_offset_pb.js'),
+    import('@dan-uni/dan-any/gen/dan_any/v3/timeline_pb.js'),
     import('@dan-uni/dan-any/gen/dan_any/v3/weight_formula_pb.js'),
   ]);
   const client = pkg.createClient();
@@ -202,7 +204,7 @@ async function createJsRuntime() {
   return {
     backend: 'js',
     pkg,
-    adOffsetPb,
+    timelinePb,
     weightFormulaPb,
     client,
     ensureAdapter,
@@ -309,20 +311,20 @@ export async function importSourceDanAny(adapterId, input, options = {}) {
   if (payload instanceof Uint8Array && payload.length === 0) return [];
 
   const runtime = await getRuntime();
-  const { pkg, client, adOffsetPb, weightFormulaPb } = runtime;
+  const { pkg, client, timelinePb, weightFormulaPb } = runtime;
   await runtime.ensureAdapter(adapterId);
 
   let bundleBytes = await client.importBytes(payload, adapterId);
 
   if (Number.isFinite(adDurationMs) && adDurationMs > 0) {
-    await runtime.ensurePlugin(AD_OFFSET_PLUGIN_ID);
+    await runtime.ensurePlugin(TIMELINE_PLUGIN_ID);
     const offsetCfg = pkg.toBinary(
-      adOffsetPb.AdOffsetConfigSchema,
-      pkg.create(adOffsetPb.AdOffsetConfigSchema, {
+      timelinePb.TimelineConfigSchema,
+      pkg.create(timelinePb.TimelineConfigSchema, {
         offsetMs: -BigInt(Math.trunc(adDurationMs)),
       }),
     );
-    const offsetResp = client.plugin(AD_OFFSET_PLUGIN_ID, 'apply', offsetCfg, bundleBytes);
+    const offsetResp = client.plugin(TIMELINE_PLUGIN_ID, 'apply', offsetCfg, bundleBytes);
     if (offsetResp?.outputBundle?.length) {
       bundleBytes = offsetResp.outputBundle;
     }
