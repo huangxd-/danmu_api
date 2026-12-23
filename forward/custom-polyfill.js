@@ -11,11 +11,7 @@ if (typeof forwardGlobal.URLSearchParams === 'undefined') {
     constructor(init = '') {
       this._rows = [];
 
-      if (init instanceof URLSearchParams) {
-        for (const [key, value] of init.entries()) {
-          this.append(key, value);
-        }
-      } else if (typeof init === 'string') {
+      if (typeof init === 'string') {
         const text = init.replace(/^\?/, '');
         for (const part of text.split('&')) {
           if (!part) continue;
@@ -23,10 +19,6 @@ if (typeof forwardGlobal.URLSearchParams === 'undefined') {
           const key = separator < 0 ? part : part.slice(0, separator);
           const value = separator < 0 ? '' : part.slice(separator + 1);
           this.append(this._decode(key), this._decode(value));
-        }
-      } else if (init && typeof init[Symbol.iterator] === 'function') {
-        for (const [key, value] of init) {
-          this.append(key, value);
         }
       } else if (init && typeof init === 'object') {
         for (const [key, value] of Object.entries(init)) {
@@ -64,11 +56,6 @@ if (typeof forwardGlobal.URLSearchParams === 'undefined') {
       return row ? row[1] : null;
     }
 
-    getAll(key) {
-      const name = String(key);
-      return this._rows.filter(([item]) => item === name).map(([, value]) => value);
-    }
-
     has(key) {
       const name = String(key);
       return this._rows.some(([item]) => item === name);
@@ -86,28 +73,12 @@ if (typeof forwardGlobal.URLSearchParams === 'undefined') {
       this._rows = this._rows.filter(([item], rowIndex) => item !== name || rowIndex === index);
     }
 
-    sort() {
-      this._rows.sort(([left], [right]) => left.localeCompare(right));
-    }
-
     keys() {
       return this._rows.map(([key]) => key)[Symbol.iterator]();
     }
 
-    values() {
-      return this._rows.map(([, value]) => value)[Symbol.iterator]();
-    }
-
     entries() {
       return this._rows[Symbol.iterator]();
-    }
-
-    forEach(callback, thisArg) {
-      this._rows.forEach(([key, value]) => callback.call(thisArg, value, key, this));
-    }
-
-    [Symbol.iterator]() {
-      return this.entries();
     }
 
     toString() {
@@ -133,7 +104,7 @@ class URL {
       } else if (url.startsWith('./') || !url.startsWith('http')) {
         // 处理相对路径
         const baseWithoutPath = base.replace(/\/[^\/]*$/, '');
-        this._url = baseWithoutFile + '/' + url.replace('./', '');
+        this._url = baseWithoutPath + '/' + url.replace('./', '');
       } else {
         this._url = url;
       }
@@ -177,23 +148,6 @@ class URL {
     return this._url;
   }
 
-  static createObjectURL(obj) {
-    // 简单的模拟实现
-    return 'blob:' + Date.now();
-  }
-
-  static revokeObjectURL(url) {
-    // 简单的模拟实现
-  }
-
-  get href() {
-    return this._url;
-  }
-
-  get origin() {
-    return this.protocol + '//' + this.hostname;
-  }
-
   get host() {
     return this.hostname;
   }
@@ -216,49 +170,27 @@ class AbortController {
 class AbortSignal {
   constructor() {
     this.aborted = false;
-    this.onabort = null;
     this.listeners = [];
   }
 
   abort() {
     if (this.aborted) return;
-    
     this.aborted = true;
-    
-    // 触发所有监听器
     this.listeners.forEach(listener => {
       try {
-        if (typeof listener === 'function') {
-          listener({ type: 'abort' });
-        } else if (listener && typeof listener.handleEvent === 'function') {
-          listener.handleEvent({ type: 'abort' });
-        }
+        listener({ type: 'abort' });
       } catch (e) {
         // 忽略监听器中的错误
       }
     });
-    
-    // 触发onabort回调
-    if (this.onabort) {
-      try {
-        this.onabort({ type: 'abort' });
-      } catch (e) {
-        // 忽略onabort回调中的错误
-      }
-    }
   }
 
   addEventListener(type, listener) {
     if (type === 'abort') {
       this.listeners.push(listener);
-      // 如果已经中止，立即触发监听器
       if (this.aborted) {
         try {
-          if (typeof listener === 'function') {
-            listener({ type: 'abort' });
-          } else if (listener && typeof listener.handleEvent === 'function') {
-            listener.handleEvent({ type: 'abort' });
-          }
+          listener({ type: 'abort' });
         } catch (e) {
           // 忽略监听器中的错误
         }
@@ -274,43 +206,26 @@ class AbortSignal {
       }
     }
   }
-
-  dispatchEvent(event) {
-    if (event.type === 'abort') {
-      this.abort();
-    }
-  }
 }
 
 const { setTimeout: customSetTimeout, clearTimeout: customClearTimeout } = (function() {
   let timerId = 0;
-  const timers = new Map();
+  const timers = new Set();
 
-  const setTimeoutFn = function(callback, delay = 0) {
+  const setTimeoutFn = function(callback) {
     const id = ++timerId;
-    
-    if (typeof Promise !== 'undefined') {
-      Promise.resolve().then(() => {
-        if (timers.has(id)) {
-          try {
-            callback();
-          } catch (e) {
-            console.error('setTimeout error:', e);
-          } finally {
-            timers.delete(id);
-          }
+    timers.add(id);
+    Promise.resolve().then(() => {
+      if (timers.has(id)) {
+        try {
+          callback();
+        } catch (e) {
+          console.error('setTimeout error:', e);
+        } finally {
+          timers.delete(id);
         }
-      });
-    } else {
-      // 同步执行
-      try {
-        callback();
-      } catch (e) {
-        console.error('setTimeout error:', e);
       }
-    }
-    
-    timers.set(id, { callback, delay, timestamp: Date.now() });
+    });
     return id;
   };
 
@@ -409,26 +324,13 @@ class Headers {
 class Response {
   constructor(body, init = {}) {
     this.status = init.status || 200;
-    this.statusText = init.statusText || 'OK';
-    this.headers = new Headers(init.headers || {}); 
-    this.type = 'default';
-    this.url = '';
-    this.redirected = false;
-    
+    this.headers = new Headers(init.headers || {});
     this._bodyUsed = false;
-    if (body !== undefined && body !== null) {
-      this._body = body;
-    } else {
-      this._body = '';
-    }
+    this._body = body !== undefined && body !== null ? body : '';
   }
 
   get ok() {
     return this.status >= 200 && this.status < 300;
-  }
-
-  get bodyUsed() {
-    return this._bodyUsed;
   }
 
   _checkBodyUsed() {
@@ -452,18 +354,6 @@ class Response {
       return this._body;
     }
     return String(this._body);
-  }
-
-  clone() {
-    if (this._bodyUsed) {
-      throw new TypeError('cannot clone a disturbed response');
-    }
-    const cloned = new Response(this._body, {
-      status: this.status,
-      statusText: this.statusText,
-      headers: this.headers
-    });
-    return cloned;
   }
 }
 

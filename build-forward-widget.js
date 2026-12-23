@@ -145,7 +145,7 @@ try {
     write: false,
     metafile: true,
     minify: !debugBuild,
-    keepNames: !debugBuild,
+    keepNames: false,
     ...(debugBuild ? {} : { drop: ['console', 'debugger'] }),
     charset: 'utf8',
     sourcemap: false,

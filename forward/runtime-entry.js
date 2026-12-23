@@ -17,11 +17,18 @@ import HongguoSource from '../danmu_api/sources/hongguo.js';
 import { maskCredentialParams } from '../danmu_api/utils/pipeline-trace.js';
 import { simplized, traditionalized } from '../danmu_api/utils/zh-util.js';
 
-Object.assign(globalThis, {
+const exposed = {
   searchDanmu, getDetailById, getCommentsById, getDanmuWithSegmentTime,
   Globals, SOURCE_REGISTRY, formatDanmuResponse,
   httpGet, httpPost, hongguoNodeHttp, sourceLogContext,
   runWithHttpCache, httpCacheContext, httpGetWithStreamCheck, getPageTitle,
   BilibiliSource, IqiyiSource, LeshiSource, XiguaSource, MaiduiduiSource, HongguoSource, maskCredentialParams,
   simplized, traditionalized,
-});
+};
+
+for (const [name, value] of Object.entries(exposed)) {
+  if (typeof value === 'function' && value.name !== name) {
+    Object.defineProperty(value, 'name', { value: name, configurable: true });
+  }
+}
+Object.assign(globalThis, exposed);

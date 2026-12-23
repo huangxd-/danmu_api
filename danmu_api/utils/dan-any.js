@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createRequire } from 'node:module';
+import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
 import { adapterCatalog, FORMAT_ALIASES } from '@dan-uni/dan-any/adapters/catalog';
+import { detectLiteSync, importLiteSync } from '@dan-uni/dan-any/lite/adapters/all';
 import {
   ADAPTER_LOADERS,
   PLUGIN_LOADERS,
@@ -965,16 +967,90 @@ export async function importSourceDanAny(adapterId, input, options = {}) {
   return typeof postProcess === 'function' ? postProcess(results) : results;
 }
 
+function looksLikeUtf16(bytes, littleEndian) {
+  const n = bytes.length;
+  if (n < 4 || n % 2 !== 0) return false;
+  const limit = Math.min(n, 512);
+  const pairs = limit / 2;
+  let asciiText = 0;
+  let lowNul = 0;
+  for (let i = 0; i < limit; i += 2) {
+    const u = littleEndian ? (bytes[i] | (bytes[i + 1] << 8)) : ((bytes[i] << 8) | bytes[i + 1]);
+    if (u === 0 || u === 0xFFFE || u === 0xFFFF) return false;
+    if (u < 0x20 && u !== 0x09 && u !== 0x0A && u !== 0x0D) return false;
+    if (u >= 0xD800 && u <= 0xDBFF) {
+      if (i + 2 < limit) {
+        const next = littleEndian
+          ? (bytes[i + 2] | (bytes[i + 3] << 8))
+          : ((bytes[i + 2] << 8) | bytes[i + 3]);
+        if (next < 0xDC00 || next > 0xDFFF) return false;
+        i += 2;
+        continue;
+      }
+      if (limit === n) return false;
+    } else if (u >= 0xDC00 && u <= 0xDFFF) return false;
+    if (u === 0x09 || u === 0x0A || u === 0x0D || (u >= 0x20 && u <= 0x7E)) asciiText++;
+    else if ((u & 0xFF) === 0) lowNul++;
+  }
+  return asciiText >= 4 && asciiText * 4 >= pairs && asciiText > lowNul * 2;
+}
+
+function normalizeDanAnyLiteInput(input, filename = '') {
+  let bytes = input instanceof Uint8Array ? input : Buffer.from(String(input), 'utf8');
+  try {
+    if (bytes.length >= 2 && bytes[0] === 0x1F && bytes[1] === 0x8B) {
+      bytes = gunzipSync(bytes);
+    } else if (bytes.length >= 2 && bytes[0] === 0x78 && [0x01, 0x5E, 0x9C, 0xDA].includes(bytes[1])) {
+      bytes = inflateSync(bytes);
+    } else if (filename.toLowerCase().endsWith('.br') || (bytes.length >= 1 && (bytes[0] & 0x0F) === 0x0B)) {
+      bytes = brotliDecompressSync(bytes);
+    }
+  } catch {
+    return null;
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF) return bytes.subarray(3);
+  if (bytes.length >= 2 && bytes[0] === 0xFF && bytes[1] === 0xFE) return new TextDecoder('utf-16le').decode(bytes.subarray(2));
+  if (bytes.length >= 2 && bytes[0] === 0xFE && bytes[1] === 0xFF) return new TextDecoder('utf-16be').decode(bytes.subarray(2));
+  if (looksLikeUtf16(bytes, true)) return new TextDecoder('utf-16le').decode(bytes);
+  if (looksLikeUtf16(bytes, false)) return new TextDecoder('utf-16be').decode(bytes);
+  return bytes;
+}
+
 export async function parseDanAny(input, options = {}) {
   const { filename = '', contentType = '', maxLines = 200000 } = options;
-  const runtime = await getRuntime();
-  const { client } = runtime;
-
-  await runtime.ensureAdaptersForDetect(filename);
   const detectOpts = {
     ...(filename ? { filename } : {}),
     ...(contentType ? { contentType } : {}),
   };
+  const liteInput = normalizeDanAnyLiteInput(input, filename);
+  if (liteInput !== null) {
+    try {
+      const adapterId = detectLiteSync(liteInput, detectOpts);
+      if (adapterId) {
+        const records = importLiteSync(liteInput, adapterId, detectOpts);
+        const comments = [];
+        for (const rec of records) {
+          if (comments.length >= maxLines) break;
+          const text = String(rec.text ?? '').trim();
+          if (!text) continue;
+          const time = (Number(rec.positionMs) || 0) / 1000;
+          const mode = placementToMode(rec.placement);
+          const color = Number.isFinite(rec.colorRgb) ? (rec.colorRgb & 0xFFFFFF) : 0xFFFFFF;
+          comments.push({ p: `${time.toFixed(2)},${mode},${color}`, m: text });
+        }
+        const entry = ADAPTER_BY_ID.get(adapterId);
+        const format = entry ? entry.shortFormat : adapterId.replace(/^dan_any\.adapter\./, '');
+        return { adapterId, format, comments };
+      }
+    } catch (error) {
+      log('warn', `[system] [dan-any] Lite 解析失败，回退 Full: ${error?.message || error}`);
+    }
+  }
+
+  const runtime = await getRuntime();
+  const { client } = runtime;
+
+  await runtime.ensureAdaptersForDetect(filename);
   let detected = await client.detect(input, detectOpts);
   let adapterId = detected.candidates?.[0]?.adapterId;
 

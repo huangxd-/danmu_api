@@ -53,7 +53,8 @@ test('Forward slim release and readable debug preserve dependencies, names and t
       assert.ok(!inputs.includes('danmu_api/utils/http-util.js'));
       assert.ok(!inputs.some(input => /node_modules\/(?:pako|node-fetch|redis)\//.test(input)));
       assert.ok(!inputs.some(input => /node_modules\/(?:@ani-uni\/dan-any|@bufbuild\/protobuf)\//.test(input)));
-      assert.ok(!inputs.some(input => /node_modules\/@dan-uni\/dan-any\//.test(input) && !input.endsWith('/dist/lite.js')));
+      const allowedLiteEntry = /\/dist\/(?:lite\.js|exports\/lite\/|api-[^/]+\.js|lite-[^/]+\.js|script-convert-[^/]+\.js|watermark-[^/]+\.js|runtime-[^/]+\.js)/;
+      assert.ok(!inputs.some(input => /node_modules\/@dan-uni\/dan-any\//.test(input) && !allowedLiteEntry.test(input)));
       assert.ok(inputs.some(input => /@dan-uni\/dan-any\/dist\/|dan-any\/bindings\/js\/dist\//.test(input)));
       assert.ok(inputs.some(input => input.includes('brotli/dec/dictionary.bin.js')));
       assert.ok(!inputs.some(input => input.includes('opencc-js/')));
