@@ -1,24 +1,19 @@
-import { ConverterFactory } from "opencc-js/core";
-import simplifiedToTraditionalCharacters from "opencc-js/dict/STCharacters";
-import toSimplifiedChinese from "opencc-js/to/cn";
-import toTraditionalChinese from "opencc-js/to/tw";
+import { convertScriptTextLiteSync } from '@dan-uni/dan-any/lite/plugins/script-convert';
 
-// Converter instances are immutable and expensive to build, so share them
-// across all searches and danmu conversions.
-const toSimplified = ConverterFactory(toSimplifiedChinese);
-const toTraditional = ConverterFactory(
-  [simplifiedToTraditionalCharacters],
-  toTraditionalChinese,
-);
+const TRADITIONAL_CUSTOM = [{ from: '面条', to: '面條' }];
 
 export function traditionalized(value) {
-  return toTraditional(value);
+  if (value === null || value === undefined) throw new TypeError('Cannot convert null or undefined');
+  if (typeof value !== 'string') return '';
+  return convertScriptTextLiteSync(value, { direction: 'traditional', customEntries: TRADITIONAL_CUSTOM });
 }
 
 export function simplized(value) {
-  return toSimplified(value);
+  if (value === null || value === undefined) throw new TypeError('Cannot convert null or undefined');
+  if (typeof value !== 'string') return '';
+  return convertScriptTextLiteSync(value, { direction: 'simplified' });
 }
 
 export function isNonChinese(value) {
-  return !/[\u4e00-\u9fff]/.test(value);
+  return !/[\u4e00-\u9fff]/.test(String(value));
 }

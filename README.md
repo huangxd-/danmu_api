@@ -92,12 +92,12 @@ LogVar 弹幕 API 服务器
   - 定时刷新计划随收藏一起保存在 `.cache/favoritesCache` 或 Redis 中，Node/Docker 重启后如需保留请挂载 `.cache` 目录或配置 Upstash Redis；纯内存收藏及计划会随进程重启丢失。Vercel、Cloudflare、Netlify、EdgeOne、Hugging Face 等 serverless 平台不启动调度器，按钮会禁用并提示“仅支持 Node/Docker 部署”。
   - Node/Docker 部署会写入 `.cache/favoritesCache` 永久保存，请挂载 `.cache` 目录；serverless 平台必须配置 Redis 才启用收藏按钮，否则界面会置灰并提示配置 `UPSTASH_REDIS_REST_URL`、`UPSTASH_REDIS_REST_TOKEN`。配置 Redis 后可跨冷启动和实例恢复。
 - **智能缓存管理**：支持内存缓存搜索结果和弹幕数据，避免短期内重复的不必要API请求。包括：
-  - 搜索结果缓存（可通过 `SEARCH_CACHE_MINUTES` 配置，默认1分钟）
-  - 弹幕缓存（可通过 `COMMENT_CACHE_MINUTES` 配置，默认5分钟）
+  - 搜索结果缓存（可通过 `SEARCH_CACHE_MINUTES` 配置，默认3分钟）
+  - 弹幕缓存（可通过 `COMMENT_CACHE_MINUTES` 配置，默认3分钟）
   - 永久收藏缓存（无 TTL、无数量上限，Node/Docker 可持久化到 `.cache/favoritesCache`）
   - 用户偏好记录（可通过 `MAX_LAST_SELECT_MAP` 配置，默认100条）
   - Redis 分布式缓存支持，包括本地redis和upstash redis（可选）
-  - 配置redis可持久化原有查询信息和永久收藏；搜索结果与弹幕缓存仍只保存在实例内存中，不会写入 Redis
+  - 配置 Redis 可持久化原有查询信息和永久收藏；弹幕缓存可通过 `COMMENT_CACHE_PERSIST` 写入 Redis 或本地二级缓存，搜索结果仍只保存在实例内存中
   - 本地和Docker部署支持实时保存缓存到文件（挂载.cache目录即可）
 - **部署支持**：支持本地运行、Docker 容器化、Vercel 一键部署、Netlify 一键部署、EdgeOne Makers 一键部署、Cloudflare 一键部署、Hugging Face Spaces部署和 Docker 一键启动。
 - **续季首播年份兼容**：`POST /api/v2/match` 默认兼容 Plex / Sonarr 等文件名沿用整部剧首播年份的情况，例如 `Classroom of the Elite (2017) - S03E01` 对应第三季 `(2024)`。仅在原匹配流程全部失败后尝试，要求剧名或别名一致、季号一致、目标集有明确集号，且候选年份晚于文件名年份。支持 `S03`、`Season 3`、`3rd Season`、`第三季`、Unicode 罗马数字等季号；主标题与别名的明确季号有冲突时拒绝补偿，普通别名中的数字不作为季号。分集本身标明其他季或多个冲突季号时也会排除，不把重复平台链接或综艺上中下期当作新集。类型或标题中的电影、剧场版、特别篇、外传等标记不能借基础别名绕过；请求本身是“电影少女”等完整剧名且候选一致时不按标题关键词误排除。英文名需要源提供对应别名或使用现有中文翻译功能。不增加搜索或 AI 调用，也不会替换已有命中结果。
@@ -586,6 +586,10 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 | DANMU_WATERMARK_INTERVAL    | 【可选】水印注入间隔（秒），默认 `300`，范围 `30-1800`，每次注入会加入少量随机抖动，避免水印位置完全固定       |
 | DANMU_OFFSET      | 【可选】弹幕时间偏移配置，用于解决弹幕与视频不同步的问题。格式：剧名:秒（全剧偏移）或 剧名/季:秒（整季偏移）或 剧名/季/集:秒（单集偏移），支持指定来源：剧名@来源:秒 或 剧名/季@来源1&来源2:秒（不指定来源则对所有来源生效），多条用逗号分隔。例如：`overlord/S01:90, re-zero/S02@bilibili:120, re-zero/S02/E03@dandan&bilibili:10`。正数表示弹幕延后（向右），负数表示弹幕提前（向左）。支持百分比模式，在路径/来源末尾添加 `%`，例如：`东方/S03/E02@tencent%:11`，按 `原时间 * (视频时长 + 偏移秒数) / 视频时长` 计算新的弹幕发送时间。       |
 | HONGGUO_MERGE_ALL_EPISODES | 【可选】红果短剧是否将所有集弹幕按集号合并为一集返回，默认为`false`。启用后每集弹幕时间会累加前面各集时长，搜索结果保留真实集数并在剧集列表中显示“全集（共 N 集）”；管理页获取全集前会再次确认，并通过分片请求降低长连接超时概率       |
+| DAN_ANY_MODE | 【可选】`dan-any` 解析与转换模式，默认为`auto`。可选值：`auto`（按有效内存、V8 堆上限和 CPU 自动选择）、`dual`（前台轻量 + 后台全量热切换；低配/堆预算不足时保留 Lite）、`lite`（仅轻量引擎，内存与延迟最低）、`full`（直接全量引擎；低堆限或大批量任务超出 V8 堆预算时会拒绝并报错）。大量弹幕或低版本 Node（尤其 Node 18）使用 `full` 时可能耗时数秒至数十秒；通常优先使用 `auto` |
+| DAN_ANY_BACKEND | 【可选】`dan-any` 计算后端，默认为`auto`。可选值：`auto`（按设备内存水位、任务与 WasmGC 能力自动选最优后端，低内存环境不预热 WASM 防 OOM）、`wasm`（优先 WebAssembly）、`js`（强制纯 JS 后端） |
+| DAN_ANY_NATIVE_DOWNGRADE | 【可选】`dan-any` 高级弹幕（如 B 站 mode 7/BAS）降级策略，默认为`raw_text`。可选值：`raw_text`（优先提取展示正文，无法解析的可打印文本保留原文）、`drop`（丢弃无法解析的高级弹幕）、`off`（关闭降级插件） |
+| DAN_ANY_EXPORT_EMBED | 【可选】`dan-any` 平台格式导出元数据模式，默认为`default`。可选值：`default`（沿用适配器默认）、`embed`（嵌入无损还原元数据）、`lossy`（仅保留有损扩展）、`none`（纯净原生导出，不附带 `dan_any` 扩展字段） |
 | DANMU_OUTPUT_FORMAT    | 【可选】弹幕输出格式，默认为`json`，可选值：`json`、`xml`、`ass`及所有 `dan-any` v3 支持的可导出格式，查询参数`?format=...`优先于环境变量       |
 | ASS_FONT_NAME | 【可选】ASS 字体，默认`Microsoft YaHei`，可选择常用字体预设或输入任意字体名，需播放器系统已安装；空值回退默认字体 |
 | ASS_FONT_SIZE | 【可选】ASS 字号，默认`40`，范围`12-96` |
@@ -602,13 +606,14 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 | LOCAL_CACHE_ENABLED    | 【可选】Node/Docker 通用文件缓存开关，默认为 `true`，需已有 `.cache` 目录；设置 `false` 后不读取或写入通用文件缓存，包括收藏与定时计划；已配置 Upstash 时仍可持久化。不影响本地弹幕文件、Bangumi Data、内存缓存或 Redis。运行中开启时保存当前内存，不自动导入旧文件。       |
 | SEARCH_CACHE_MINUTES    | 【可选】搜索结果缓存时间（分钟），默认为`3`，避免短期内重复的不必要API请求，同时保证获取最新的结果列表，可根据需要调整：Vercel/Cloudflare建议`1-5`分钟，Docker可设置`5-30`分钟，设置为`0`表示不缓存       |
 | COMMENT_CACHE_MINUTES    | 【可选】弹幕缓存时间（分钟），默认为`3`，弹幕数据的缓存时间，独立于搜索结果缓存，设置为`0`表示不缓存       |
-| COMMENT_CACHE_MIN_COUNT    | 【可选】弹幕缓存最少条数，默认为`100`。缓存弹幕少于该数量时忽略缓存时间并重新获取最新弹幕，设置为`0`可关闭此机制       |
+| COMMENT_CACHE_MIN_COUNT    | 【可选】弹幕缓存最少条数，默认为`100`。低于该条数时重新获取；若旧缓存比新结果更多，则请求失败或结果不足时回退旧缓存。设置为`0`可关闭条数下限       |
+| COMMENT_CACHE_PERSIST    | 【可选】弹幕与 `dan-any` 全量格式二级持久化开关，默认为`true`。开启后在已启用 Redis 或 `.cache` 通用文件缓存时将全量结果 Gzip 压缩持久化，跨重启与多实例复用       |
 | BANGUMI_DATA_CACHE_DAYS    | 【可选】指定 Bangumi Data 数据有效期(天)，默认为：`7`，超过有效期后会下载更新，设置0则每次请求时强制异步更新（需开启`USE_BANGUMI_DATA`）'       |
 | REMEMBER_LAST_SELECT    | 【可选】是否记住明确手动选择的结果，用于match自动匹配时优选上次的选择，默认为`true`。自动匹配后直接获取其返回结果不会写入偏好，选择不同结果时才会记录；如不需要，请关闭       |
 | MAX_LAST_SELECT_MAP    | 【可选】最后选择映射缓存大小限制，默认为`100`，lastSelectMap最多保存的条目数，超过限制时删除最早的条目（FIFO），用于存储查询关键字上次选择的animeId，最小值100，最大值1000       |
 | MAX_ANIMES    | 【可选】动漫标题缓存最大数量，默认为`100`，缓存最多保存的anime条目数，超过限制时删除最早的条目（FIFO），最小值100，最大值1000       |
-| UPSTASH_REDIS_REST_URL    | 【可选】Upstash redis url，需配合UPSTASH_REDIS_REST_TOKEN使用，用于持久化原有查询信息和收藏缓存，避免 serverless 冷启动丢失收藏；搜索结果和弹幕缓存不会写入 Redis（会稍微影响收藏操作和冷启动请求速度），获取方法请参考：`https://cloud.tencent.cn/developer/article/2424508`       |
-| UPSTASH_REDIS_REST_TOKEN    | 【可选】Upstash redis token，需配合UPSTASH_REDIS_REST_URL使用，用于持久化原有查询信息和收藏缓存，避免 serverless 冷启动丢失收藏；搜索结果和弹幕缓存不会写入 Redis（会稍微影响收藏操作和冷启动请求速度），获取方法请参考：`https://cloud.tencent.cn/developer/article/2424508`       |
+| UPSTASH_REDIS_REST_URL    | 【可选】Upstash redis url，需配合UPSTASH_REDIS_REST_TOKEN使用，用于持久化原有查询信息、永久收藏和启用 `COMMENT_CACHE_PERSIST` 后的弹幕缓存，避免 serverless 冷启动丢失收藏；获取方法请参考：`https://cloud.tencent.cn/developer/article/2424508`       |
+| UPSTASH_REDIS_REST_TOKEN    | 【可选】Upstash redis token，需配合UPSTASH_REDIS_REST_URL使用，用于持久化原有查询信息、永久收藏和启用 `COMMENT_CACHE_PERSIST` 后的弹幕缓存，避免 serverless 冷启动丢失收藏；获取方法请参考：`https://cloud.tencent.cn/developer/article/2424508`       |
 | LOCAL_REDIS_URL    | 【可选】本地 Redis 连接 URL，用于查询数据持久化，适用于 Docker 和本地部署，格式：`redis://:password@127.0.0.1:6379/0`，默认为空（不使用本地 Redis）。       |
 | UI_THEME    | 【可选】管理界面默认主题，默认为 `lavender`（经典默认）。浏览器中选择的主题会保存在本地并优先使用。可选值：`lavender`（经典默认）、`shinyo`（新叶绿）、`sakura`（哔哩粉）、`tianyi`（天依蓝）、`hatsune`（初音青）、`sakuragi`（樱木红）、`violet`（罗兰紫）、`amber`（LCL橘）       |
 | LOG_LEVEL    | 【可选】日志级别，默认为`info`，可选值：`error`（仅错误）、`warn`（错误和警告）、`info`（所有日志），生产环境建议使用`warn`，调试时使用`info`       |
@@ -619,6 +624,8 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 | DEPLOY_PLATFROM_TOKEN    | 【可选】部署平台token，调用部署服务API需要，配置后可使用UI界面配置服务，不同部署平台获取方式可查看 [部署平台环境变量配置指南](https://github.com/huangxd-/danmu_api/tree/main/danmu_api/ui/README.md#部署平台环境变量配置指南) ，docker部署和本地node部署并不需要配置       |
 | NODE_TLS_REJECT_UNAUTHORIZED      | 【可选】在建立 HTTPS 连接时是否验证服务器的 SSL/TLS 证书，0表示忽略，默认为1       |
 | IP_BLACKLIST    | 【可选】IP 黑名单列表，命中则拒绝请求。支持逗号/分号/换行分隔，支持 `/regex/` 或 `/regex/i` 正则，支持 IPv4/IPv6 CIDR，例如：`192.168.1.10,10.0.0.0/24,2001:db8::/64,/^203\.0\.113\./`       |
+| SSRF_CHECK_MODE | 【可选】SSRF 出站校验模式，默认 `auto`：`auto` 按部署环境自动选择策略（本地/Docker 自建环境默认对 DNS 解析结果放行标准透明代理 FakeIP 网段 `198.18.0.0/15`、`fc00::/18`、`fdfe:dcba:9876::/64` 且跳过 IP 固定，Vercel/Netlify/EdgeOne/Cloudflare/HuggingFace 等云与 Serverless 容器自动收紧为纯严格模式）；`strict` 始终严格校验 DNS（不附带默认 FakeIP 白名单）；`host-only` 保留 URL 与重定向主机校验但跳过 DNS IP 校验（适合自定义透明代理/内网分流 DNS） |
+| SSRF_ALLOW_CIDRS | 【可选】SSRF DNS 解析结果额外放行的 IP/CIDR 列表（仅作用于域名 DNS 解析结果，绝不放行 URL 中的 IP 字面量；命中时跳过 IP 固定）。支持逗号/分号/换行分隔，例如：`100.64.0.0/10,198.18.0.0/15,fc00::/18`；填写 `none` 可在 `auto` 模式下关闭默认 FakeIP 放行 |
 
 ```regex
 # EPISODE_TITLE_FILTER 默认值
@@ -904,9 +911,9 @@ npm run watermark:verify -- --secret '你的密钥' --resource 'comment:10001' -
 ### 其他注意事项
 - 日志存储在内存中，服务器重启后会清空。
 - `/api/logs` 中的 JSON 日志会格式化显示，带缩进以提高可读性。
-- 搜索结果和弹幕数据存储在内存中，服务器重启后会清空，可通过配置 `UPSTASH_REDIS_REST_URL` 和 `UPSTASH_REDIS_REST_TOKEN` 启用 Redis 持久化存储，启用 Redis 后，收藏功能也可用。
+- 搜索结果存储在内存中，服务器重启后会清空。弹幕缓存默认启用二级持久化；配置 `COMMENT_CACHE_PERSIST=false` 可关闭，Node/Docker 使用已启用的本地缓存或 Redis，serverless 使用 Upstash。启用 Redis 后，收藏功能也可用。
 - 已支持本地redis，可通过配置 `LOCAL_REDIS_URL` 启用，只支持docker和本地部署环境。
-- 搜索结果缓存默认时间为 1 分钟，可通过环境变量 `SEARCH_CACHE_MINUTES` 调整（设置为 0 表示不缓存）。
+- 搜索结果缓存默认时间为 3 分钟，可通过环境变量 `SEARCH_CACHE_MINUTES` 调整（设置为 0 表示不缓存）。
 - 确保 `package.json` 中包含 `node-fetch` 依赖。
 - 一键部署需要将项目推送到公开的 Git 仓库（如 GitHub），并更新按钮中的仓库地址。
 - 运行 Docker 容器时，需通过 `-e TOKEN=87654321` 传递 `TOKEN` 环境变量。

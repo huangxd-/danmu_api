@@ -178,6 +178,78 @@ export async function setRedisKeyWithExpiry(key, value, expirySeconds) {
   }
 }
 
+export async function getUpstashEphemeral(key, { timeoutMs = 1500 } = {}) {
+  if (!globals.redisValid || !globals.redisUrl || !globals.redisToken) return null;
+  const url = `${globals.redisUrl}/get/${encodeURIComponent(key)}`;
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: {
+        'Authorization': `Bearer ${globals.redisToken}`,
+      },
+    });
+    if (!response.ok) return null;
+    const payload = await response.json();
+    return typeof payload?.result === 'string' ? payload.result : null;
+  } catch (error) {
+    log('warn', `[system] [redis] 临时缓存读取失败 (${key}): ${error.message}`);
+    return null;
+  }
+}
+
+export async function setUpstashEphemeral(key, value, expirySeconds, { maxBytes = 768 * 1024, timeoutMs = 5000 } = {}) {
+  if (!globals.redisValid || !globals.redisUrl || !globals.redisToken) return false;
+  if (typeof value !== 'string' || !value) return false;
+  const ttl = Math.max(60, Math.trunc(Number(expirySeconds) || 0));
+  const valueBytes = new TextEncoder().encode(value).byteLength;
+  if (valueBytes > maxBytes) {
+    log('info', `[system] [redis] 跳过写入超大临时缓存 (${key}, ${valueBytes} bytes > ${maxBytes})`);
+    return false;
+  }
+  const url = `${globals.redisUrl}/set/${encodeURIComponent(key)}?EX=${ttl}`;
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: {
+        'Authorization': `Bearer ${globals.redisToken}`,
+        'Content-Type': 'text/plain; charset=utf-8',
+      },
+      body: value,
+    });
+    if (!response.ok) return false;
+    const payload = await response.json();
+    return payload?.result === 'OK';
+  } catch (error) {
+    log('warn', `[system] [redis] 临时缓存写入失败 (${key}): ${error.message}`);
+    return false;
+  }
+}
+
+export async function deleteUpstashByPrefix(prefix, { timeoutMs = 5000 } = {}) {
+  if (!globals.redisValid || !globals.redisUrl || !globals.redisToken || !prefix) return 0;
+  let cursor = '0';
+  let deleted = 0;
+  try {
+    for (let round = 0; round < 50; round++) {
+      const scanRes = await runPipeline([['SCAN', cursor, 'MATCH', `${prefix}*`, 'COUNT', '100']], { timeoutMs });
+      const entry = Array.isArray(scanRes) ? scanRes[0]?.result : null;
+      if (!Array.isArray(entry) || entry.length < 2) break;
+      cursor = String(entry[0]);
+      const keys = Array.isArray(entry[1]) ? entry[1].filter(Boolean) : [];
+      if (keys.length > 0) {
+        await runPipeline([['DEL', ...keys]], { timeoutMs });
+        deleted += keys.length;
+      }
+      if (cursor === '0') break;
+    }
+  } catch (error) {
+    log('warn', `[system] [redis] 按前缀清理临时缓存失败 (${prefix}): ${error.message}`);
+  }
+  return deleted;
+}
+
 // 通用的 pipeline 请求函数
 export async function runPipeline(commands, { timeoutMs = Math.max(30000, ...commands.map(([, key]) => requestTimeout(key))) } = {}) {
   const version = redisConnectionVersion;

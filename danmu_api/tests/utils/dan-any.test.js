@@ -17,7 +17,7 @@ const ddplayData = {
   ],
 };
 
-test('danAnyFormats 暴露全部 32 个非 ASS 的 v3.3 可导出格式且顺序稳定', () => {
+test('danAnyFormats 暴露全部 34 个非 ASS 的可导出格式且顺序稳定', () => {
   assert.deepEqual(danAnyFormats, [
     'aiyifan.json',
     'animeko.json',
@@ -51,6 +51,8 @@ test('danAnyFormats 暴露全部 32 个非 ASS 的 v3.3 可导出格式且顺序
     'generic.delimited',
     'lanerc.json',
     '5dm.json',
+    'jiongciyuan.json',
+    'dongmanguo.json',
   ]);
   assert.equal(danAnyFormatCatalog.length, danAnyFormats.length);
   assert.ok(!danAnyFormats.includes('ass'));
@@ -272,10 +274,19 @@ test('danuni.v2.binpb 与 danuni.v3.bundle 输出：binary 类型、文件名正
 });
 
 test('WASM 与 pure-JS 双后端自动选择及全格式产物逐字节一致', async () => {
+  const supportsWasmGc = (() => {
+    try {
+      return typeof WebAssembly !== 'undefined' && WebAssembly.validate(Uint8Array.from([
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x5f, 0x01, 0x7f, 0x00,
+      ]));
+    } catch {
+      return false;
+    }
+  })();
   try {
     setDanAnyBackendForTest('auto');
     await convertDanAny(ddplayData, 'ddplay.json');
-    assert.equal(getDanAnyBackend(), 'wasm');
+    assert.equal(getDanAnyBackend(), supportsWasmGc ? 'wasm' : 'js');
 
     const sampleFormats = [
       'xml',
@@ -316,11 +327,13 @@ test('WASM 与 pure-JS 双后端自动选择及全格式产物逐字节一致', 
   }
 });
 
-test('bili-pb 高级弹幕(native)按 UTF-8 解码，不再输出字节值数字弹幕', async () => {
+test('bili-pb 高级弹幕(native)通过 native-downgrade 插件降级提取文本，不再输出字节值数字弹幕', async () => {
   const subtitles = [
     { progress: 2500, mode: 1, content: '普通滚动弹幕' },
-    { progress: 5000, mode: 1, content: JSON.stringify(['0.05', '0.1', '1-1', '4.07', '我们从陌生到相爱', 0, 0, '0.05', '0.1', 0, 0, 1, '宋体', 0]) },
+    { progress: 5000, mode: 1, content: JSON.stringify(['0.05', '0.1', '1-1', '4.07', '普通模式JSON原文', 0, 0, '0.05', '0.1', 0, 0, 1, '宋体', 0]) },
+    { progress: 6500, mode: 7, content: JSON.stringify(['0.05', '0.1', '1-1', '4.07', '我们从陌生到相爱', 0, 0, '0.05', '0.1', 0, 0, 1, '宋体', 0]) },
     { progress: 8000, mode: 7, content: '{"role":"年轻韩立","voice":"配音"}' },
+    { progress: 8500, mode: 7, content: new Uint8Array([0x00, 0x01, 0x02]) },
     { progress: 9000, mode: 4, content: '' },
   ];
   const pbBytes = new Uint8Array([
@@ -328,6 +341,8 @@ test('bili-pb 高级弹幕(native)按 UTF-8 解码，不再输出字节值数字
     ...encodeBiliSegItem(subtitles[1]),
     ...encodeBiliSegItem(subtitles[2]),
     ...encodeBiliSegItem(subtitles[3]),
+    ...encodeBiliSegItem(subtitles[4]),
+    ...encodeBiliSegItem(subtitles[5]),
   ]);
 
   for (const backend of ['wasm', 'js']) {
@@ -340,7 +355,8 @@ test('bili-pb 高级弹幕(native)按 UTF-8 解码，不再输出字节值数字
       });
       assert.deepEqual(parsed.map(item => [item.progress, item.mode, item.content]), [
         [2500, 1, '普通滚动弹幕'],
-        [5000, 1, JSON.stringify(['0.05', '0.1', '1-1', '4.07', '我们从陌生到相爱', 0, 0, '0.05', '0.1', 0, 0, 1, '宋体', 0])],
+        [5000, 1, JSON.stringify(['0.05', '0.1', '1-1', '4.07', '普通模式JSON原文', 0, 0, '0.05', '0.1', 0, 0, 1, '宋体', 0])],
+        [6500, 1, '我们从陌生到相爱'],
         [8000, 1, '{"role":"年轻韩立","voice":"配音"}'],
       ]);
       for (const item of parsed) {
@@ -349,6 +365,46 @@ test('bili-pb 高级弹幕(native)按 UTF-8 解码，不再输出字节值数字
     } finally {
       setDanAnyBackendForTest('auto');
     }
+  }
+});
+
+test('Lite 与 Full 导出不注入 v3.6 有损标记记录，none 模式保持纯净输出', async () => {
+  const data = { comments: [{ p: '1,1,16777215,u', m: 'hello' }] };
+  for (const format of ['xml', 'ass', 'ddplay.json', 'bili.xml']) {
+    for (const mode of ['lite', 'full']) {
+      const result = await convertDanAny(data, format, {}, { mode });
+      assert.doesNotMatch(JSON.stringify(result?.data ?? ''), /DANANY\|1\|/, `${mode} ${format}`);
+    }
+  }
+
+  for (const embed of ['default', 'embed', 'lossy', 'none']) {
+    const result = await convertDanAny(data, 'ddplay.json', { danAnyExportEmbed: embed }, { mode: 'full' });
+    assert.doesNotMatch(JSON.stringify(result?.data ?? ''), /DANANY\|1\|/, `embed=${embed}`);
+  }
+  const clean = await convertDanAny(data, 'ddplay.json', { danAnyExportEmbed: 'none' }, { mode: 'full' });
+  assert.equal(clean.data.dan_any, undefined);
+});
+
+test('XML 导出在 Full/Lite 下过滤 U+0008 等 XML 1.0 非法字符且 JSON 导出保留原字符', async () => {
+  const dirtyData = {
+    comments: [
+      { p: '1.00,1,16777215,[qq]', m: '甲\b乙\u0000\uD800\uFFFE😀\tOK' },
+    ],
+  };
+  for (const mode of ['full', 'lite']) {
+    for (const format of ['xml', 'bili.xml', 'iqiyi.xml', 'tucao.xml']) {
+      const result = await convertDanAny(dirtyData, format, {}, { mode });
+      assert.equal(result.type, 'xml', `${mode} ${format} should export xml`);
+      assert.ok(result.data.trimStart().startsWith('<?xml'), `${mode} ${format} should start with <?xml`);
+      assert.doesNotMatch(result.data, /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/, `${mode} ${format} must strip XML 1.0 illegal chars`);
+      assert.ok(result.data.isWellFormed(), `${mode} ${format} must not contain lone UTF-16 surrogates`);
+      assert.ok(result.data.includes('甲乙'), `${mode} ${format} should strip U+0008 between valid chars`);
+      assert.ok(result.data.includes('😀'), `${mode} ${format} should preserve valid emoji`);
+      assert.ok(result.data.includes('\tOK'), `${mode} ${format} should preserve XML-legal tab`);
+    }
+    const jsonResult = await convertDanAny(dirtyData, 'ddplay.json', {}, { mode });
+    assert.equal(jsonResult.type, 'json');
+    assert.ok(jsonResult.data.comments[0].m.includes('\b'), `${mode} ddplay.json should preserve U+0008`);
   }
 });
 
@@ -370,7 +426,7 @@ function encodeLengthDelimited(fieldNumber, payload) {
 
 // DmSegMobileReply.elems[1] -> DanmakuElem{progress:2, mode:3, content:7}
 function encodeBiliSegItem({ progress, mode, content }) {
-  const contentBytes = new TextEncoder().encode(content);
+  const contentBytes = content instanceof Uint8Array ? content : new TextEncoder().encode(content);
   const elem = [
     ...encodeVarint((2 << 3) | 0), ...encodeVarint(progress),
     ...encodeVarint((3 << 3) | 0), ...encodeVarint(mode),

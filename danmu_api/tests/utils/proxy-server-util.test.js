@@ -294,6 +294,62 @@ test('5321 代理日志遮蔽目标 URL 的凭据查询参数', async (t) => {
   });
 });
 
+test('5321 代理在 PROXY_URL 正向代理模式下跳过本地 DNS 校验（兼容 FakeIP 与本地无直连解析），但仍拒绝非公网字面目标', async (t) => {
+  let forwardedConnect = '';
+  const forwardProxy = http.createServer();
+  forwardProxy.on('connect', (req, socket) => {
+    forwardedConnect = req.url;
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    socket.once('data', () => {
+      socket.end('HTTP/1.1 200 OK\r\nContent-Length: 14\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nfakeip-forward');
+    });
+  });
+  await new Promise((resolve, reject) => {
+    forwardProxy.once('error', reject);
+    forwardProxy.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(() => new Promise(resolve => forwardProxy.close(resolve)));
+  const originalProxyUrl = process.env.PROXY_URL;
+  process.env.PROXY_URL = `http://127.0.0.1:${forwardProxy.address().port}`;
+  t.after(() => {
+    if (originalProxyUrl === undefined) delete process.env.PROXY_URL;
+    else process.env.PROXY_URL = originalProxyUrl;
+  });
+
+  const base = await startProxy(t);
+  let dnsCalls = 0;
+  await withMockDns(async () => {
+    dnsCalls += 1;
+    throw Object.assign(new Error('not found'), { code: 'ENOTFOUND' });
+  }, async () => {
+    t.mock.method(console, 'log', () => {});
+    const ok = await fetch(`${base}/proxy?url=${encodeURIComponent('http://ani.gamer.com.tw/anime')}`);
+    assert.equal(ok.status, 200);
+    assert.equal(await ok.text(), 'fakeip-forward');
+    assert.equal(forwardedConnect, 'ani.gamer.com.tw:80');
+    assert.equal(dnsCalls, 0, '正向代理模式不应触发本地 DNS 解析');
+
+    const blockedLiteral = await fetch(`${base}/proxy?url=${encodeURIComponent('http://198.18.0.1/x')}`);
+    assert.equal(blockedLiteral.status, 400, '正向代理模式仍拒绝 FakeIP 字面量');
+    const blockedLoopback = await fetch(`${base}/proxy?url=${encodeURIComponent('http://127.0.0.1:9321/api/logs')}`);
+    assert.equal(blockedLoopback.status, 400, '正向代理模式仍拒绝回环地址');
+  });
+});
+
+test('5321 代理直连模式在自建环境放行 FakeIP DNS 且不固定 lookup', async (t) => {
+  const base = await startProxy(t);
+  await withMockDns(async () => [{ address: '198.18.0.23', family: 4 }], async () => {
+    const calls = mockUpstreamHops(t, [
+      { statusCode: 200, headers: { 'content-type': 'text/plain' }, body: 'via-fakeip' },
+    ]);
+    const response = await fetch(`${base}/proxy?url=${encodeURIComponent('http://api.example.com/fakeip')}`);
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), 'via-fakeip');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].options.lookup, undefined, 'FakeIP 不应附加 pinned lookup');
+  });
+});
+
 test('server.js 启动 5321 代理仅监听回环地址', () => {
   const source = fs.readFileSync(new URL('../../server.js', import.meta.url), 'utf8');
   assert.match(source, /proxyServer\.listen\(5321, '127\.0\.0\.1'/);

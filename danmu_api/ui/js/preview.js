@@ -55,11 +55,12 @@ const previewGroupDefinitions = {
         { name: '显示与转换', keys: ['DANMU_SIMPLIFIED_TRADITIONAL', 'CONVERT_TOP_BOTTOM_TO_SCROLL', 'CONVERT_COLOR', 'COLOR_POOL', 'GRADIENT_CHANCE', 'GRADIENT_COLORS', 'LIKE_SWITCH'] },
         { name: '水印与溯源', keys: ['DANMU_WATERMARK_TEXT', 'DANMU_WATERMARK_SECRET', 'DANMU_WATERMARK_INTERVAL'] },
         { name: '时间与来源适配', keys: ['DANMU_OFFSET', 'HONGGUO_MERGE_ALL_EPISODES'] },
+        { name: 'dan-any 解析与转换', keys: ['DAN_ANY_MODE', 'DAN_ANY_BACKEND', 'DAN_ANY_NATIVE_DOWNGRADE', 'DAN_ANY_EXPORT_EMBED'] },
         { name: '输出与推送', keys: ['DANMU_OUTPUT_FORMAT', 'ASS_FONT_NAME', 'ASS_FONT_SIZE', 'ASS_BOLD', 'ASS_RESOLUTION', 'ASS_OUTLINE', 'ASS_LINE_GAP', 'ASS_SIDE_MARGIN', 'ASS_OPACITY', 'ASS_DISPLAY_AREA', 'ASS_SCROLL_DURATION', 'ASS_STATIC_DURATION', 'DANMU_PUSH_URL'] }
     ],
     cache: [
         { name: '文件缓存', keys: ['LOCAL_CACHE_ENABLED'] },
-        { name: '缓存时效', keys: ['SEARCH_CACHE_MINUTES', 'COMMENT_CACHE_MINUTES', 'COMMENT_CACHE_MIN_COUNT', 'BANGUMI_DATA_CACHE_DAYS'] },
+        { name: '缓存时效', keys: ['SEARCH_CACHE_MINUTES', 'COMMENT_CACHE_MINUTES', 'COMMENT_CACHE_MIN_COUNT', 'COMMENT_CACHE_PERSIST', 'BANGUMI_DATA_CACHE_DAYS'] },
         { name: '容量与历史', keys: ['REMEMBER_LAST_SELECT', 'MAX_LAST_SELECT_MAP', 'MAX_ANIMES'] },
         { name: 'Redis 服务', keys: ['UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'LOCAL_REDIS_URL'] }
     ],
@@ -67,7 +68,7 @@ const previewGroupDefinitions = {
         { name: '界面与运行', keys: ['UI_THEME', 'LOG_LEVEL'] },
         { name: '网络与数据服务', keys: ['PROXY_URL', 'TMDB_API_KEY'] },
         { name: '部署平台', keys: ['DEPLOY_PLATFROM_ACCOUNT', 'DEPLOY_PLATFROM_PROJECT', 'DEPLOY_PLATFROM_TOKEN', 'deployPlatform'] },
-        { name: '安全策略', keys: ['NODE_TLS_REJECT_UNAUTHORIZED', 'IP_BLACKLIST'] },
+        { name: '安全策略', keys: ['NODE_TLS_REJECT_UNAUTHORIZED', 'IP_BLACKLIST', 'SSRF_CHECK_MODE', 'SSRF_ALLOW_CIDRS'] },
         { name: '运行状态', keys: ['localCacheValid', 'redisValid', 'localRedisValid', 'aiValid'] }
     ]
 };

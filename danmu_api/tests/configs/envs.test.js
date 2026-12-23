@@ -802,6 +802,45 @@ test('Globals.init 基于 Envs 生成配置并区分 RAW_ENV_KEYS 与非 RAW 变
 //    本文件因此只断言 string 掩码，不断言该错误返回值。
 // ---------------------------------------------------------------------------
 
+test('SSRF_CHECK_MODE 与 SSRF_ALLOW_CIDRS 解析、非法值兜底与告警', () => {
+  const savedEnv = Envs.env;
+  const savedMode = process.env.SSRF_CHECK_MODE;
+  const savedCidrs = process.env.SSRF_ALLOW_CIDRS;
+  const warnings = [];
+  const origWarn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    delete process.env.SSRF_CHECK_MODE;
+    delete process.env.SSRF_ALLOW_CIDRS;
+
+    Envs.env = {};
+    assert.strictEqual(Envs.resolveSsrfCheckMode(), 'auto');
+    assert.deepStrictEqual(Envs.resolveSsrfAllowCidrs(), { rules: [], disableDefault: false });
+
+    Envs.env = { SSRF_CHECK_MODE: 'HOST-ONLY', SSRF_ALLOW_CIDRS: '100.64.0.0/10, bad/99; fc00::/18' };
+    assert.strictEqual(Envs.resolveSsrfCheckMode(), 'host-only');
+    assert.deepStrictEqual(Envs.resolveSsrfAllowCidrs(), {
+      rules: [
+        { ip: '100.64.0.0', prefix: 10, family: 4 },
+        { ip: 'fc00::', prefix: 18, family: 6 },
+      ],
+      disableDefault: false,
+    });
+    assert.ok(warnings.some(msg => msg.includes('Invalid SSRF_ALLOW_CIDRS entry: bad/99')));
+
+    Envs.env = { SSRF_CHECK_MODE: 'invalid-mode', SSRF_ALLOW_CIDRS: 'none' };
+    assert.strictEqual(Envs.resolveSsrfCheckMode(), 'auto');
+    assert.deepStrictEqual(Envs.resolveSsrfAllowCidrs(), { rules: [], disableDefault: true });
+  } finally {
+    console.warn = origWarn;
+    Envs.env = savedEnv;
+    if (savedMode === undefined) delete process.env.SSRF_CHECK_MODE;
+    else process.env.SSRF_CHECK_MODE = savedMode;
+    if (savedCidrs === undefined) delete process.env.SSRF_ALLOW_CIDRS;
+    else process.env.SSRF_ALLOW_CIDRS = savedCidrs;
+  }
+});
+
 test('README 环境变量表与配置目录的顺序一致', async () => {
   const envOrder = await readEnvOrder();
   assert.ok(envOrder.length > 0, '配置目录包含声明项');
