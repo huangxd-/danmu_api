@@ -133,9 +133,14 @@ export function canFitDanAnyFullTask(commentCount, profile = getHostResourceProf
     : (typeof process !== 'undefined' && typeof process.memoryUsage === 'function'
       ? process.memoryUsage()
       : null);
-  if (!memoryUsage) return false;
-
   const estimatedBytes = Math.ceil(commentCount * FULL_TASK_BYTES_PER_COMMENT);
+  if (!memoryUsage) {
+    // 边缘运行时无 process.memoryUsage：按设备内存上限做保守估算，避免 Full 全面失败关闭
+    const limitBytes = (profile?.memoryLimitMB || 512) * MiB;
+    const reserveBytes = Math.ceil(limitBytes * FULL_TASK_HEAP_RESERVE_RATIO);
+    return estimatedBytes <= Math.max(0, limitBytes - reserveBytes);
+  }
+
   let checkedBudget = false;
   if (Number.isFinite(profile?.heapLimitMB) && profile.heapLimitMB > 0) {
     const usedHeapBytes = Number.isFinite(memoryUsage.heapUsed)
@@ -860,18 +865,22 @@ export async function importSourceDanAny(adapterId, input, options = {}) {
     postProcess,
   } = options;
 
+  const countableInput = Array.isArray(input)
+    ? input
+    : (Array.isArray(input?.comments) ? input.comments : null);
+  if (countableInput && !canFitDanAnyFullTask(countableInput.length)) {
+    if (mode === 'full') {
+      log('warn', `[system] [dan-any] Full 导入预估超出当前 V8 堆预算，跳过 (${countableInput.length} 条)`);
+      throw new Error(`Full dan-any import exceeds the available heap budget (${countableInput.length} comments)`);
+    }
+    log('warn', `[system] [dan-any] Full 导入预估超出当前 V8 堆预算，回退 Lite (${countableInput.length} 条)`);
+    return importSourceDanAnyLite(adapterId, input, options);
+  }
   const payload = typeof input === 'string' || input instanceof Uint8Array
     ? input
     : JSON.stringify(input);
   if (typeof payload === 'string' && !payload.trim()) return [];
   if (payload instanceof Uint8Array && payload.length === 0) return [];
-  const countableInput = Array.isArray(input)
-    ? input
-    : (Array.isArray(input?.comments) ? input.comments : null);
-  if (countableInput && !canFitDanAnyFullTask(countableInput.length)) {
-    log('warn', `[system] [dan-any] Full 导入预估超出当前 V8 堆预算，跳过 (${countableInput.length} 条)`);
-    throw new Error(`Full dan-any import exceeds the available heap budget (${countableInput.length} comments)`);
-  }
 
   const runtime = await getRuntime();
   const { pkg, client, timelinePb, weightFormulaPb } = runtime;
@@ -1280,8 +1289,12 @@ export async function convertDanAny(danmuData, format, envs = {}, options = {}) 
     return convertDanAnyLite(danmuData, format, envs);
   }
   if (Array.isArray(danmuData?.comments) && !canFitDanAnyFullTask(danmuData.comments.length)) {
-    log('warn', `[system] [dan-any] Full 导出预估超出当前 V8 堆预算，跳过 (${danmuData.comments.length} 条)`);
-    throw new Error(`Full dan-any export exceeds the available heap budget (${danmuData.comments.length} comments)`);
+    if (requestedMode === 'full') {
+      log('warn', `[system] [dan-any] Full 导出预估超出当前 V8 堆预算，跳过 (${danmuData.comments.length} 条)`);
+      throw new Error(`Full dan-any export exceeds the available heap budget (${danmuData.comments.length} comments)`);
+    }
+    log('warn', `[system] [dan-any] Full 导出预估超出当前 V8 堆预算，回退 Lite (${danmuData.comments.length} 条)`);
+    return convertDanAnyLite(danmuData, format, envs);
   }
 
   if (format === 'ass' || format === 'generic.ass') return convertAss(danmuData, envs);

@@ -295,7 +295,7 @@ function scheduleCommentFullUpgrade({
           tier: 'full',
           expectedGeneration: nextGeneration,
           expectedEpoch,
-        }, { estimatedCommentCount });
+        });
         if (stored) {
           await writePersistedFormattedCache(cacheKey, formatCacheKey, converted, { expectedEpoch });
         }
@@ -303,7 +303,7 @@ function scheduleCommentFullUpgrade({
     } catch (error) {
       log('warn', `[system] [dan-any] 后台全量格式转换失败 (${resolvedFormat}): ${error?.message || error}`);
     }
-  });
+  }, { estimatedCommentCount });
   return true;
 }
 

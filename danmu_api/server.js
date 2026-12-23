@@ -293,24 +293,32 @@ function cleanupWatcher(exitCode = 0) {
       clearTimeout(reloadTimer);
       reloadTimer = null;
     }
-    // 优雅关闭主服务器
+    const withTimeout = (promise, ms, label) => Promise.race([
+      promise,
+      new Promise(resolve => setTimeout(() => {
+        console.warn(`[server] Shutdown timed out waiting for ${label} (${ms}ms)`);
+        resolve();
+      }, ms).unref()),
+    ]);
+    // 优雅关闭主服务器与代理服务器，限制总时长避免超过容器 grace period
     if (mainServer?.listening) {
       console.log('[server] Closing main server...');
-      await new Promise(resolve => mainServer.close(() => {
+      mainServer.closeIdleConnections?.();
+      await withTimeout(new Promise(resolve => mainServer.close(() => {
         console.log('[server] Main server closed');
         resolve();
-      }));
+      })), 3000, 'main server');
     }
-    // 优雅关闭代理服务器
     if (proxyServer?.listening) {
       console.log('[server] Closing proxy server...');
-      await new Promise(resolve => proxyServer.close(() => {
+      proxyServer.closeIdleConnections?.();
+      await withTimeout(new Promise(resolve => proxyServer.close(() => {
         console.log('[server] Proxy server closed');
         resolve();
-      }));
+      })), 3000, 'proxy server');
     }
     try {
-      await Promise.all([flushPendingSearchPersistence(), waitForPendingDanAnyUpgrades()]);
+      await withTimeout(Promise.all([flushPendingSearchPersistence(), waitForPendingDanAnyUpgrades()]), 3000, 'pending persistence');
     } catch (error) {
       console.error('[server] Failed to flush pending persistence during shutdown:', error);
       exitCode ||= 1;
