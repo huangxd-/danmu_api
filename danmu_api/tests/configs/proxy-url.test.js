@@ -73,6 +73,24 @@ test('makeProxyUrl 特定反代无路径前缀时保持目标路径', () => {
   );
 });
 
+test('makeProxyUrl dandan 特定反代仅匹配 danmaku-anywhere 镜像域名', () => {
+  withProxy('dandan@https://dandan-proxy.example/ddp');
+  assert.equal(
+    globals.makeProxyUrl('https://api.danmaku.weeblify.app/ddp/v1?path=/v2/bangumi/18622'),
+    'https://dandan-proxy.example/ddp/ddp/v1?path=/v2/bangumi/18622'
+  );
+  assert.equal(
+    globals.makeProxyUrl('https://nipaplay.aimes-soft.com/dandanplay/api/v2/bangumi/18622'),
+    'https://nipaplay.aimes-soft.com/dandanplay/api/v2/bangumi/18622',
+    'NipaPlay 中转弹弹play服务端不命中 dandan 特定反代'
+  );
+  assert.equal(
+    globals.makeProxyUrl('https://evil-weeblify.app/x'),
+    'https://evil-weeblify.app/x',
+    '非 weeblify.app 域名不命中 dandan 特定反代'
+  );
+});
+
 test('makeProxyUrl 在 Vercel/Cloudflare 等 Serverless 平台不回退 127.0.0.1:5321，反代规则仍正常生效', () => {
   const prevPlatform = Globals.deployPlatform;
   try {

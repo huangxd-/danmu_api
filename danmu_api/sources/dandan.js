@@ -70,7 +70,7 @@ export default class DandanSource extends BaseSource {
       const originalSearchPromise = (async () => {
         try {
           // 经 danmaku-anywhere 镜像弹弹play服务端搜索作品（镜像侧数据按 TTL 延迟更新）
-          const resp = await httpGet(`https://api.danmaku.weeblify.app/ddp/v1?path=/v2/search/anime?keyword=${keyword}`, {
+          const resp = await httpGet(globals.makeProxyUrl(`https://api.danmaku.weeblify.app/ddp/v1?path=/v2/search/anime?keyword=${keyword}`), {
             headers: {
               "Content-Type": "application/json",
               "User-Agent": DandanUserAgent,
@@ -124,7 +124,7 @@ export default class DandanSource extends BaseSource {
 
           // episodes 接口对日语原名的支持更好，使用其进行 TMDB 原名搜索
           // 经 danmaku-anywhere 镜像弹弹play服务端按 TMDB 原名搜索剧集
-          const resp = await httpGet(`https://api.danmaku.weeblify.app/ddp/v1?path=/v2/search/episodes?anime=${encodeURIComponent(tmdbTitle)}`, {
+          const resp = await httpGet(globals.makeProxyUrl(`https://api.danmaku.weeblify.app/ddp/v1?path=/v2/search/episodes?anime=${encodeURIComponent(tmdbTitle)}`), {
             headers: {
               "Content-Type": "application/json",
               "User-Agent": DandanUserAgent,
@@ -258,7 +258,7 @@ export default class DandanSource extends BaseSource {
   async getEpisodes(id, contextAnime = null) {
     try {
       // 经 danmaku-anywhere 镜像弹弹play服务端获取作品详情与剧集列表
-      const resp = await httpGet(`https://api.danmaku.weeblify.app/ddp/v1?path=/v2/bangumi/${id}`, {
+      const resp = await httpGet(globals.makeProxyUrl(`https://api.danmaku.weeblify.app/ddp/v1?path=/v2/bangumi/${id}`), {
         headers: {
           "Content-Type": "application/json",
           "User-Agent": DandanUserAgent,
@@ -954,7 +954,7 @@ async function getRelatedDanmuViaNipaplay(links, coveredSources) {
 async function fetchDandanComments(id) {
   try {
     // 经 danmaku-anywhere 镜像弹弹play服务端获取弹弹play原生弹幕
-    const resp = await httpGet(`https://api.danmaku.weeblify.app/ddp/v1?path=%2Fv2%2Fcomment%2F${id}%3Ffrom%3D0%26withRelated%3Dtrue%26chConvert%3D0`, {
+    const resp = await httpGet(globals.makeProxyUrl(`https://api.danmaku.weeblify.app/ddp/v1?path=%2Fv2%2Fcomment%2F${id}%3Ffrom%3D0%26withRelated%3Dtrue%26chConvert%3D0`), {
       headers: {
         "Content-Type": "application/json",
         "User-Agent": DandanUserAgent,

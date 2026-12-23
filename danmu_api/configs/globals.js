@@ -134,6 +134,9 @@ export const Globals = {
       } else if (conf.startsWith('aiyifan@') && /(^|\.)(tripdata\.app|yfsp\.tv)$/.test(hostname)) {
          specificProxy = conf.substring(8);
          break;
+      } else if (conf.startsWith('dandan@') && /(^|\.)weeblify\.app$/.test(hostname)) {
+         specificProxy = conf.substring(7);
+         break;
       } else if (conf.startsWith('@') && !universalProxy) {
          universalProxy = conf.substring(1);
       } else if (/^https?:\/\//i.test(conf) && !forwardProxy) {
