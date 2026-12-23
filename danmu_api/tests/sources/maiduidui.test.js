@@ -95,6 +95,10 @@ test('maiduidui searches the web endpoint and maps item vodType rather than oute
   assert.equal(calls[1].options.method, 'POST');
   assert.equal(calls[1].options.headers['Content-Type'], 'application/json');
   assert.match(calls[1].options.headers['User-Agent'], /^Mozilla\/5\.0 /);
+  assert.match(calls[1].options.headers['User-Agent'], /Chrome\/158\./);
+  assert.match(calls[1].options.headers['sec-ch-ua'], /Chromium";v="158"/);
+  assert.equal(calls[1].options.headers['sec-ch-ua-mobile'], '?0');
+  assert.equal(calls[1].options.headers['sec-ch-ua-platform'], '"macOS"');
   assert.equal(calls[1].options.headers['Origin'], 'https://www.mddcloud.com.cn');
   assert.equal(calls[1].options.headers['Referer'], 'https://www.mddcloud.com.cn/search?q=%E5%AF%BB%E7%A7%A6%E8%AE%B0');
   assert.equal(calls[1].options.headers['Cache-Control'], 'no-cache');
@@ -143,6 +147,7 @@ test('maiduidui retries transient empty searches before returning no matches', a
   useInstantSearchSleep(context);
   context.mock.method(console, 'error', () => {});
   const source = new MaiduiduiSource();
+  assert.ok(SEARCH_EMPTY_RETRY_DELAYS_MS.reduce((total, delay) => total + delay, 0) >= 15_000);
   let requests = 0;
   let logStart = 0;
   const results = await withMockFetch(async (url) => {

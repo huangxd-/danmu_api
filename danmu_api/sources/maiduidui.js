@@ -12,7 +12,7 @@ import { SegmentListResponse } from '../models/dandan-model.js';
 
 const WEB_SEARCH_KEY = "8a4af424bd714be5b2baacbe3cf5bbbe0131effeb92e99356ef1662884558f28";
 // 上游会按 User-Agent 过滤网页搜索：不带浏览器 UA 时仍返回 msgType=0，但 searchResultList 恒为空。
-const WEB_SEARCH_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+const WEB_SEARCH_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
 const WEB_SEARCH_ORIGIN = "https://www.mddcloud.com.cn";
 
 const SEARCH_RETRY_STATUS_CODES = [500, 502, 503, 504];
@@ -23,8 +23,9 @@ const WEB_SEARCH_COOLDOWN_MS = 90_000;
 // 成功响应后保持的最小请求间隔，避免连续搜索（Rex 多源/连续用例）把出口 IP 打进冷却
 const SEARCH_MIN_INTERVAL_MS = 1500;
 // 上游会在出口/时间窗内间歇性降级为 HTTP 200 + msgType=0 + 空 searchResultList。
-// 原生搜索已作为主通道，网页兜底只做有限重试（最多 3 次请求），避免空结果时请求放大。
-const SEARCH_EMPTY_RETRY_DELAYS_MS = [600, 1400];
+// 原生搜索已作为主通道，网页兜底仍保持有界重试：5 次请求覆盖约 16.5s 恢复窗口，
+// 首次间隔不少于 1s，避免短时间连续敲门放大限流。
+const SEARCH_EMPTY_RETRY_DELAYS_MS = [1000, 2500, 5000, 8000];
 // 单次搜索请求超时，避免退避重试期间被某个挂起连接拖住整个链路
 const SEARCH_REQUEST_TIMEOUT_MS = 8000;
 
@@ -166,6 +167,9 @@ class MaiduiduiSource extends BaseSource {
       "Origin": WEB_SEARCH_ORIGIN,
       "Pragma": "no-cache",
       "Referer": `${WEB_SEARCH_ORIGIN}/search?q=${encodeURIComponent(keyword)}`,
+      "sec-ch-ua": '"Not_A Brand";v="24", "Chromium";v="158", "Google Chrome";v="158"',
+      "sec-ch-ua-mobile": "?0",
+      "sec-ch-ua-platform": '"macOS"',
       "User-Agent": WEB_SEARCH_USER_AGENT
     };
   }
