@@ -1,14 +1,8 @@
 import { globals } from '../configs/globals.js';
-import { base64ToBytes, createHmacSha256 } from './codec-util.js';
-import { stripWatermarkLiteSync, verifyWatermarkLiteSync } from '@dan-uni/dan-any/lite';
+import { processLiteSync, stripWatermarkLiteSync, verifyWatermarkLiteSync } from '@dan-uni/dan-any/lite';
 import { log } from './log-util.js';
 
 const ZERO_WIDTH_CHARS = ['\u200B', '\u200C', '\u200D', '\u2060'];
-const PAYLOAD_VERSION = 1;
-const PAYLOAD_BODY_BYTES = 13;
-const PAYLOAD_MAC_BYTES = 5;
-const PAYLOAD_BYTES = PAYLOAD_BODY_BYTES + PAYLOAD_MAC_BYTES;
-const PAYLOAD_ZERO_WIDTH_LENGTH = PAYLOAD_BYTES * 4;
 const FRAME_CHARS = [0, 3, 0, 1];
 const DEFAULT_INTERVAL_SECONDS = 300;
 const MIN_INTERVAL_SECONDS = 30;
@@ -17,6 +11,8 @@ const MIN_TEXT_CODE_POINTS = 2;
 const MAX_TEXT_CODE_POINTS = 60;
 const FIRST_WATERMARK_SECONDS = 5;
 const MAX_WATERMARKS_PER_RESPONSE = 200;
+const PAYLOAD_BYTES = 18;
+const PAYLOAD_ZERO_WIDTH_LENGTH = PAYLOAD_BYTES * 4;
 const warnedConfigReasons = new Set();
 
 function warnOnce(reason, message) {
@@ -69,21 +65,6 @@ export function resolveWatermarkConfig(envs = globals.envs) {
   };
 }
 
-function hmacBytes(secret, message) {
-  return base64ToBytes(createHmacSha256(secret, message));
-}
-
-function bytesToHex(bytes) {
-  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
-}
-
-function writeUInt32BE(target, offset, value) {
-  target[offset] = (value >>> 24) & 0xFF;
-  target[offset + 1] = (value >>> 16) & 0xFF;
-  target[offset + 2] = (value >>> 8) & 0xFF;
-  target[offset + 3] = value & 0xFF;
-}
-
 function createRandom(seed) {
   let state = (seed >>> 0) || 0x9E3779B9;
   return () => {
@@ -104,38 +85,6 @@ function freshNonce() {
     bytes[1] = fallback & 0xFF;
   }
   return [bytes[0], bytes[1]];
-}
-
-function encodeZeroWidth(bytes) {
-  let output = FRAME_CHARS.map(index => ZERO_WIDTH_CHARS[index]).join('');
-  for (const byte of bytes) {
-    output += ZERO_WIDTH_CHARS[(byte >>> 6) & 0x03];
-    output += ZERO_WIDTH_CHARS[(byte >>> 4) & 0x03];
-    output += ZERO_WIDTH_CHARS[(byte >>> 2) & 0x03];
-    output += ZERO_WIDTH_CHARS[byte & 0x03];
-  }
-  return output;
-}
-
-function buildPayload(secret, resourceKey, now, nonce) {
-  if (!secret) return '';
-  const deploymentTag = hmacBytes(secret, 'danmu-watermark:deployment').slice(0, 2);
-  const resourceHash = hmacBytes(secret, `danmu-watermark:resource:${resourceKey}`).slice(0, 4);
-  const timestampMinutes = Math.floor(now / 60000) >>> 0;
-  const body = [PAYLOAD_VERSION, ...deploymentTag, 0, 0, 0, 0, ...resourceHash, nonce[0], nonce[1]];
-  writeUInt32BE(body, 3, timestampMinutes);
-  const mac = hmacBytes(secret, `danmu-watermark:mac:${bytesToHex(body)}`).slice(0, PAYLOAD_MAC_BYTES);
-  return encodeZeroWidth([...body, ...mac]);
-}
-
-function obfuscateText(text, random) {
-  const codePoints = Array.from(text);
-  return codePoints
-    .map((char, index) => {
-      if (index === codePoints.length - 1) return char;
-      return char + ZERO_WIDTH_CHARS[Math.floor(random() * ZERO_WIDTH_CHARS.length)];
-    })
-    .join('');
 }
 
 function commentTime(comment) {
@@ -200,28 +149,33 @@ export function applyDanmuWatermarks(danmuData, context = {}, options = {}) {
   const random = createRandom(((nonce[0] << 8) | nonce[1]) ^ (now >>> 0));
   const maxTime = timed[timed.length - 1].time;
   const schedule = createWatermarkSchedule(maxTime, config.intervalSeconds, random);
-  const payload = buildPayload(config.secret, String(context.resourceKey ?? 'unknown'), now, nonce);
+  const resourceKey = String(context.resourceKey ?? 'unknown');
+  const processOptions = {
+    watermarkText: config.text,
+    watermarkSecret: config.secret,
+    watermarkResourceKey: resourceKey,
+    watermarkFirstSec: 0,
+    watermarkMax: 1,
+    watermarkTimestampMs: now,
+    watermarkNonce: (nonce[0] << 8) | nonce[1],
+  };
   const usedIndexes = new Set();
   let injected = 0;
 
   for (const target of schedule) {
+    // 调度从 5s 起，先按时间挑选候选再由 Lite 注入，保留「片头 5s 不注入」契约
     const candidate = timed.find(item => !usedIndexes.has(item.index) && item.time >= target)
       || (injected === 0 ? timed.find(item => !usedIndexes.has(item.index)) : null);
     if (!candidate) continue;
 
     usedIndexes.add(candidate.index);
-    const visible = obfuscateText(config.text, random);
-    const prefix = random() < 0.5;
-    const original = candidate.comment.m;
-    comments[candidate.index] = {
-      ...candidate.comment,
-      m: prefix ? `${visible}${payload} ${original}` : `${original} ${visible}${payload}`,
-    };
+    const processed = processLiteSync([toLiteRecord(candidate.comment.m)], processOptions);
+    comments[candidate.index] = { ...candidate.comment, m: processed[0].text };
     injected++;
   }
 
   if (injected === 0) return danmuData;
-  log('info', `[system] [watermark] Injected ${injected} visible watermark${injected === 1 ? '' : 's'}${payload ? ' with trace signatures' : ''}`);
+  log('info', `[system] [watermark] Injected ${injected} visible watermark${injected === 1 ? '' : 's'}${config.secret ? ' with trace signatures' : ''}`);
   return { ...danmuData, comments };
 }
 
