@@ -692,6 +692,19 @@ function scheduleFormattedCacheUpgrade(cacheKey, formatKey, format, comments, en
   }, { estimatedCommentCount: comments.length });
 }
 
+function handleFormatConversionError(format, error, watermarkedData) {
+  if (format === 'xml') {
+    log("error", `[system] [danmu] Failed to convert to XML: ${error?.message || error}`);
+    return jsonResponse(
+      { errorCode: 500, success: false, errorMessage: 'Failed to convert to XML' },
+      500
+    );
+  }
+  if (format !== 'ass' && format !== 'generic.ass') throw error;
+  log('error', `[system] [danmu] Failed to convert to ASS: ${error?.message || error}`);
+  return jsonResponse(watermarkedData);
+}
+
 // 根据格式参数返回弹幕数据
 export async function formatDanmuResponse(danmuData, queryFormat, context = {}) {
   const cacheEpoch = context.cacheEpoch ?? getCommentCacheEpoch();
@@ -739,13 +752,7 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
     try {
       converted = await convertFormatPayload(watermarkedData, format, globals.envs, activeFormatMode);
     } catch (error) {
-      if (format === 'xml') {
-        log("error", `[system] [danmu] Failed to convert to XML: ${error.message}`);
-        return jsonResponse(watermarkedData);
-      }
-      if (format !== 'ass' && format !== 'generic.ass') throw error;
-      log('error', `[system] [danmu] Failed to convert to ASS: ${error.message}`);
-      return jsonResponse(watermarkedData);
+      return handleFormatConversionError(format, error, watermarkedData);
     }
 
     if (converted) {
@@ -783,13 +790,7 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
   try {
     converted = await convertFormatPayload(watermarkedData, format, globals.envs, mode);
   } catch (error) {
-    if (format === 'xml') {
-      log("error", `[system] [danmu] Failed to convert to XML: ${error.message}`);
-      return jsonResponse(watermarkedData);
-    }
-    if (format !== 'ass' && format !== 'generic.ass') throw error;
-    log('error', `[system] [danmu] Failed to convert to ASS: ${error.message}`);
-    return jsonResponse(watermarkedData);
+    return handleFormatConversionError(format, error, watermarkedData);
   }
   return buildConvertedResponse(converted, watermarkedData);
 }

@@ -1697,8 +1697,34 @@ async function fetchDanmuForTest(episodeId, title, source, traceBase, sourceUrl,
 // =====================
 // 导出弹幕（直接请求后端获取格式化数据）
 // =====================
+function stripInvalidXmlChars(text) {
+    let out = '';
+    let start = 0;
+    for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        if (code >= 0xD800 && code <= 0xDBFF) {
+            const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+            if (next >= 0xDC00 && next <= 0xDFFF) {
+                i++;
+                continue;
+            }
+            out += text.slice(start, i);
+            start = i + 1;
+            continue;
+        }
+        const valid = code === 0x09 || code === 0x0A || code === 0x0D
+            || (code >= 0x20 && code <= 0xD7FF)
+            || (code >= 0xE000 && code <= 0xFFFD);
+        if (!valid) {
+            out += text.slice(start, i);
+            start = i + 1;
+        }
+    }
+    return start === 0 ? text : out + text.slice(start);
+}
+
 function escapeDanmuXml(value, attribute) {
-    let text = String(value == null ? '' : value)
+    let text = stripInvalidXmlChars(String(value == null ? '' : value))
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
@@ -1762,8 +1788,12 @@ async function exportDanmu() {
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
 
         const contentType = (resp.headers && resp.headers.get ? (resp.headers.get('content-type') || '') : '').toLowerCase();
-        if (format === 'ass' && contentType.split(';')[0].trim() !== 'text/x-ssa') {
+        const mediaType = contentType.split(';')[0].trim();
+        if (format === 'ass' && mediaType !== 'text/x-ssa') {
             throw new Error('后端未返回 ASS 字幕');
+        }
+        if (format === 'xml' && !mediaType.includes('xml')) {
+            throw new Error('后端未返回 XML 弹幕');
         }
         const blob = contentType.includes('json')
             ? new Blob([JSON.stringify(await resp.json(), null, 2)], { type: 'application/json' })

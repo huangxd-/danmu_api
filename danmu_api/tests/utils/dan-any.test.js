@@ -385,6 +385,29 @@ test('Lite 与 Full 导出不注入 v3.6 有损标记记录，none 模式保持�
   assert.equal(clean.data.dan_any, undefined);
 });
 
+test('XML 导出在 Full/Lite 下过滤 U+0008 等 XML 1.0 非法字符且 JSON 导出保留原字符', async () => {
+  const dirtyData = {
+    comments: [
+      { p: '1.00,1,16777215,[qq]', m: '甲\b乙\u0000\uD800\uFFFE😀\tOK' },
+    ],
+  };
+  for (const mode of ['full', 'lite']) {
+    for (const format of ['xml', 'bili.xml', 'iqiyi.xml', 'tucao.xml']) {
+      const result = await convertDanAny(dirtyData, format, {}, { mode });
+      assert.equal(result.type, 'xml', `${mode} ${format} should export xml`);
+      assert.ok(result.data.trimStart().startsWith('<?xml'), `${mode} ${format} should start with <?xml`);
+      assert.doesNotMatch(result.data, /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/, `${mode} ${format} must strip XML 1.0 illegal chars`);
+      assert.ok(result.data.isWellFormed(), `${mode} ${format} must not contain lone UTF-16 surrogates`);
+      assert.ok(result.data.includes('甲乙'), `${mode} ${format} should strip U+0008 between valid chars`);
+      assert.ok(result.data.includes('😀'), `${mode} ${format} should preserve valid emoji`);
+      assert.ok(result.data.includes('\tOK'), `${mode} ${format} should preserve XML-legal tab`);
+    }
+    const jsonResult = await convertDanAny(dirtyData, 'ddplay.json', {}, { mode });
+    assert.equal(jsonResult.type, 'json');
+    assert.ok(jsonResult.data.comments[0].m.includes('\b'), `${mode} ddplay.json should preserve U+0008`);
+  }
+});
+
 function encodeVarint(value) {
   const bytes = [];
   let rest = value;

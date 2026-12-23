@@ -7,7 +7,7 @@ dotenv.config();
 import test from 'node:test';
 import assert from 'node:assert';
 import { Globals } from '../../configs/globals.js';
-import { convertToDanmakuJson } from '../../utils/danmu-util.js';
+import { convertToDanmakuJson, formatDanmuResponse } from '../../utils/danmu-util.js';
 import { resetSearchState } from '../helpers/context.js';
 
 test('danmu text conversion should run after normalization and before filtering and grouping', () => {
@@ -171,4 +171,41 @@ test('danmu convertToDanmakuJson 多源且按分钟去重时同分钟内容合�
 
   assert.strictEqual(out.length, 1, '开启分钟分组后同一分钟内的相同内容应合并');
   assert.strictEqual(out[0].p, '10.00,1,16777215,[bilibili＆dandan]', '合并后带上两个来源标签');
+});
+
+test('formatDanmuResponse 导出含 U+0008 的弹幕为 XML 返回 HTTP 200 application/xml', async () => {
+  const sample = { count: 1, comments: [{ p: '1.00,1,16777215,[qq]', m: '甲\b乙' }] };
+  for (const mode of ['full', 'lite']) {
+    Globals.init({ LOG_LEVEL: 'error', DAN_ANY_MODE: mode });
+    try {
+      for (const context of [{}, { cacheKey: `test:xml-ctrl:${mode}` }]) {
+        const res = await formatDanmuResponse(sample, 'xml', context);
+        assert.strictEqual(res.status, 200);
+        assert.match(res.headers.get('content-type') || '', /application\/xml/);
+        const body = await res.text();
+        assert.ok(body.includes('甲乙'));
+        assert.ok(!body.includes('\b'));
+      }
+    } finally {
+      resetSearchState();
+    }
+  }
+});
+
+test('formatDanmuResponse 在 XML 转换失败时返回 HTTP 500 而非静默回退 200 JSON', async () => {
+  const badComment = { p: {}, m: 'error' };
+  badComment.p.toString = () => { throw new Error('fixture xml failure'); };
+  Globals.init({ LOG_LEVEL: 'error', DAN_ANY_MODE: 'full' });
+  try {
+    for (const context of [{}, { cacheKey: 'test:xml-error:cached' }]) {
+      const res = await formatDanmuResponse({ count: 1, comments: [badComment] }, 'xml', context);
+      assert.strictEqual(res.status, 500);
+      const body = await res.json();
+      assert.strictEqual(body.success, false);
+      assert.strictEqual(body.errorCode, 500);
+      assert.strictEqual(body.comments, undefined);
+    }
+  } finally {
+    resetSearchState();
+  }
 });
