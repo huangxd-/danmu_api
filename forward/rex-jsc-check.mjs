@@ -74,12 +74,16 @@ function parseHarnessResult(result, label) {
 }
 
 function assertSandboxGlobals(data, label) {
-  for (const key of ['process', 'buffer', 'require', 'fetch', 'textEncoder', 'textDecoder', 'module', 'exports']) {
+  for (const key of ['process', 'buffer', 'require', 'fetch', 'module', 'exports']) {
     assert.equal(data.preGlobals[key], 'undefined', `${label}: ${key} must be absent before the bundle loads`);
     assert.equal(data.postGlobals[key], 'undefined', `${label}: ${key} must remain absent after the bundle loads`);
   }
   assert.equal(data.preGlobals.urlSearchParams, 'undefined', `${label}: host URLSearchParams must be absent`);
   assert.equal(data.postGlobals.urlSearchParams, 'function', `${label}: bundle URLSearchParams polyfill must load`);
+  for (const key of ['textEncoder', 'textDecoder']) {
+    assert.equal(data.preGlobals[key], 'undefined', `${label}: host ${key} must be absent before the bundle loads`);
+    assert.equal(data.postGlobals[key], 'function', `${label}: bundle ${key} polyfill must load`);
+  }
 }
 
 function diagnostics(data) {

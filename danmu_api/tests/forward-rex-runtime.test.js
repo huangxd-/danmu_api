@@ -136,7 +136,7 @@ test('Rex 运行时缺少 URLSearchParams 时 Forward 仍能完成解析与序�
   });
 });
 
-test('Rex 搜狐无 TextEncoder 时仍完成签名搜索、中文分集和弹幕全链路', async () => {
+test('Rex 搜狐宿主无 TextEncoder 时由 polyfill 完成签名搜索、中文分集和弹幕全链路', async () => {
   const context = await loadRexRuntime();
   const fixedTime = 1795920308501;
   vm.runInContext(`Date.now = () => ${fixedTime}; Math.random = () => 0.25;`, context);
