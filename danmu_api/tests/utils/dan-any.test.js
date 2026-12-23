@@ -92,7 +92,7 @@ test('convertDanAny 支持全部 v3.3 可导出格式及旧兼容别名并返回
   assert.deepEqual(Buffer.from(legacyPb.data), Buffer.from(v2Pb.data));
 });
 
-test('convertDanAny 支持空弹幕输入覆盖全部 32 个可导出格式', async () => {
+test('convertDanAny 支持空弹幕输入覆盖全部 34 个可导出格式', async () => {
   for (const item of danAnyFormatCatalog) {
     const result = await convertDanAny({ comments: [] }, item.format);
     assert.notEqual(result, null, `${item.format} 空输入不应返回 null`);

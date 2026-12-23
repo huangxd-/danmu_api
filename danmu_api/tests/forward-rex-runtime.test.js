@@ -69,9 +69,16 @@ test('Rex release/debug 两源搜索保留 HTTP 状态、有限重试和埋堆�
     let statusCode = 200;
     let timeouts = [];
     context.Widget.http.post = async (url, body, options = {}) => {
+      if (url === 'https://mob.mddcloud.com.cn/searchApi/search/getAllSearchResult4820.action') {
+        return { statusCode: 200, data: { msgType: 0, data: [] } };
+      }
       requests++;
       assert.equal(url, 'https://www.mddcloud.com.cn/oweApi/search/searchAllResultNew');
       assert.match(options.headers['User-Agent'], /^Mozilla\/5\.0 /);
+      assert.match(options.headers['User-Agent'], /Chrome\/158\./);
+      assert.match(options.headers['sec-ch-ua'], /Chromium";v="158"/);
+      assert.equal(options.headers['sec-ch-ua-mobile'], '?0');
+      assert.equal(options.headers['sec-ch-ua-platform'], '"macOS"');
       assert.equal(options.headers['Origin'], 'https://www.mddcloud.com.cn');
       assert.equal(options.headers['Referer'], 'https://www.mddcloud.com.cn/search?q=%E5%AF%BB%E7%A7%A6%E8%AE%B0');
       timeouts.push(options.timeout);
@@ -129,7 +136,7 @@ test('Rex 运行时缺少 URLSearchParams 时 Forward 仍能完成解析与序�
   });
 });
 
-test('Rex 搜狐无 TextEncoder 时仍完成签名搜索、中文分集和弹幕全链路', async () => {
+test('Rex 搜狐宿主无 TextEncoder 时由 polyfill 完成签名搜索、中文分集和弹幕全链路', async () => {
   const context = await loadRexRuntime();
   const fixedTime = 1795920308501;
   vm.runInContext(`Date.now = () => ${fixedTime}; Math.random = () => 0.25;`, context);

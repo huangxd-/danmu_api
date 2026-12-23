@@ -59,7 +59,19 @@ const pendingBackgroundTimers = new Set();
 const backgroundTaskQueue = [];
 let backgroundTaskRunning = false;
 
-const nodeRequire = createRequire(import.meta.url);
+// Workers 运行时没有 import.meta.url，模块顶层直接 createRequire 会在启动校验阶段抛错
+let nodeRequire;
+function getNodeRequire() {
+  if (nodeRequire === undefined) {
+    try {
+      nodeRequire = createRequire(import.meta.url || 'file:///worker.js');
+    } catch {
+      nodeRequire = null;
+    }
+  }
+  return nodeRequire;
+}
+
 const MiB = 1024 * 1024;
 const MAX_BACKGROUND_QUEUE_SIZE = 4;
 const DEFAULT_RSS_PRESSURE_RATIO = 0.7;
@@ -88,7 +100,9 @@ function effectivePreferredBackend() {
 
 function readFallbackHeapLimitMB() {
   try {
-    const limit = nodeRequire('node:v8').getHeapStatistics?.()?.heap_size_limit;
+    const require = getNodeRequire();
+    if (!require) return undefined;
+    const limit = require('node:v8').getHeapStatistics?.()?.heap_size_limit;
     return Number.isFinite(limit) && limit > 0 ? Math.round(limit / MiB) : undefined;
   } catch {
     return undefined;
