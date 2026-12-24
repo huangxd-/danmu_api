@@ -392,15 +392,23 @@ class XiguaSource extends BaseSource {
       '$1api.ixigua.com'
     );
     const danmakuPathIndex = canonicalUrl.indexOf('/vapp/danmaku/list/v1/');
-    const urls = [canonicalUrl];
+    const urls = [];
     if (danmakuPathIndex >= 0) {
       const pathWithQuery = canonicalUrl.slice(danmakuPathIndex);
       const channels = resolveSourceChannels('xigua').filter(channel => XIGUA_HOSTS[channel]);
-      const hosts = [...new Set(channels.map(channel => XIGUA_HOSTS[channel]))];
-      for (const host of hosts) {
+      const preferredHosts = channels.length ? channels.map(channel => XIGUA_HOSTS[channel]) : [XIGUA_HOSTS.main];
+      const primaryChannel = channels[0] || 'main';
+      if (primaryChannel !== 'main') {
+        const preferred = `${preferredHosts[0]}${pathWithQuery}`;
+        if (!urls.includes(preferred)) urls.push(preferred);
+      }
+      if (!urls.includes(canonicalUrl)) urls.push(canonicalUrl);
+      for (const host of [...new Set(preferredHosts)]) {
         const candidate = `${host}${pathWithQuery}`;
         if (!urls.includes(candidate) && !canonicalUrl.startsWith(candidate)) urls.push(candidate);
       }
+    } else {
+      urls.push(canonicalUrl);
     }
 
     for (const url of urls) {

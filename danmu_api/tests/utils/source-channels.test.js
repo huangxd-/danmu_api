@@ -23,8 +23,11 @@ test('resolveSourceChannels 按用户配置顺序并去重', () => {
   assert.deepEqual(resolveSourceChannels('tencent'), DEFAULT_SOURCE_CHANNELS.tencent);
 });
 
-test('resolveSourceChannels 需要登录态的通道仅在配置 Cookie 后启用', () => {
+test('resolveSourceChannels 需要登录态的通道仅在 Cookie 含 SESSDATA 时启用', () => {
   Globals.init({ SOURCE_CHANNELS: 'bilibili:creator,web' });
+  assert.deepEqual(resolveSourceChannels('bilibili'), ['web']);
+
+  Globals.init({ SOURCE_CHANNELS: 'bilibili:creator,web', BILIBILI_COOKIE: 'bili_jct=abc123; buvid3=xyz' });
   assert.deepEqual(resolveSourceChannels('bilibili'), ['web']);
 
   Globals.init({ SOURCE_CHANNELS: 'bilibili:creator,web', BILIBILI_COOKIE: 'SESSDATA=test' });

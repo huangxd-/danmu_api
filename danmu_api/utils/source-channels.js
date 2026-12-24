@@ -19,11 +19,10 @@ export const DEFAULT_SOURCE_CHANNELS = Object.freeze({
   migu: ['web', 'app'],
   renren: ['tv', 'mac', 'win', 'web'],
   maiduidui: ['app', 'web'],
-  hongguo: ['app', 'web'],
 });
 
 export const LOGIN_GATED_CHANNELS = Object.freeze({
-  creator: 'bilibliCookie',
+  creator: cookie => /(?:^|;\s*)SESSDATA=[^;\s]+/i.test(String(cookie || '')),
 });
 
 export function parseSourceChannels(text) {
@@ -45,11 +44,11 @@ export function resolveSourceChannels(sourceKey) {
   const key = String(sourceKey || '').toLowerCase();
   const configured = parseSourceChannels(globals.sourceChannels)[key];
   const candidates = configured || DEFAULT_SOURCE_CHANNELS[key] || [];
-  const cookieKeys = LOGIN_GATED_CHANNELS;
+  const loginChecks = LOGIN_GATED_CHANNELS;
   return [...new Set(candidates)].filter(channel => {
-    const requiredCookie = cookieKeys[channel];
-    if (requiredCookie && !globals[requiredCookie]) {
-      log('info', `[${sourceKey}] 通道 ${channel} 需要登录态，未配置对应 Cookie，已跳过`);
+    const check = loginChecks[channel];
+    if (check && !check(globals.bilibliCookie)) {
+      log('info', `[${sourceKey}] 通道 ${channel} 需要有效登录态（SESSDATA），已跳过`);
       return false;
     }
     return true;
@@ -67,9 +66,10 @@ export function isChannelResultValid(result) {
  * 按用户配置的通道顺序依次尝试，首个产生有效结果的通道胜出。
  * handlers 的键为通道名，值为 () => Promise<result>。
  */
-export async function runChannelFallback(sourceKey, handlers, { label = '' } = {}) {
+export async function runChannelFallback(sourceKey, handlers, { label = '', throwOnError = false } = {}) {
   const channels = resolveSourceChannels(sourceKey);
   const suffix = label ? ` ${label}` : '';
+  let lastError = null;
   for (const channel of channels) {
     const handler = handlers[channel];
     if (typeof handler !== 'function') continue;
@@ -78,8 +78,10 @@ export async function runChannelFallback(sourceKey, handlers, { label = '' } = {
       if (isChannelResultValid(result)) return { channel, result };
       log('info', `[${sourceKey}]${suffix} 通道 ${channel} 无有效结果，尝试下一通道`);
     } catch (error) {
+      lastError = error;
       log('warn', `[${sourceKey}]${suffix} 通道 ${channel} 失败，尝试下一通道: ${error?.message || error}`);
     }
   }
+  if (lastError && throwOnError) throw lastError;
   return { channel: null, result: null };
 }

@@ -8,7 +8,9 @@ import { rgbToInt } from "../utils/danmu-util.js";
 import { md5, convertToAsciiSum } from "../utils/codec-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { SegmentListResponse } from '../models/dandan-model.js';
-import { runChannelFallback } from '../utils/source-channels.js';
+import { resolveSourceChannels, runChannelFallback } from '../utils/source-channels.js';
+
+const mangoSegmentContext = new WeakMap();
 
 // =====================
 // 获取芒果TV弹幕
@@ -550,41 +552,17 @@ export default class MangoSource extends BaseSource {
     const segmentList = segmentResult.segmentList;
     log("info", `[mango] 弹幕分段数量: ${segmentList.length}`);
 
-    // 创建请求Promise数组
-    const promises = [];
-    for (const segment of segmentList) {
-      promises.push(
-        httpGet(segment.url, {
-          headers: {
-            "Content-Type": "application/json",
-            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
-          },
-          retries: 1,
-        })
-      );
-    }
+    // 分批并发请求，数据级通道回退在 getEpisodeSegmentDanmu 内完成
+    const promises = segmentList.map(segment => this.getEpisodeSegmentDanmu(segment));
 
-    // 解析弹幕数据
     let contents = [];
     try {
       const results = await Promise.allSettled(promises);
-      const datas = results
-        .filter(result => result.status === "fulfilled")
-        .map(result => {
-          // 检查result是否包含响应数据
-          if (result.value && result.value.data) {
-            return result.value.data;
-          }
-          return null;
-        })
-        .filter(data => data !== null); // 过滤掉null值
-
-      datas.forEach(data => {
-        data = typeof data === "string" ? JSON.parse(data) : data;
-        if (data.data?.items) {
-          contents.push(...data.data.items);
+      for (const result of results) {
+        if (result.status === "fulfilled" && Array.isArray(result.value)) {
+          contents.push(...result.value);
         }
-      });
+      }
     } catch (error) {
       log("error", "[mango] 解析弹幕数据失败:", error);
       return [];
@@ -649,10 +627,28 @@ export default class MangoSource extends BaseSource {
     const data = typeof res.data === "string" ? JSON.parse(res.data) : res.data;
     const time = data.data.info.time;
 
-    let useNewApi = true;
-    const buildWebSegments = async () => {
-      try {
-      // 尝试使用新API（支持彩色弹幕）获取分段列表
+    const totalSeconds = time_to_second(time);
+    const primaryChannel = resolveSourceChannels("mango")[0] || "web";
+    const segmentList = [];
+    const ctx = { vid, cid, totalSeconds, cdnBase: "" };
+
+    if (primaryChannel === "opbarrage") {
+      for (let i = 0; i < Math.ceil(totalSeconds / 60); i++) {
+        const segment = {
+          type: "imgo",
+          channel: "opbarrage",
+          segment_start: i * 60,
+          segment_end: Math.min((i + 1) * 60, totalSeconds),
+          url: `https://galaxy.bz.mgtv.com/cdn/opbarrage?vid=${vid}&pid=&cid=${cid}&ticket=&time=${i * 60000}&allowedRC=1`,
+        };
+        mangoSegmentContext.set(segment, ctx);
+        segmentList.push(segment);
+      }
+      return new SegmentListResponse({ type: "imgo", segmentList });
+    }
+
+    try {
+      // 官方 PC 播放器先取控制配置，再用 CDN 分片
       const ctlBarrageUrl = `${api_ctl_barrage}?version=8.1.39&abroad=0&uuid=&os=10.15.7&platform=0&mac=&vid=${vid}&pid=&cid=${cid}&ticket=`;
       const res = await httpGet(ctlBarrageUrl, {
         headers: {
@@ -662,80 +658,45 @@ export default class MangoSource extends BaseSource {
       });
       const ctlBarrage = typeof res.data === "string" ? JSON.parse(res.data) : res.data;
 
-      // 检查数据结构
-      if (!ctlBarrage.data || !ctlBarrage.data.cdn_list || !ctlBarrage.data.cdn_version) {
-        log("warn", `[mango] 新API缺少必要字段，返回空分段列表`);
-        useNewApi = false;
-      }
-
-      // 构建分段列表
-      const segmentList = [];
-      if (!useNewApi) {
-        const step = 60; // 每60秒一个分段
-        const end_time = time_to_second(time);
-        for (let i = 0; i < end_time; i += step) {
-          segmentList.push({
-            "type": "imgo",
-            "segment_start": i,  // 每段开始时间（秒）
-            "segment_end": Math.min((i + step), time_to_second(time)), // 每段结束时间（秒）
-            "url": `${api_rd_barrage}?vid=${vid}&cid=${cid}&time=${i * 1000}`  // 每段弹幕URL
-          });
+      if (ctlBarrage.data?.cdn_list && ctlBarrage.data?.cdn_version) {
+        const cdnList = ctlBarrage.data.cdn_list.split(',')[0];
+        ctx.cdnBase = `https://${cdnList}/${ctlBarrage.data.cdn_version}`;
+        for (let i = 0; i < Math.ceil(totalSeconds / 60); i++) {
+          const segment = {
+            type: "imgo",
+            channel: "web",
+            segment_start: i * 60,
+            segment_end: Math.min((i + 1) * 60, totalSeconds),
+            url: `${ctx.cdnBase}/${i}.json`,
+          };
+          mangoSegmentContext.set(segment, ctx);
+          segmentList.push(segment);
         }
       } else {
-        const totalSegments = Math.ceil(time_to_second(time) / 60); // 每1分钟一个分段
-        const cdnList = ctlBarrage.data.cdn_list.split(',')[0];
-        const cdnVersion = ctlBarrage.data.cdn_version;
-
-        for (let i = 0; i < totalSegments; i++) {
-          segmentList.push({
-            "type": "imgo",
-            "channel": "web",
-            "segment_start": i * 60,  // 每段开始时间（秒）
-            "segment_end": Math.min((i + 1) * 60, time_to_second(time)), // 每段结束时间（秒）
-            "url": `https://${cdnList}/${cdnVersion}/${i}.json`  // 每段弹幕URL
-          });
+        log("warn", "[mango] 新API缺少必要字段，回退 rdbarrage 分页");
+        for (let i = 0; i < totalSeconds; i += 60) {
+          const segment = {
+            type: "imgo",
+            channel: "web",
+            segment_start: i,
+            segment_end: Math.min(i + 60, totalSeconds),
+            url: `${api_rd_barrage}?vid=${vid}&cid=${cid}&time=${i * 1000}`,
+          };
+          mangoSegmentContext.set(segment, ctx);
+          segmentList.push(segment);
         }
       }
-
-      return new SegmentListResponse({
-        "type": "imgo",
-        "segmentList": segmentList
-      });
+      return new SegmentListResponse({ type: "imgo", segmentList });
     } catch (error) {
       log("error", "[mango] 请求弹幕分段数据失败:", error);
-      return new SegmentListResponse({
-        "type": "imgo",
-        "segmentList": []
-      });
+      return new SegmentListResponse({ type: "imgo", segmentList: [] });
     }
-    };
-
-    const buildOpBarrageSegments = () => {
-      const totalSeconds = time_to_second(time);
-      const segmentList = [];
-      for (let i = 0; i < Math.ceil(totalSeconds / 60); i++) {
-        segmentList.push({
-          "type": "imgo",
-          "channel": "opbarrage",
-          "segment_start": i * 60,
-          "segment_end": Math.min((i + 1) * 60, totalSeconds),
-          "url": `https://galaxy.bz.mgtv.com/cdn/opbarrage?vid=${vid}&pid=&cid=${cid}&ticket=&time=${i * 60000}&allowedRC=1`,
-        });
-      }
-      return new SegmentListResponse({ "type": "imgo", "segmentList": segmentList });
-    };
-
-    const { result } = await runChannelFallback("mango", {
-      web: buildWebSegments,
-      opbarrage: buildOpBarrageSegments,
-    }, `cid=${cid}&vid=${vid}`);
-
-    return result || new SegmentListResponse({ "type": "imgo", "segmentList": [] });
   }
 
   async getEpisodeSegmentDanmu(segment) {
-    try {
-      const response = await httpGet(segment.url, {
+    const ctx = mangoSegmentContext.get(segment);
+    const fetchByUrl = async (url) => {
+      const response = await httpGet(url, {
         headers: {
           "Content-Type": "application/json",
           "Referer": "https://www.mgtv.com/",
@@ -743,21 +704,30 @@ export default class MangoSource extends BaseSource {
         },
         retries: 1,
       });
+      if (!response?.data) return [];
+      const parsedData = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
+      return parsedData?.data?.items || [];
+    };
 
-      // 处理响应数据并返回 contents 格式的弹幕
-      let contents = [];
-      if (response && response.data) {
-        const parsedData = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
-        if (parsedData.data?.items) {
-          contents.push(...parsedData.data.items);
-        }
+    if (!ctx) {
+      try {
+        return await fetchByUrl(segment.url);
+      } catch (error) {
+        log("error", "[mango] 请求分片弹幕失败:", error);
+        return [];
       }
-
-      return contents;
-    } catch (error) {
-      log("error", "[mango] 请求分片弹幕失败:", error);
-      return []; // 返回空数组而不是抛出错误，保持与getEpisodeDanmu一致的行为
     }
+
+    const startSec = Number(segment.segment_start) || 0;
+    const webUrl = ctx.cdnBase && segment.channel === "web"
+      ? `${ctx.cdnBase}/${Math.floor(startSec / 60)}.json`
+      : segment.url;
+    const opUrl = `https://galaxy.bz.mgtv.com/cdn/opbarrage?vid=${ctx.vid}&pid=&cid=${ctx.cid}&ticket=&time=${startSec * 1000}&allowedRC=1`;
+    const { result } = await runChannelFallback("mango", {
+      web: () => fetchByUrl(webUrl),
+      opbarrage: () => fetchByUrl(opUrl),
+    }, `segment=${startSec}`);
+    return result || [];
   }
 
   buildDanAnyPayload(comments) {

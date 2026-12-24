@@ -844,8 +844,9 @@ async function importSourceDanAnyLite(adapterId, input, options) {
     let importInput = input;
     if (input instanceof Uint8Array) {
       const normalized = await normalizeDanAnyLiteInput(input, options.filename || '');
-      if (normalized === null) return [];
-      importInput = typeof normalized === 'string' ? new TextEncoder().encode(normalized) : normalized;
+      importInput = typeof normalized === 'string'
+        ? new TextEncoder().encode(normalized)
+        : normalized || input;
     }
     records = lite.import(importInput, adapterId);
   }
@@ -932,6 +933,9 @@ export async function importSourceDanAny(adapterId, input, options = {}) {
     postProcess,
   } = options;
 
+  const payload = typeof input === 'string' || input instanceof Uint8Array
+    ? input
+    : JSON.stringify(input);
   const estimatedCommentCount = estimateDanAnyCommentCount(input, options);
   if (estimatedCommentCount !== null && !canFitDanAnyFullTask(estimatedCommentCount)) {
     if (mode === 'full') {
@@ -939,19 +943,22 @@ export async function importSourceDanAny(adapterId, input, options = {}) {
       throw new Error(`Full dan-any import exceeds the available heap budget (${estimatedCommentCount} comments)`);
     }
     log('warn', `[system] [dan-any] Full 导入预估超出当前 V8 堆预算，回退 Lite (${estimatedCommentCount} 条)`);
-    return importSourceDanAnyLite(adapterId, input, options);
+    return importSourceDanAnyLite(adapterId, payload, options);
   }
-  const payload = typeof input === 'string' || input instanceof Uint8Array
-    ? input
-    : JSON.stringify(input);
-  if (typeof payload === 'string' && !payload.trim()) return [];
-  if (payload instanceof Uint8Array && payload.length === 0) return [];
+  let importInput = payload;
+  if (importInput instanceof Uint8Array) {
+    const codecHint = detectDanAnyCodecHint(importInput, options.filename || '');
+    if (codecHint) {
+      const normalized = await decompressDanAnyBytes(importInput, { filename: options.filename || '', codecHint });
+      if (normalized) importInput = normalized;
+    }
+  }
 
   const runtime = await getRuntime();
   const { pkg, client, timelinePb, weightFormulaPb } = runtime;
   await runtime.ensureAdapter(adapterId);
 
-  let bundleBytes = await client.importBytes(payload, adapterId);
+  let bundleBytes = await client.importBytes(importInput, adapterId);
   const steps = [];
   const downgradeStep = await buildNativeDowngradeStep(runtime, bundleBytes);
   if (downgradeStep) steps.push(downgradeStep);
@@ -1061,20 +1068,22 @@ function looksLikeUtf16(bytes, littleEndian) {
   return asciiText >= 4 && asciiText * 4 >= pairs && asciiText > lowNul * 2;
 }
 
-/** 通过 dan-any NormalizeInput ABI 解压弹幕流（gzip / zlib / deflate / brotli）。 */
+/** 通过 dan-any NormalizeInput ABI 解压弹幕流；brotli / raw deflate 需提供 filename 或 codecHint。 */
 export async function decompressDanAnyBytes(input, { filename = '', codecHint = '' } = {}) {
   if (!(input instanceof Uint8Array) || input.length === 0) return null;
   try {
     const runtime = await getRuntime();
     const { pkg, client } = runtime;
-    const codec = codecHint ? pkg.parser.Codec[String(codecHint).toUpperCase()] : undefined;
+    const codecNames = pkg.parser.Codec;
+    const resolvedCodec = typeof codecHint === 'string' ? codecNames[codecHint.toUpperCase()] : undefined;
+    const codec = typeof resolvedCodec === 'number' && resolvedCodec !== codecNames.UNKNOWN ? resolvedCodec : undefined;
     const request = pkg.create(pkg.RequestSchema, {
       payload: {
         case: 'normalizeInput',
         value: pkg.create(pkg.NormalizeInputRequestSchema, {
           data: input,
           filename,
-          codecHint: codec !== undefined && codec !== pkg.parser.Codec.UNKNOWN ? codec : undefined,
+          codecHint: codec,
           decodeTextEncoding: false,
         }),
       },
@@ -1089,17 +1098,21 @@ export async function decompressDanAnyBytes(input, { filename = '', codecHint = 
   }
 }
 
+function detectDanAnyCodecHint(bytes, filename = '') {
+  if (bytes.length >= 2 && bytes[0] === 0x1F && bytes[1] === 0x8B) return 'GZIP';
+  if (bytes.length >= 2 && bytes[0] === 0x78 && [0x01, 0x5E, 0x9C, 0xDA].includes(bytes[1])) return 'ZLIB';
+  if (filename.toLowerCase().endsWith('.br')) return 'BROTLI';
+  return '';
+}
+
 async function normalizeDanAnyLiteInput(input, filename = '') {
+  if (/\.(?:ass|ssa)$/i.test(filename)) return null;
   let bytes = input instanceof Uint8Array ? input : Buffer.from(String(input), 'utf8');
   if (input instanceof Uint8Array) {
-    let codecHint = '';
-    if (bytes.length >= 2 && bytes[0] === 0x1F && bytes[1] === 0x8B) codecHint = 'GZIP';
-    else if (bytes.length >= 2 && bytes[0] === 0x78 && [0x01, 0x5E, 0x9C, 0xDA].includes(bytes[1])) codecHint = 'ZLIB';
-    else if (filename.toLowerCase().endsWith('.br') || (bytes.length >= 1 && (bytes[0] & 0x0F) === 0x0B)) codecHint = 'BROTLI';
+    const codecHint = detectDanAnyCodecHint(bytes, filename);
     if (codecHint) {
       const normalized = await decompressDanAnyBytes(bytes, { filename, codecHint });
-      if (!normalized) return null;
-      bytes = normalized;
+      if (normalized) bytes = normalized;
     }
   }
   if (bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF) return bytes.subarray(3);

@@ -134,3 +134,86 @@ test('xigua 弹幕请求携带官方移动 Referer', async () => {
   assert.equal(items.length, 1);
   assert.equal(headers.referer, 'https://m.ixigua.com/');
 });
+
+function mockBinaryResponse(bytes) {
+  const body = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  return {
+    ok: true,
+    status: 200,
+    url: '',
+    headers: new Headers({ 'content-type': 'application/octet-stream' }),
+    arrayBuffer: async () => body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength),
+    text: async () => '',
+  };
+}
+
+test('youku APK 通道返回 code=-1 时按数据结果回退到 CDN 通道', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'youku:apk,cdn,web' });
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    const target = String(url);
+    calls.push(target);
+    if (target.includes('openapi.youku.com/v2/videos/show.json')) {
+      return mockResponse({ title: '测试', duration: 70 });
+    }
+    if (target.includes('log.mmstat.com')) {
+      return mockResponse('', { etag: '"maQrIwQESUACASdE0z2p2AgV"' });
+    }
+    if (target.includes('mtop.com.youku.aplatform.weakget')) {
+      return mockResponse({}, { 'set-cookie': '_m_h5_tk=token123_456;Path=/;_m_h5_tk_enc=enc123;Path=/' });
+    }
+    if (target.includes('mopen.youku.danmu.list')) {
+      return mockResponse({ data: { result: JSON.stringify({ code: '-1', message: 'fail' }) } });
+    }
+    if (target.includes('mtop.youku.danmu.common.refreshAccessToken')) {
+      return mockResponse({ data: { result: JSON.stringify({ listUrl: 'https://cdn.youku.test/danmu?token=x' }) } });
+    }
+    if (target.includes('cdn.youku.test/danmu')) {
+      return mockResponse({ code: 1, data: { list: [{ playat: 1000, content: 'CDN弹幕' }] } });
+    }
+    throw new Error(`unexpected fetch: ${target}`);
+  };
+  const contents = await withMockFetch(fetchImpl, () =>
+    new YoukuSource().getEpisodeDanmu('https://v.youku.com/v_show/id_XNjQ3ODMyNjU3Mg==.html')
+  );
+  assert.equal(contents.length, 2);
+  assert.equal(contents[0].content, 'CDN弹幕');
+  assert.ok(calls.some(target => target.includes('refreshAccessToken')));
+});
+
+test('xigua 配置 backup 优先时先请求备用主机', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'xigua:backup,main' });
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(String(url));
+    return mockJsonResponse({ data: [{ danmaku_id: '1', offset_time: '1000', text: '测试' }] }, String(url));
+  };
+  const items = await withMockFetch(fetchImpl, () => new XiguaSource().getEpisodeSegmentDanmu({
+    url: 'https://api.ixigua.com/vapp/danmaku/list/v1/?item_id=1',
+  }));
+  assert.equal(items.length, 1);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /^https:\/\/api3-normal-c-hl\.ixigua\.com\/vapp\/danmaku\/list\/v1\//);
+});
+
+test('bilibili app 弹幕通道使用 BILIBILI_ACCESS_KEY 而非从 Cookie 猜测', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'bilibili:app', BILIBILI_ACCESS_KEY: 'access123', BILIBILI_COOKIE: 'bili_jct=0123456789abcdef0123456789abcdef' });
+  const source = new BilibiliSource();
+  source._extractVideoInfo = async () => ({ cid: '123', aid: '456', duration: 70 });
+  const calls = [];
+  const fetchImpl = async (url) => {
+    const target = String(url);
+    calls.push(target);
+    if (target.includes('/x/v2/dm/web/view')) {
+      return mockBinaryResponse(new Uint8Array(0));
+    }
+    throw new Error(`unexpected fetch: ${target}`);
+  };
+  const segments = await withMockFetch(fetchImpl, () =>
+    source.getEpisodeDanmuSegments('https://www.bilibili.com/video/BV1xx411c7mD')
+  );
+  assert.equal(segments.segmentList.length, 1);
+  assert.match(segments.segmentList[0].url, /\/x\/v2\/dm\/list\/seg\.so\?/);
+  assert.match(segments.segmentList[0].url, /access_key=access123/);
+  assert.doesNotMatch(segments.segmentList[0].url, /0123456789abcdef/);
+});

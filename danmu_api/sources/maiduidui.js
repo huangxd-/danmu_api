@@ -556,9 +556,19 @@ class MaiduiduiSource extends BaseSource {
       return [];
     }
 
-    printFirst200Chars(allComments);
+    // 60 秒桶窗口 [times-4, times+55] 存在 4 秒重叠，按 uuid 去重
+    const seenUuid = new Set();
+    const deduped = allComments.filter(item => {
+      const key = item?.uuid;
+      if (key === undefined || key === null || key === "") return true;
+      if (seenUuid.has(key)) return false;
+      seenUuid.add(key);
+      return true;
+    });
 
-    return allComments;
+    printFirst200Chars(deduped);
+
+    return deduped;
   }
 
   async getEpisodeDanmuSegments(id) {

@@ -971,7 +971,7 @@ export default class RenrenSource extends BaseSource {
    * 详情获取 (网页端降级)
    */
   async getWebDramaDetailFallback(dramaId, diagnostics = null, signal) {
-    const url = `https://${this.API_CONFIG.WEB_HOST}/m-station/drama/page`;
+    const url = `https://${this.getWebHosts().api}/m-station/drama/page`;
     const params = { hsdrOpen: 0, isAgeLimit: 0, dramaId: String(dramaId), hevcOpen: 1 };
 
     try {

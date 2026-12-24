@@ -8,7 +8,9 @@ import { generateValidStartDate } from "../utils/time-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { globals } from '../configs/globals.js';
 import { SegmentListResponse } from '../models/dandan-model.js';
-import { runChannelFallback } from '../utils/source-channels.js';
+import { resolveSourceChannels, runChannelFallback } from '../utils/source-channels.js';
+
+const iqiyiSegmentContext = new WeakMap();
 
 // =====================
 // 获取爱奇艺弹幕
@@ -1021,55 +1023,39 @@ export default class IqiyiSource extends BaseSource {
 
     const paddedTvid = `0000${tvid}`;
     const bulletPath = `${paddedTvid.slice(-4, -2)}/${paddedTvid.slice(-2)}`;
-
-    const buildBrSegments = () => {
-      const segmentDuration = 60;
-      const page = Math.ceil(duration / segmentDuration);
-      log("info", `[iqiyi] 弹幕分段数量: ${page}`);
-      const segmentList = [];
-      for (let i = 0; i < page; i++) {
-        const pageNo = i + 1;
-        const sign = md5(`${tvid}_${segmentDuration}_${pageNo}cbzuw1259a`).slice(-8);
-        segmentList.push({
-          type: "qiyi",
-          channel: "br",
-          segment_start: i * segmentDuration,
-          segment_end: Math.min((i + 1) * segmentDuration, duration),
-          url: `https://cmts.iqiyi.com/bullet/${bulletPath}/${tvid}_${segmentDuration}_${pageNo}_${sign}.br`,
-        });
-      }
-      return new SegmentListResponse({ type: "qiyi", duration, segmentList });
+    const segmentBuilders = {
+      br: { duration: 60 },
+      z: { duration: 300 },
     };
-
-    const buildZSegments = () => {
-      const segmentDuration = 300;
-      const page = Math.ceil(duration / segmentDuration);
-      const segmentList = [];
-      for (let i = 0; i < page; i++) {
-        const pageNo = i + 1;
-        segmentList.push({
-          type: "qiyi",
-          channel: "z",
-          segment_start: i * segmentDuration,
-          segment_end: Math.min((i + 1) * segmentDuration, duration),
-          url: `https://cmts.iqiyi.com/bullet/${bulletPath}/${tvid}_${segmentDuration}_${pageNo}.z`,
-        });
-      }
-      return new SegmentListResponse({ type: "qiyi", duration, segmentList });
-    };
-
-    const { result } = await runChannelFallback("iqiyi", {
-      br: buildBrSegments,
-      z: buildZSegments,
-    }, `tvid=${tvid}`);
-
-    return result || new SegmentListResponse({ type: "qiyi", segmentList: [] });
+    const primaryChannel = resolveSourceChannels("iqiyi").find(channel => segmentBuilders[channel]) || "br";
+    const segmentDuration = segmentBuilders[primaryChannel].duration;
+    const page = Math.ceil(duration / segmentDuration);
+    log("info", `[iqiyi] 弹幕分段数量: ${page}`);
+    const segmentList = [];
+    for (let i = 0; i < page; i++) {
+      const pageNo = i + 1;
+      const url = primaryChannel === "z"
+        ? `https://cmts.iqiyi.com/bullet/${bulletPath}/${tvid}_300_${pageNo}.z`
+        : `https://cmts.iqiyi.com/bullet/${bulletPath}/${tvid}_60_${pageNo}_${md5(`${tvid}_60_${pageNo}cbzuw1259a`).slice(-8)}.br`;
+      const segment = {
+        type: "qiyi",
+        channel: primaryChannel,
+        segment_start: i * segmentDuration,
+        segment_end: Math.min((i + 1) * segmentDuration, duration),
+        url,
+      };
+      iqiyiSegmentContext.set(segment, { tvid, bulletPath, duration });
+      segmentList.push(segment);
+    }
+    return new SegmentListResponse({ type: "qiyi", duration, segmentList });
   }
 
   async getEpisodeSegmentDanmu(segment, options = {}) {
-    try {
-      const isZlib = segment.channel === "z" || String(segment.url || "").endsWith(".z");
-      const response = await httpGet(segment.url, {
+   try {
+    const ctx = iqiyiSegmentContext.get(segment);
+    const fetchAndParse = async (channel, url) => {
+      const isZlib = channel === "z" || String(url || "").endsWith(".z");
+      const response = await httpGet(url, {
         headers: {
           "Accept-Encoding": isZlib ? "identity" : "br",
           "Content-Type": "application/octet-stream",
@@ -1080,53 +1066,79 @@ export default class IqiyiSource extends BaseSource {
         retries: 1,
       });
 
-      if (!response || response.status === 404 || !response.data) {
-        return [];
-      }
+      if (!response || response.status === 404 || !response.data) return [];
 
       const compressed = base64ToBytes(response.data);
-      let payload = await decompressDanAnyBytes(compressed, { filename: segment.url });
+      let payload = await decompressDanAnyBytes(compressed, { filename: url });
       if (!payload) {
-        if (globalThis.__FORWARD_WIDGET__ !== true) return [];
+        if (globalThis.__FORWARD_WIDGET__ !== true || isZlib) return [];
         payload = await this._decompressBrotli(compressed);
       }
-      const isXml = payload[0] === 60;
-      const xmlText = isXml ? utf8BytesToString(payload) : null;
+      return await this.parseIqiyiPayload(payload);
+    };
 
-      try {
-        const parsed = await importSourceDanAny(
-          isXml ? 'dan_any.adapter.iqiyi-xml' : 'dan_any.adapter.iqiyi-pb',
-          payload,
-          {
-            extractLikes: true,
-            preserveGradient: true,
-            rawRecordMapper: ({ time, mode, color, text, like, colorV2 }) => ({
-              content: text,
-              showTime: String(time),
-              color: color.toString(16).padStart(6, '0'),
-              ct: mode,
-              like: like ?? 0,
-              ...(colorV2 ? { color_v2: colorV2 } : {}),
-            }),
-          },
-        );
-        if (parsed !== null && (parsed.length > 0 || !isXml || !xmlText.includes('<content>'))) {
-          return parsed;
-        }
-      } catch (error) {
-        log("warn", `[iqiyi] dan-any ${isXml ? 'iqiyi-xml' : 'iqiyi-pb'} 解析失败，回退内置解析: ${error?.message || error}`);
-      }
-
-      if (isXml) {
-        return this._parseIqiyiXmlDanmu(xmlText);
-      }
-
-      return this._parseIqiyiProtoDanmu(payload);
-    } catch (error) {
-      log("error", "[iqiyi] 请求分片弹幕失败:", error);
-      if (options.throwOnError) throw error;
-      return []; // 分片接口保持吞异常返回空数组；整集路径传 throwOnError 以便统计失败分片
+    if (!ctx) {
+      const inferred = segment.channel || (String(segment.url || "").endsWith(".z") ? "z" : "br");
+      return await fetchAndParse(inferred, segment.url);
     }
+
+    const startSec = Number(segment.segment_start) || 0;
+    const buildUrl = (channel) => {
+      if (channel === "z") {
+        const pageNo = Math.floor(startSec / 300) + 1;
+        return `https://cmts.iqiyi.com/bullet/${ctx.bulletPath}/${ctx.tvid}_300_${pageNo}.z`;
+      }
+      const pageNo = Math.floor(startSec / 60) + 1;
+      return `https://cmts.iqiyi.com/bullet/${ctx.bulletPath}/${ctx.tvid}_60_${pageNo}_${md5(`${ctx.tvid}_60_${pageNo}cbzuw1259a`).slice(-8)}.br`;
+    };
+    const { result } = await runChannelFallback("iqiyi", {
+      br: () => fetchAndParse("br", buildUrl("br")),
+      z: async () => {
+        if (segment.channel !== "z" && startSec % 300 !== 0) return [];
+        return await fetchAndParse("z", buildUrl("z"));
+      },
+    }, { label: `tvid=${ctx.tvid} start=${startSec}`, throwOnError: !!options.throwOnError });
+    return result || [];
+   } catch (error) {
+    log("error", "[iqiyi] 请求分片弹幕失败:", error);
+    if (options.throwOnError) throw error;
+    return [];
+   }
+  }
+
+  async parseIqiyiPayload(payload) {
+    const isXml = payload[0] === 60;
+    const xmlText = isXml ? utf8BytesToString(payload) : null;
+
+    try {
+      const parsed = await importSourceDanAny(
+        isXml ? 'dan_any.adapter.iqiyi-xml' : 'dan_any.adapter.iqiyi-pb',
+        payload,
+        {
+          extractLikes: true,
+          preserveGradient: true,
+          rawRecordMapper: ({ time, mode, color, text, like, colorV2 }) => ({
+            content: text,
+            showTime: String(time),
+            color: color.toString(16).padStart(6, '0'),
+            ct: mode,
+            like: like ?? 0,
+            ...(colorV2 ? { color_v2: colorV2 } : {}),
+          }),
+        },
+      );
+      if (parsed !== null && (parsed.length > 0 || !isXml || !xmlText.includes('<content>'))) {
+        return parsed;
+      }
+    } catch (error) {
+      log("warn", `[iqiyi] dan-any ${isXml ? 'iqiyi-xml' : 'iqiyi-pb'} 解析失败，回退内置解析: ${error?.message || error}`);
+    }
+
+    if (isXml) {
+      return this._parseIqiyiXmlDanmu(xmlText);
+    }
+
+    return this._parseIqiyiProtoDanmu(payload);
   }
 
   async _decompressBrotli(bytes) {

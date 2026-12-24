@@ -344,3 +344,19 @@ test('maiduidui web search feeds existing APP detail and barrage requests withou
   assert.equal(results[0].m, '测试弹幕');
   assert.match(results[0].p, /^2\.00,1,16777215,\[maiduidui\]$/);
 });
+
+test('maiduidui 分片结果按 uuid 去重，消除 60 秒桶的 4 秒重叠', async () => {
+  Globals.init({});
+  const source = new MaiduiduiSource();
+  source.getEpisodeDanmuSegments = async () => ({
+    segmentList: [
+      { segment_start: 0, segment_end: 60 },
+      { segment_start: 60, segment_end: 120 },
+    ],
+  });
+  source.getEpisodeSegmentDanmu = async (segment) => segment.segment_start === 0
+    ? [{ uuid: 1, times: 56, content: 'A' }, { uuid: 2, times: 58, content: 'B' }]
+    : [{ uuid: 2, times: 58, content: 'B' }, { uuid: 3, times: 61, content: 'C' }];
+  const comments = await source.getEpisodeDanmu('https://www.mddcloud.com.cn/video/abc.html?uuid=def');
+  assert.deepEqual(comments.map(item => item.uuid), [1, 2, 3]);
+});

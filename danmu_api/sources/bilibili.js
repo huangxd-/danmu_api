@@ -13,7 +13,9 @@ import { SegmentListResponse } from '../models/dandan-model.js';
 import { simplized } from "../utils/zh-util.js";
 import { getTmdbJaOriginalTitle, smartTitleReplace } from "../utils/tmdb-util.js";
 import { searchBangumiData } from '../utils/bangumi-data-util.js';
-import { runChannelFallback } from '../utils/source-channels.js';
+import { resolveSourceChannels, runChannelFallback } from '../utils/source-channels.js';
+
+const bilibiliSegmentContext = new WeakMap();
 
 const BILIBILI_WEB_REFERER = 'https://www.bilibili.com/';
 const BILIBILI_CREATOR_ORIGIN = 'https://member.bilibili.com';
@@ -1206,6 +1208,19 @@ export default class BilibiliSource extends BaseSource {
         if (stop) break;
     }
 
+    if (contents.length === 0) {
+      const ctx = segmentList.map(segment => bilibiliSegmentContext.get(segment)).find(Boolean);
+      const channels = resolveSourceChannels('bilibili');
+      if (ctx?.cid && channels.includes('creator') && segmentList[0]?.channel !== 'creator') {
+        try {
+          const creatorItems = await this.fetchCreatorDanmu(ctx.cid);
+          if (creatorItems.length > 0) return creatorItems;
+        } catch (error) {
+          log("warn", `[bilibili] creator 通道回退失败: ${error?.message || error}`);
+        }
+      }
+    }
+
     return contents;
   }
 
@@ -1270,7 +1285,7 @@ export default class BilibiliSource extends BaseSource {
     const { cid, aid, duration } = videoInfo;
     log("info", `[bilibili] 视频信息: cid=${cid}, aid=${aid}, duration=${duration}`);
 
-    const accessKey = String(globals.bilibliCookie || '').match(/([0-9a-fA-F]{32})/)?.[1] || '';
+    const accessKey = String(globals.bilibiliAccessKey || '').trim();
 
     const fetchDmViewConfig = async () => {
       try {
@@ -1294,16 +1309,21 @@ export default class BilibiliSource extends BaseSource {
       return null;
     };
 
-    const buildSegments = (channel, segmentSize, maxLen, makeUrl) => {
+    const buildSegments = (channel, segmentSize, maxLen) => {
       const segmentList = [];
       for (let i = 0; i < maxLen; i += 1) {
-        segmentList.push({
+        const index = i + 1;
+        const segment = {
           type: "bilibili1",
           channel,
           segment_start: i * segmentSize,
-          segment_end: duration > 0 ? Math.min((i + 1) * segmentSize, duration) : (i + 1) * segmentSize,
-          url: makeUrl(i + 1),
-        });
+          segment_end: duration > 0 ? Math.min(index * segmentSize, duration) : index * segmentSize,
+          url: channel === "app"
+            ? `https://api.bilibili.com/x/v2/dm/list/seg.so?type=1&oid=${cid}${aid ? `&pid=${aid}` : ''}&segment_index=${index}&access_key=${accessKey}`
+            : `https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=${cid}${aid ? `&pid=${aid}` : ''}&segment_index=${index}`,
+        };
+        bilibiliSegmentContext.set(segment, { cid, aid, index });
+        segmentList.push(segment);
       }
       return new SegmentListResponse({
         type: "bilibili1",
@@ -1312,24 +1332,15 @@ export default class BilibiliSource extends BaseSource {
       });
     };
 
-    const buildWebSegments = async () => {
+    const buildMetaSegments = async (channel) => {
+      if (channel === "app" && !accessKey) {
+        return new SegmentListResponse({ type: "bilibili1", segmentList: [] });
+      }
       const view = await fetchDmViewConfig();
       const segmentSize = view?.segmentSize || 360;
       const maxLen = view?.total || (duration > 0 ? Math.ceil(duration / segmentSize) : 36);
-      log("info", `[bilibili] web 分段: segmentSize=${segmentSize}, maxLen=${maxLen}`);
-      return buildSegments("web", segmentSize, maxLen, index =>
-        `https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=${cid}${aid ? `&pid=${aid}` : ''}&segment_index=${index}`
-      );
-    };
-
-    const buildAppSegments = async () => {
-      if (!accessKey) return new SegmentListResponse({ type: "bilibili1", segmentList: [] });
-      const view = await fetchDmViewConfig();
-      const segmentSize = view?.segmentSize || 360;
-      const maxLen = view?.total || (duration > 0 ? Math.ceil(duration / segmentSize) : 36);
-      return buildSegments("app", segmentSize, maxLen, index =>
-        `https://api.bilibili.com/x/v2/dm/list/seg.so?type=1&oid=${cid}${aid ? `&pid=${aid}` : ''}&segment_index=${index}&access_key=${accessKey}`
-      );
+      log("info", `[bilibili] ${channel} 分段: segmentSize=${segmentSize}, maxLen=${maxLen}`);
+      return buildSegments(channel, segmentSize, maxLen);
     };
 
     const buildCreatorSegments = () => new SegmentListResponse({
@@ -1346,13 +1357,9 @@ export default class BilibiliSource extends BaseSource {
       }],
     });
 
-    const { result } = await runChannelFallback("bilibili", {
-      web: buildWebSegments,
-      app: buildAppSegments,
-      creator: buildCreatorSegments,
-    }, `cid=${cid}`);
-
-    return result || new SegmentListResponse({ type: "bilibili1", segmentList: [] });
+    const primaryChannel = resolveSourceChannels("bilibili")[0] || "web";
+    if (primaryChannel === "creator") return buildCreatorSegments();
+    return await buildMetaSegments(primaryChannel);
   }
 
   async fetchCreatorDanmu(cid) {
@@ -1402,72 +1409,88 @@ export default class BilibiliSource extends BaseSource {
    * 包含就地拦截元数据并进行时间轴平移与截取的能力
    */
   async getEpisodeSegmentDanmu(segment) {
-    try {
-      if (segment.channel === 'creator') {
-        return await this.fetchCreatorDanmu(segment.cid);
+    if (segment.channel === 'creator') {
+      return await this.fetchCreatorDanmu(segment.cid);
+    }
+
+    // 提取被附加到 URL hash 中的元数据
+    const urlObj = new URL(segment.url);
+    let combinePostProcess;
+    if (urlObj.hash && urlObj.hash.includes('combine_offset')) {
+      const hashParams = new URLSearchParams(urlObj.hash.substring(1));
+      const start = parseFloat(hashParams.get('combine_start')) || 0;
+      const end = parseFloat(hashParams.get('combine_end')) || 0;
+      const offset = parseFloat(hashParams.get('combine_offset')) || 0;
+      combinePostProcess = (items) => applyCombinedSegmentWindow(items, { start, end, offset });
+    }
+
+    const parsePayload = async (response) => {
+      if (!response?.data) return [];
+      let parsed = null;
+      try {
+        parsed = await importSourceDanAny('dan_any.adapter.bili-pb', base64ToBytes(response.data), {
+          extractLikes: true,
+          preserveGradient: true,
+          rawRecordMapper: ({ record, positionMs, mode, color, text, like, colorV2 }) => ({
+            id: record.id,
+            progress: positionMs,
+            mode,
+            color,
+            content: text,
+            like_num: like ?? 0,
+            ...(colorV2 ? { color_v2: colorV2 } : {}),
+          }),
+          postProcess: combinePostProcess,
+        });
+      } catch (error) {
+        log("warn", `[bilibili] dan-any bili-pb 解析失败，回退内置解析: ${error?.message || error}`);
       }
+      if (parsed !== null) return parsed;
+      const fallback = parseDanmakuBase64(response.data);
+      return combinePostProcess ? combinePostProcess(fallback) : fallback;
+    };
 
-      // 提取被附加到 URL hash 中的元数据
-      const urlObj = new URL(segment.url);
+    const ctx = bilibiliSegmentContext.get(segment);
+    if (!ctx) {
       const rawUrl = segment.url.split('#')[0];
-
       const response = await httpGet(rawUrl, {
         headers: {
-          "User-Agent": segment.channel === 'app'
-            ? "Mozilla/5.0 Android"
-            : "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
+          "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
           "Referer": BILIBILI_WEB_REFERER,
           "Cookie": globals.bilibliCookie
         },
         base64Data: true,
         retries: 1,
       });
-
-      // 读取 URL Hash 中注入的元数据，就地执行区间截取与无缝时间轴拼接
-      let combinePostProcess;
-      if (urlObj.hash && urlObj.hash.includes('combine_offset')) {
-        const hashParams = new URLSearchParams(urlObj.hash.substring(1));
-        const start = parseFloat(hashParams.get('combine_start')) || 0;
-        const end = parseFloat(hashParams.get('combine_end')) || 0;
-        const offset = parseFloat(hashParams.get('combine_offset')) || 0;
-        combinePostProcess = (items) => applyCombinedSegmentWindow(items, { start, end, offset });
-      }
-
-      // 处理响应数据并返回 contents 格式的弹幕
-      let contents = [];
-      if (response && response.data) {
-        let parsed = null;
-        try {
-          parsed = await importSourceDanAny('dan_any.adapter.bili-pb', base64ToBytes(response.data), {
-            extractLikes: true,
-            preserveGradient: true,
-            rawRecordMapper: ({ record, positionMs, mode, color, text, like, colorV2 }) => ({
-              id: record.id,
-              progress: positionMs,
-              mode,
-              color,
-              content: text,
-              like_num: like ?? 0,
-              ...(colorV2 ? { color_v2: colorV2 } : {}),
-            }),
-            postProcess: combinePostProcess,
-          });
-        } catch (error) {
-          log("warn", `[bilibili] dan-any bili-pb 解析失败，回退内置解析: ${error?.message || error}`);
-        }
-        if (parsed !== null) {
-          contents = parsed;
-        } else {
-          const fallback = parseDanmakuBase64(response.data);
-          contents = combinePostProcess ? combinePostProcess(fallback) : fallback;
-        }
-      }
-
-      return contents;
-    } catch (error) {
-      // 抛出错误以触发外层的熔断机制
-      throw error;
+      return await parsePayload(response);
     }
+
+    const accessKey = String(globals.bilibiliAccessKey || '').trim();
+    const buildUrl = (channel) => channel === 'app'
+      ? `https://api.bilibili.com/x/v2/dm/list/seg.so?type=1&oid=${ctx.cid}${ctx.aid ? `&pid=${ctx.aid}` : ''}&segment_index=${ctx.index}&access_key=${accessKey}`
+      : `https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=${ctx.cid}${ctx.aid ? `&pid=${ctx.aid}` : ''}&segment_index=${ctx.index}`;
+
+    const fetchChannel = (channel) => async () => {
+      if (channel === 'app' && !accessKey) return [];
+      const response = await httpGet(buildUrl(channel), {
+        headers: {
+          "User-Agent": channel === 'app'
+            ? "Mozilla/5.0 Android"
+            : "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
+          "Referer": BILIBILI_WEB_REFERER,
+          "Cookie": globals.bilibliCookie,
+        },
+        base64Data: true,
+        retries: 1,
+      });
+      return await parsePayload(response);
+    };
+
+    const { result } = await runChannelFallback("bilibili", {
+      web: fetchChannel("web"),
+      app: fetchChannel("app"),
+    }, { label: `cid=${ctx.cid} index=${ctx.index}`, throwOnError: true });
+    return result || [];
   }
 
   formatComments(comments) {

@@ -180,7 +180,7 @@ test('tencent getinfo 失败时保留分片列表并回退 duration=0', async ()
 
 // 并发与失败统计：用可控的 mock fetch 记录在飞请求数，验证分批逻辑
 async function runConcurrencyTest({ batchSize, concurrency, failIndex = -1, badShapeIndex = -1 }) {
-  Globals.init({ TENCENT_CONCURRENCY: String(concurrency) });
+  Globals.init({ TENCENT_CONCURRENCY: String(concurrency), SOURCE_CHANNELS: 'tencent:json' });
   const source = new TencentSource();
   let maxInFlight = 0;
   let inFlight = 0;
