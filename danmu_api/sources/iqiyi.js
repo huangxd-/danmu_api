@@ -2,8 +2,8 @@ import BaseSource from './base.js';
 import { log, recordProbeIncomplete } from "../utils/log-util.js";
 import { buildQueryString, httpGet} from "../utils/http-util.js";
 import { printFirst200Chars, titleMatches, normalizeTitleForMatch, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle, extractEpisodeNumberFromTitle, extractAnimeTitle, withDubVersionLabel, formatDubVersionTitle } from "../utils/common-util.js";
-import { md5, convertToAsciiSum, decodeHtmlEntities, base64ToBytes, decompressBrotli, decompressZlib, utf8BytesToString } from "../utils/codec-util.js";
-import { importSourceDanAny } from "../utils/dan-any.js";
+import { md5, convertToAsciiSum, decodeHtmlEntities, base64ToBytes, decompressBrotli, utf8BytesToString } from "../utils/codec-util.js";
+import { importSourceDanAny, decompressDanAnyBytes } from "../utils/dan-any.js";
 import { generateValidStartDate } from "../utils/time-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { globals } from '../configs/globals.js';
@@ -1085,7 +1085,11 @@ export default class IqiyiSource extends BaseSource {
       }
 
       const compressed = base64ToBytes(response.data);
-      const payload = isZlib ? await decompressZlib(compressed) : await this._decompressBrotli(compressed);
+      let payload = await decompressDanAnyBytes(compressed, { filename: segment.url });
+      if (!payload) {
+        if (globalThis.__FORWARD_WIDGET__ !== true) return [];
+        payload = await this._decompressBrotli(compressed);
+      }
       const isXml = payload[0] === 60;
       const xmlText = isXml ? utf8BytesToString(payload) : null;
 

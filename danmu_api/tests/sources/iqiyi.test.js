@@ -2,6 +2,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert';
+import { brotliCompressSync } from 'node:zlib';
 import IqiyiSource from '../../sources/iqiyi.js';
 import { Globals, globals } from '../../configs/globals.js';
 import { withMockFetch, mockJsonResponse, resetSearchState } from '../helpers/context.js';
@@ -584,8 +585,7 @@ test('iqiyi media id is converted to an entity id', () => {
 async function runIqiyiConcurrencyTest({ batchSize, concurrency, failIndex = -1 }) {
   Globals.init({ IQIYI_CONCURRENCY: String(concurrency) });
   const source = new IqiyiSource();
-  // brotli 解压需要真实压缩数据，用例里直接透传未压缩 payload，聚焦分批与失败统计
-  source._decompressBrotli = async (bytes) => bytes;
+  // 弹幕分片由 dan-any 解压，用例返回真实 Brotli 压缩数据
   let maxInFlight = 0;
   let inFlight = 0;
   const PLAYER_URL = `https://www.iqiyi.com/v_test_concurrency.html`;
@@ -613,7 +613,7 @@ async function runIqiyiConcurrencyTest({ batchSize, concurrency, failIndex = -1 
         }
         // 返回 XML 弹幕 payload（首字节为 '<'，命中 _parseIqiyiXmlDanmu）
         const xml = `<i><d><content>第${index}段弹幕</content><showTime>${index * 10}</showTime><color>ffffff</color><likeCount>1</likeCount></d></i>`;
-        const bytes = new TextEncoder().encode(xml);
+        const bytes = brotliCompressSync(Buffer.from(xml));
         return {
           ok: true,
           status: 200,

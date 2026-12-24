@@ -36,6 +36,7 @@ const optionalModules = {
     export async function replayDirectDanAnyCalls() { return null; }
     export async function parseDanAny() { return null; }
     export async function importSourceDanAny() { return null; }
+    export async function decompressDanAnyBytes() { return null; }
     export async function convertDanAny() { return null; }
   `,
   'danmu_api/utils/bangumi-data-util.js': `

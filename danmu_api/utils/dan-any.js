@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createRequire } from 'node:module';
-import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
 import { adapterCatalog, FORMAT_ALIASES } from '@dan-uni/dan-any/adapters/catalog';
 import { detectLiteSync, importLiteSync } from '@dan-uni/dan-any/lite/adapters/all';
 import {
@@ -842,7 +841,13 @@ async function importSourceDanAnyLite(adapterId, input, options) {
   if (isObjectInput) {
     records = lite.importObject(input, adapterId);
   } else {
-    records = lite.import(input, adapterId);
+    let importInput = input;
+    if (input instanceof Uint8Array) {
+      const normalized = await normalizeDanAnyLiteInput(input, options.filename || '');
+      if (normalized === null) return [];
+      importInput = typeof normalized === 'string' ? new TextEncoder().encode(normalized) : normalized;
+    }
+    records = lite.import(importInput, adapterId);
   }
 
   const adOffset = Number.isFinite(adDurationMs) && adDurationMs > 0 ? Math.trunc(adDurationMs) : 0;
@@ -1056,18 +1061,46 @@ function looksLikeUtf16(bytes, littleEndian) {
   return asciiText >= 4 && asciiText * 4 >= pairs && asciiText > lowNul * 2;
 }
 
-function normalizeDanAnyLiteInput(input, filename = '') {
-  let bytes = input instanceof Uint8Array ? input : Buffer.from(String(input), 'utf8');
+/** 通过 dan-any NormalizeInput ABI 解压弹幕流（gzip / zlib / deflate / brotli）。 */
+export async function decompressDanAnyBytes(input, { filename = '', codecHint = '' } = {}) {
+  if (!(input instanceof Uint8Array) || input.length === 0) return null;
   try {
-    if (bytes.length >= 2 && bytes[0] === 0x1F && bytes[1] === 0x8B) {
-      bytes = gunzipSync(bytes);
-    } else if (bytes.length >= 2 && bytes[0] === 0x78 && [0x01, 0x5E, 0x9C, 0xDA].includes(bytes[1])) {
-      bytes = inflateSync(bytes);
-    } else if (filename.toLowerCase().endsWith('.br') || (bytes.length >= 1 && (bytes[0] & 0x0F) === 0x0B)) {
-      bytes = brotliDecompressSync(bytes);
-    }
-  } catch {
+    const runtime = await getRuntime();
+    const { pkg, client } = runtime;
+    const codec = codecHint ? pkg.parser.Codec[String(codecHint).toUpperCase()] : undefined;
+    const request = pkg.create(pkg.RequestSchema, {
+      payload: {
+        case: 'normalizeInput',
+        value: pkg.create(pkg.NormalizeInputRequestSchema, {
+          data: input,
+          filename,
+          codecHint: codec !== undefined && codec !== pkg.parser.Codec.UNKNOWN ? codec : undefined,
+          decodeTextEncoding: false,
+        }),
+      },
+    });
+    const response = pkg.fromBinary(pkg.ResponseSchema, client.process(pkg.toBinary(pkg.RequestSchema, request)));
+    if (response?.payload?.case !== 'normalizeInput') return null;
+    const data = response.payload.value?.data;
+    return data instanceof Uint8Array && data.length > 0 ? data : null;
+  } catch (error) {
+    log('warn', `[system] [dan-any] 弹幕流解压失败: ${error?.message || error}`);
     return null;
+  }
+}
+
+async function normalizeDanAnyLiteInput(input, filename = '') {
+  let bytes = input instanceof Uint8Array ? input : Buffer.from(String(input), 'utf8');
+  if (input instanceof Uint8Array) {
+    let codecHint = '';
+    if (bytes.length >= 2 && bytes[0] === 0x1F && bytes[1] === 0x8B) codecHint = 'GZIP';
+    else if (bytes.length >= 2 && bytes[0] === 0x78 && [0x01, 0x5E, 0x9C, 0xDA].includes(bytes[1])) codecHint = 'ZLIB';
+    else if (filename.toLowerCase().endsWith('.br') || (bytes.length >= 1 && (bytes[0] & 0x0F) === 0x0B)) codecHint = 'BROTLI';
+    if (codecHint) {
+      const normalized = await decompressDanAnyBytes(bytes, { filename, codecHint });
+      if (!normalized) return null;
+      bytes = normalized;
+    }
   }
   if (bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF) return bytes.subarray(3);
   if (bytes.length >= 2 && bytes[0] === 0xFF && bytes[1] === 0xFE) return new TextDecoder('utf-16le').decode(bytes.subarray(2));
@@ -1083,7 +1116,7 @@ export async function parseDanAny(input, options = {}) {
     ...(filename ? { filename } : {}),
     ...(contentType ? { contentType } : {}),
   };
-  const liteInput = normalizeDanAnyLiteInput(input, filename);
+  const liteInput = await normalizeDanAnyLiteInput(input, filename);
   if (liteInput !== null) {
     try {
       const adapterId = detectLiteSync(liteInput, detectOpts);
@@ -1101,7 +1134,7 @@ export async function parseDanAny(input, options = {}) {
         }
         const entry = ADAPTER_BY_ID.get(adapterId);
         const format = entry ? entry.shortFormat : adapterId.replace(/^dan_any\.adapter\./, '');
-        return { adapterId, format, comments };
+        if (comments.length > 0) return { adapterId, format, comments };
       }
     } catch (error) {
       log('warn', `[system] [dan-any] Lite 解析失败，回退 Full: ${error?.message || error}`);
