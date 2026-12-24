@@ -760,6 +760,16 @@ export function decompressBrotli(bytes) {
   return output instanceof Uint8Array ? output : new Uint8Array(output);
 }
 
+// 旧版 zlib 弹幕分片解压（如爱奇艺 .z）。
+export async function decompressZlib(bytes) {
+  const input = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (typeof DecompressionStream === 'undefined') {
+    throw new Error('zlib decompression requires DecompressionStream');
+  }
+  const stream = new Blob([input]).stream().pipeThrough(new DecompressionStream('deflate'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
 // 自定义 Base64 解码函数
 function BufferBase64Decode(b64) {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=';

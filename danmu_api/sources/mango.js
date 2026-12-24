@@ -8,6 +8,7 @@ import { rgbToInt } from "../utils/danmu-util.js";
 import { md5, convertToAsciiSum } from "../utils/codec-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { SegmentListResponse } from '../models/dandan-model.js';
+import { runChannelFallback } from '../utils/source-channels.js';
 
 // =====================
 // 获取芒果TV弹幕
@@ -649,7 +650,8 @@ export default class MangoSource extends BaseSource {
     const time = data.data.info.time;
 
     let useNewApi = true;
-    try {
+    const buildWebSegments = async () => {
+      try {
       // 尝试使用新API（支持彩色弹幕）获取分段列表
       const ctlBarrageUrl = `${api_ctl_barrage}?version=8.1.39&abroad=0&uuid=&os=10.15.7&platform=0&mac=&vid=${vid}&pid=&cid=${cid}&ticket=`;
       const res = await httpGet(ctlBarrageUrl, {
@@ -687,6 +689,7 @@ export default class MangoSource extends BaseSource {
         for (let i = 0; i < totalSegments; i++) {
           segmentList.push({
             "type": "imgo",
+            "channel": "web",
             "segment_start": i * 60,  // 每段开始时间（秒）
             "segment_end": Math.min((i + 1) * 60, time_to_second(time)), // 每段结束时间（秒）
             "url": `https://${cdnList}/${cdnVersion}/${i}.json`  // 每段弹幕URL
@@ -705,6 +708,29 @@ export default class MangoSource extends BaseSource {
         "segmentList": []
       });
     }
+    };
+
+    const buildOpBarrageSegments = () => {
+      const totalSeconds = time_to_second(time);
+      const segmentList = [];
+      for (let i = 0; i < Math.ceil(totalSeconds / 60); i++) {
+        segmentList.push({
+          "type": "imgo",
+          "channel": "opbarrage",
+          "segment_start": i * 60,
+          "segment_end": Math.min((i + 1) * 60, totalSeconds),
+          "url": `https://galaxy.bz.mgtv.com/cdn/opbarrage?vid=${vid}&pid=&cid=${cid}&ticket=&time=${i * 60000}&allowedRC=1`,
+        });
+      }
+      return new SegmentListResponse({ "type": "imgo", "segmentList": segmentList });
+    };
+
+    const { result } = await runChannelFallback("mango", {
+      web: buildWebSegments,
+      opbarrage: buildOpBarrageSegments,
+    }, `cid=${cid}&vid=${vid}`);
+
+    return result || new SegmentListResponse({ "type": "imgo", "segmentList": [] });
   }
 
   async getEpisodeSegmentDanmu(segment) {
@@ -712,6 +738,7 @@ export default class MangoSource extends BaseSource {
       const response = await httpGet(segment.url, {
         headers: {
           "Content-Type": "application/json",
+          "Referer": "https://www.mgtv.com/",
           "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
         },
         retries: 1,

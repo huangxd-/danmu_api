@@ -343,7 +343,7 @@ export class SegmentListResponse {
 // 数据模型：Segment
 // =====================
 export class Segment {
-  constructor({ type, segment_start, segment_end, url, data, _m_h5_tk, _m_h5_tk_enc } = {}) {
+  constructor({ type, segment_start, segment_end, url, data, _m_h5_tk, _m_h5_tk_enc, channel, cid, aid } = {}) {
     // 必需字段验证
     validateType(type, "string", "type");
     validateType(segment_start, "number", "segment_start");
@@ -354,9 +354,12 @@ export class Segment {
     if (data !== undefined) validateType(data, "string", "data");
     if (_m_h5_tk !== undefined) validateType(_m_h5_tk, "string", "_m_h5_tk");
     if (_m_h5_tk_enc !== undefined) validateType(_m_h5_tk_enc, "string", "_m_h5_tk_enc");
+    if (channel !== undefined) validateType(channel, "string", "channel");
+    if (cid !== undefined && cid !== null) validateType(cid, "string", "cid");
+    if (aid !== undefined && aid !== null) validateType(aid, "string", "aid");
 
     // 直接解构并赋值给 this
-    Object.assign(this, { type, segment_start, segment_end, url, data, _m_h5_tk, _m_h5_tk_enc });
+    Object.assign(this, { type, segment_start, segment_end, url, data, _m_h5_tk, _m_h5_tk_enc, channel, cid, aid });
   }
 
   // ---- 静态方法：从 JSON 创建 Segment 对象 ----

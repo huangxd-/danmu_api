@@ -7,6 +7,7 @@ import { generateValidStartDate } from "../utils/time-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { titleMatches, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle } from "../utils/common-util.js";
 import { SegmentListResponse } from '../models/dandan-model.js';
+import { resolveSourceChannels } from '../utils/source-channels.js';
 
 // =====================
 // 获取人人视频弹幕
@@ -111,10 +112,18 @@ export default class RenrenSource extends BaseSource {
     WIN_USER_AGENT: 'Boost.Beast/351',
     WIN_CLIENT_TYPE: 'win_rrsp_gw',
 
-    // 网页版/旧版接口特征配置 (终极降级备用)
-    WEB_HOST: "api.rrmj.plus",
-    WEB_DANMU_HOST: "static-dm.rrmj.plus"
+    // 当前官方 Web 入口（m.rrmj.plus → mh.yichengwlkj.com/pc）
+    WEB_HOST: "api.yichengwlkj.com",
+    WEB_DANMU_HOST: "static-dm.yichengwlkj.com"
   };
+
+  getWebHosts() {
+    const channels = resolveSourceChannels('renren');
+    if (channels.includes('legacy') && !channels.includes('web')) {
+      return { api: "api.rrmj.plus", danmu: "static-dm.rrmj.plus" };
+    }
+    return { api: this.API_CONFIG.WEB_HOST, danmu: this.API_CONFIG.WEB_DANMU_HOST };
+  }
 
   // =====================
   // 2. 身份指纹与轮换管控
@@ -595,7 +604,7 @@ export default class RenrenSource extends BaseSource {
    */
   async performNetworkSearch(keyword, { lockRef = null, lastRequestTimeRef = { value: 0 }, minInterval = 500, signal } = {}) {
     try {
-      const url = `https://${this.API_CONFIG.WEB_HOST}/m-station/search/drama`;
+      const url = `https://${this.getWebHosts().api}/m-station/search/drama`;
       const params = { 
         keywords: keyword, 
         size: 20, 
@@ -1398,7 +1407,7 @@ export default class RenrenSource extends BaseSource {
       referer: "https://rrsp.com.cn/",
     };
 
-    const url = `https://${this.API_CONFIG.WEB_DANMU_HOST}/v1/produce/danmu/EPISODE/${realEpisodeId}`;
+    const url = `https://${this.getWebHosts().danmu}/v1/produce/danmu/EPISODE/${realEpisodeId}`;
     const headers = {
       "Accept": "application/json",
       "User-Agent": ClientProfile.user_agent,

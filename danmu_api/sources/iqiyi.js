@@ -2,12 +2,13 @@ import BaseSource from './base.js';
 import { log, recordProbeIncomplete } from "../utils/log-util.js";
 import { buildQueryString, httpGet} from "../utils/http-util.js";
 import { printFirst200Chars, titleMatches, normalizeTitleForMatch, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle, extractEpisodeNumberFromTitle, extractAnimeTitle, withDubVersionLabel, formatDubVersionTitle } from "../utils/common-util.js";
-import { md5, convertToAsciiSum, decodeHtmlEntities, base64ToBytes, decompressBrotli, utf8BytesToString } from "../utils/codec-util.js";
+import { md5, convertToAsciiSum, decodeHtmlEntities, base64ToBytes, decompressBrotli, decompressZlib, utf8BytesToString } from "../utils/codec-util.js";
 import { importSourceDanAny } from "../utils/dan-any.js";
 import { generateValidStartDate } from "../utils/time-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { globals } from '../configs/globals.js';
 import { SegmentListResponse } from '../models/dandan-model.js';
+import { runChannelFallback } from '../utils/source-channels.js';
 
 // =====================
 // 获取爱奇艺弹幕
@@ -1018,39 +1019,59 @@ export default class IqiyiSource extends BaseSource {
       });
     }
 
-    // 当前爱奇艺弹幕分片按 60 秒切片，并使用 md5 后缀校验。
-    const segmentDuration = 60;
-    const page = Math.ceil(duration / segmentDuration);
-    log("info", `[iqiyi] 弹幕分段数量: ${page}`);
-
-    // 构建分段列表
-    const segmentList = [];
     const paddedTvid = `0000${tvid}`;
     const bulletPath = `${paddedTvid.slice(-4, -2)}/${paddedTvid.slice(-2)}`;
-    for (let i = 0; i < page; i++) {
-      const pageNo = i + 1;
-      const sign = md5(`${tvid}_${segmentDuration}_${pageNo}cbzuw1259a`).slice(-8);
-      const api_url = `https://cmts.iqiyi.com/bullet/${bulletPath}/${tvid}_${segmentDuration}_${pageNo}_${sign}.br`;
-      segmentList.push({
-        "type": "qiyi",
-        "segment_start": i * segmentDuration,
-        "segment_end": Math.min((i + 1) * segmentDuration, duration),
-        "url": api_url
-      });
-    }
 
-    return new SegmentListResponse({
-      "type": "qiyi",
-      "duration": duration,
-      "segmentList": segmentList
-    });
+    const buildBrSegments = () => {
+      const segmentDuration = 60;
+      const page = Math.ceil(duration / segmentDuration);
+      log("info", `[iqiyi] 弹幕分段数量: ${page}`);
+      const segmentList = [];
+      for (let i = 0; i < page; i++) {
+        const pageNo = i + 1;
+        const sign = md5(`${tvid}_${segmentDuration}_${pageNo}cbzuw1259a`).slice(-8);
+        segmentList.push({
+          type: "qiyi",
+          channel: "br",
+          segment_start: i * segmentDuration,
+          segment_end: Math.min((i + 1) * segmentDuration, duration),
+          url: `https://cmts.iqiyi.com/bullet/${bulletPath}/${tvid}_${segmentDuration}_${pageNo}_${sign}.br`,
+        });
+      }
+      return new SegmentListResponse({ type: "qiyi", duration, segmentList });
+    };
+
+    const buildZSegments = () => {
+      const segmentDuration = 300;
+      const page = Math.ceil(duration / segmentDuration);
+      const segmentList = [];
+      for (let i = 0; i < page; i++) {
+        const pageNo = i + 1;
+        segmentList.push({
+          type: "qiyi",
+          channel: "z",
+          segment_start: i * segmentDuration,
+          segment_end: Math.min((i + 1) * segmentDuration, duration),
+          url: `https://cmts.iqiyi.com/bullet/${bulletPath}/${tvid}_${segmentDuration}_${pageNo}.z`,
+        });
+      }
+      return new SegmentListResponse({ type: "qiyi", duration, segmentList });
+    };
+
+    const { result } = await runChannelFallback("iqiyi", {
+      br: buildBrSegments,
+      z: buildZSegments,
+    }, `tvid=${tvid}`);
+
+    return result || new SegmentListResponse({ type: "qiyi", segmentList: [] });
   }
 
   async getEpisodeSegmentDanmu(segment, options = {}) {
     try {
+      const isZlib = segment.channel === "z" || String(segment.url || "").endsWith(".z");
       const response = await httpGet(segment.url, {
         headers: {
-          "Accept-Encoding": "br",
+          "Accept-Encoding": isZlib ? "identity" : "br",
           "Content-Type": "application/octet-stream",
           "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
         },
@@ -1064,7 +1085,7 @@ export default class IqiyiSource extends BaseSource {
       }
 
       const compressed = base64ToBytes(response.data);
-      const payload = await this._decompressBrotli(compressed);
+      const payload = isZlib ? await decompressZlib(compressed) : await this._decompressBrotli(compressed);
       const isXml = payload[0] === 60;
       const xmlText = isXml ? utf8BytesToString(payload) : null;
 

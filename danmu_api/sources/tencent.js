@@ -2,11 +2,13 @@ import BaseSource from './base.js';
 import { globals } from '../configs/globals.js';
 import { log } from "../utils/log-util.js";
 import { httpGet, httpPost } from "../utils/http-util.js";
-import { convertToAsciiSum } from "../utils/codec-util.js";
+import { convertToAsciiSum, base64ToBytes } from "../utils/codec-util.js";
 import { generateValidStartDate } from "../utils/time-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { printFirst200Chars, titleMatches, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle, normalizeTitleForMatch, withDubVersionLabel, stripDubVersionLabel, formatDubVersionTitle } from "../utils/common-util.js";
 import { SegmentListResponse } from '../models/dandan-model.js';
+import { runChannelFallback } from '../utils/source-channels.js';
+import { importSourceDanAny } from '../utils/dan-any.js';
 
 // =====================
 // 获取腾讯视频弹幕
@@ -886,15 +888,16 @@ export default class TencentSource extends BaseSource {
     // 弹幕 API 基础地址
     const api_danmaku_base = "https://dm.video.qq.com/barrage/base/";
     const api_danmaku_segment = "https://dm.video.qq.com/barrage/segment/";
+    const api_danmaku_app_segment = "https://dm.video.qq.com/barrage/app/segment/";
 
     let vid = this.extractVid(id);
-
     log("info", `[tencent] 获取弹幕分段列表 - vid: ${vid}`);
+    if (!vid) return new SegmentListResponse({ "type": "qq", "segmentList": [] });
 
     // 仅在明确需要时长时并行获取，避免普通弹幕请求额外访问 getinfo
     const durationPromise = includeDuration ? this.getVideoDuration(vid) : null;
 
-    // 获取弹幕基础数据
+    // 两种编码共用同一分片索引，JSON base 即可定位 app PB 分片
     let res;
     try {
       res = await httpGet(api_danmaku_base + vid, {
@@ -905,51 +908,62 @@ export default class TencentSource extends BaseSource {
       });
     } catch (error) {
       if (error.response?.status === 404) {
-        return new SegmentListResponse({
-          "type": "qq",
-          "segmentList": []
-        });
+        return new SegmentListResponse({ "type": "qq", "segmentList": [] });
       }
       log("error", "[tencent] 请求弹幕基础数据失败:", error);
-      return new SegmentListResponse({
-        "type": "qq",
-        "segmentList": []
-      });
+      return new SegmentListResponse({ "type": "qq", "segmentList": [] });
     }
 
-    // 先把 res.data 转成 JSON
     const data = typeof res.data === "string" ? JSON.parse(res.data) : res.data;
-
-    // 构建分段列表
-    const segmentList = [];
-    const segmentItems = Object.values(data.segment_index);
-    for (const item of segmentItems) {
-      segmentList.push({
-        "type": "qq",
-        "segment_start": (() => {
-          const start = Number(item.segment_start) || 0;
-          return start / 1000;
-        })(),
-        "segment_end": (() => {
-          const end = Number(item.segment_name.split('/').pop()) || 0;
-          return end / 1000;
-        })(),
-        "url": `${api_danmaku_segment}${vid}/${item.segment_name}`
-      });
-    }
-
-    // 真实视频时长（td）；拿不到时为 0，交由上游回落到分片边界推断
-    const videoDuration = durationPromise ? await durationPromise : 0;
-
-    return new SegmentListResponse({
+    const segmentItems = Object.values(data?.segment_index || {});
+    const buildSegments = (channel, segmentPrefix) => new SegmentListResponse({
       "type": "qq",
-      "duration": videoDuration,
-      "segmentList": segmentList
+      "segmentList": segmentItems.map(item => ({
+        "type": "qq",
+        "channel": channel,
+        "segment_start": (Number(item.segment_start) || 0) / 1000,
+        "segment_end": (Number(item.segment_name.split('/').pop()) || 0) / 1000,
+        "url": `${segmentPrefix}${vid}/${item.segment_name}`,
+      })),
     });
+
+    const { result } = await runChannelFallback("tencent", {
+      json: () => buildSegments("json", api_danmaku_segment),
+      pb: () => buildSegments("pb", api_danmaku_app_segment),
+    }, `vid=${vid}`);
+
+    const videoDuration = durationPromise ? await durationPromise : 0;
+    if (result) result.duration = videoDuration;
+    return result || new SegmentListResponse({ "type": "qq", "segmentList": [], duration: videoDuration });
   }
 
   async getEpisodeSegmentDanmu(segment) {
     try {
+      if (segment.channel === "pb") {
+        const response = await httpGet(segment.url, {
+          headers: {
+            "Accept-Encoding": "gzip",
+            "Content-Type": "application/octet-stream",
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
+          },
+          base64Data: true,
+          retries: 1,
+        });
+        if (!response?.data) return [];
+        return await importSourceDanAny('dan_any.adapter.tencent-pb', base64ToBytes(response.data), {
+          extractLikes: true,
+          preserveGradient: true,
+          rawRecordMapper: ({ positionMs, text, color, like }) => ({
+            time_offset: positionMs,
+            content: text,
+            up_count: like ?? 0,
+            content_style: JSON.stringify({
+              color: Number.isFinite(color) ? color.toString(16).padStart(6, '0') : 'ffffff',
+            }),
+          }),
+        });
+      }
+
       const response = await httpGet(segment.url, {
         headers: {
           "Content-Type": "application/json",
@@ -968,7 +982,7 @@ export default class TencentSource extends BaseSource {
       return contents;
     } catch (error) {
       log("error", "[tencent] 请求分片弹幕失败:", error);
-      return []; // 返回空数组而不是抛出错误，保持与getEpisodeDanmu一致的行为
+      return [];
     }
   }
 

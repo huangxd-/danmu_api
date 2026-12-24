@@ -96,6 +96,7 @@ function generateHongguoIdentity() {
 function getHongguoIdentity() {
   return getDeviceIdentity("hongguo", generateHongguoIdentity, {
     envVar: "HONGGUO_DEVICE_FILE",
+    valueEnvVar: "HONGGUO_DEVICE_IDENTITY",
     validate: (saved) => /^\d{16}$/.test(String(saved.deviceId || ""))
       && /^\d{16}$/.test(String(saved.iid || ""))
       && /^[0-9a-f-]{36}$/i.test(String(saved.cdid || ""))
@@ -138,6 +139,7 @@ const WEB_ORIGIN = "https://hongguoduanju.com";
 const WEB_BROWSER_HEADERS = Object.freeze({
   "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
   referer: `${WEB_ORIGIN}/`,
+  "x-xs-from-web": "1",
   "accept-language": "zh-CN,zh;q=0.9",
 });
 

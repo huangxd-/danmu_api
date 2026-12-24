@@ -7,6 +7,12 @@ import { hexToInt } from "../utils/danmu-util.js";
 import { generateValidStartDate, time_to_second } from "../utils/time-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { decrypt } from "../utils/migu-util.js";
+import { resolveSourceChannels } from "../utils/source-channels.js";
+
+const MIGU_APP_CODES = Object.freeze({
+  web: "migu_pc_tv",
+  app: "miguvideo_default_h5",
+});
 import { printFirst200Chars, titleMatches, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle, withDubVersionLabel, formatDubVersionTitle } from "../utils/common-util.js";
 import { SegmentListResponse } from '../models/dandan-model.js';
 
@@ -360,29 +366,34 @@ class MiguSource extends BaseSource {
   }
 
   async getEpisodeSegmentDanmu(segment) {
-    try {
-      const response = await httpGet(segment.url, {
-        headers: {
-          "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36",
-          "appCode": "miguvideo_default_h5"
-        },
-        retries: 1,
-      });
+    const codes = [...new Set(
+      resolveSourceChannels("migu")
+        .map(channel => MIGU_APP_CODES[channel])
+        .filter(Boolean)
+    )];
+    if (!codes.length) codes.push(MIGU_APP_CODES.web);
 
-      // 处理响应数据并返回 contents 格式的弹幕
-      let contents = [];
-      if (response && response.data) {
+    for (const appCode of codes) {
+      try {
+        const response = await httpGet(segment.url, {
+          headers: {
+            "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36",
+            "appCode": appCode
+          },
+          retries: 1,
+        });
+
+        if (!response?.data) continue;
         const decodeData = await decrypt(response.data);
         const parsedData = typeof response.data === "string" ? JSON.parse(decodeData) : decodeData;
         const danmakuList = parsedData?.body?.result ?? [];
-        contents.push(...danmakuList);
+        if (danmakuList.length > 0) return danmakuList;
+      } catch (error) {
+        log("error", "[migu] 请求分片弹幕失败:", error);
       }
-
-      return contents;
-    } catch (error) {
-      log("error", "[migu] 请求分片弹幕失败:", error);
-      return []; // 返回空数组而不是抛出错误，保持与getEpisodeDanmu一致的行为
     }
+
+    return [];
   }
 
   buildDanAnyPayload(comments) {

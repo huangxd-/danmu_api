@@ -9,6 +9,7 @@ import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { getDeviceIdentity, deviceIdentityReady, rotateDeviceIdentity } from "../utils/device-identity-util.js";
 import { printFirst200Chars, titleMatches, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle } from "../utils/common-util.js";
 import { SegmentListResponse } from '../models/dandan-model.js';
+import { runChannelFallback } from '../utils/source-channels.js';
 
 const WEB_SEARCH_KEY = "8a4af424bd714be5b2baacbe3cf5bbbe0131effeb92e99356ef1662884558f28";
 // 上游会按 User-Agent 过滤网页搜索：不带浏览器 UA 时仍返回 msgType=0，但 searchResultList 恒为空。
@@ -55,6 +56,7 @@ function generateDeviceNum() {
 function getDeviceIdentityEntry() {
   return getDeviceIdentity("maiduidui", () => ({ deviceNum: generateDeviceNum() }), {
     envVar: "MAIDUIDUI_DEVICE_FILE",
+    valueEnvVar: "MAIDUIDUI_DEVICE_IDENTITY",
     validate: (saved) => /^[0-9A-F]{32}$/.test(String(saved.deviceNum || "")),
   });
 }

@@ -579,7 +579,7 @@ test('renren getEpisodeDanmu 从详情读取广告时长并附带分集信息', 
     ['/m-station/drama/page', detail],
     ['static-dm.qwdjapp.com', danmuPayload],
     ['static-dm.lequkeji.com', danmuPayload],
-    ['static-dm.rrmj.plus', danmuPayload],
+    ['static-dm.yichengwlkj.com', danmuPayload],
   ]), async () => {
     const danmu = await source.getEpisodeDanmu('40356-100');
     assert.equal(danmu.length, 1);
@@ -595,7 +595,7 @@ test('renren getEpisodeDanmu 在 TV 失败后降级到其他端', async () => {
   await withMockFetch(mockRoute([
     ['static-dm.qwdjapp.com', { error: 'bad gateway' }, 404],
     ['static-dm.lequkeji.com', fallbackPayload],
-    ['static-dm.rrmj.plus', fallbackPayload],
+    ['static-dm.yichengwlkj.com', fallbackPayload],
   ]), async () => {
     const danmu = await source.getEpisodeDanmu('40356');
     assert.equal(danmu.length, 1, 'TV 失败后由后续端提供弹幕');
@@ -609,7 +609,7 @@ test('renren getEpisodeDanmu 在接口正常返回空数组时报暂无弹幕', 
   await withMockFetch(mockRoute([
     ['static-dm.qwdjapp.com', []],
     ['static-dm.lequkeji.com', []],
-    ['static-dm.rrmj.plus', []],
+    ['static-dm.yichengwlkj.com', []],
   ]), async () => {
     const danmu = await source.getEpisodeDanmu('40356');
     assert.equal(danmu.length, 0);
@@ -623,7 +623,7 @@ test('renren getEpisodeDanmu 全部失败时返回带元数据的空数组', asy
   await withMockFetch(mockRoute([
     ['static-dm.qwdjapp.com', { error: 'bad gateway' }, 404],
     ['static-dm.lequkeji.com', { error: 'bad gateway' }, 404],
-    ['static-dm.rrmj.plus', { error: 'bad gateway' }, 404],
+    ['static-dm.yichengwlkj.com', { error: 'bad gateway' }, 404],
   ], { error: 'bad gateway' }), async () => {
     const danmu = await source.getEpisodeDanmu('40356');
     assert.equal(danmu.length, 0, '降级全部失败返回空数组');
