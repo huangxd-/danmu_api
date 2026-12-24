@@ -210,13 +210,13 @@ LogVar 弹幕 API 服务器
    > 红果选集一致性只检查本地链接及源生成的集标题，不为校验刷新上游分集列表。分段缓存可保存已确认的 `hongguoEpisodeBinding`（剧集、视频 ID、集号），缓存命中和刷新沿用该身份，不受随后上游集号变化影响；本地明确错集仍拒绝，旧缓存缺少依据时仅告警并沿用已有 vid，不清空历史缓存。分段原有过期、范围及空弹幕刷新策略保持不变；未解析视频 ID 仍报错。红果五分钟分集缓存仅保存非空且全部解析完成的列表，空结果或部分解析失败不会阻止下一次请求恢复。
 
    > Forward 构建使用专用 Widget HTTP 适配器，共享 URL、查询参数和响应工具，不再带入服务端 HTTP 实现及 `pako`。GET/POST 原样透传宿主选项（包括编码、Base64/zlib 和重定向）；B 站搜索前缀检查在 Widget 完整下载后执行，不依赖 Node 流。所有现有源、OpenCC 简繁转换词典和爱奇艺 Brotli 解压均保留。
-   > 默认 `npm run build-forward-widget` 输出 UTF-8 压缩发布版，保留函数/类名、全局入口、元数据和业务日志；`npm run build-forward-widget:debug` 输出可读且带脱敏回传的 debug 版。两版使用相同依赖裁剪，安装时仍只需对应的单个 `.js` 文件。构建打印最终字节数，并生成旁置 `.js.meta.json`（依赖图及 `finalBytes`，无需安装）；发布版超过 1,000,000 字节或包含外部模块导入时构建失败。此次基准由 1,503,801 字节缩至约 82 万字节，后续以实际构建输出为准。
+   > 默认 `npm run build-forward-widget` 输出 UTF-8 压缩发布版，保留全局入口、元数据和业务日志，但会压缩代码并移除 `console` / `debugger`，不保留函数名和类名；`npm run build-forward-widget:debug` 输出可读且带脱敏回传的 debug 版。两版使用相同依赖裁剪，安装时仍只需对应的单个 `.js` 文件。构建打印最终字节数，并生成旁置 `.js.meta.json`（依赖图及 `finalBytes`，无需安装）；发布版超过 1,000,000 字节或包含外部模块导入时构建失败。此次基准由 1,503,801 字节缩至约 95 万字节（本次构建 946,989 字节），后续以实际构建输出为准。
 
    > 运行结束后，`SUMMARY` 计数下方会分别列出成功源（PASS）、失败源（FAIL）和跳过源（SKIP），各组保持源选择顺序；空组显示“无”，无需回翻并行日志查找结果。
 
    | 验证范围 | 源 |
    | --- | --- |
-   | `full-chain`：Forward 搜索 → 详情 → 分段列表 → 弹幕 | `bilibili`（国王排名）、`hongguo`（持械入宋）、`renren`（瑞克和莫蒂）、`dandan`（葬送的芙莉莲）、`animeko`（葬送的芙莉莲）、`lanerc`（葬送的芙莉莲）、`5dm`（沉默魔女的秘密）、`custom`（庆余年）、`tencent`（子夜归）、`iqiyi`（赴山海）、`imgo`（锦月如歌）、`youku`（黑白局）、`migu`（低智商犯罪）、`sohu`（风生水起）、`leshi`（甄嬛传）、`xigua`（大宋提刑官）、`maiduidui`（寻秦记）、`aiyifan`（子夜归）、`hanjutv`（请回答1988）、`bahamut`（胆大党） |
+   | `full-chain`：Forward 搜索 → 详情 → 分段列表 → 弹幕 | `bilibili`（圣斗士星矢 THE LOST CANVAS 冥王神话，26 集全免）、`hongguo`（持械入宋）、`renren`（瑞克和莫蒂）、`dandan`（葬送的芙莉莲）、`animeko`（葬送的芙莉莲）、`lanerc`（葬送的芙莉莲）、`5dm`（沉默魔女的秘密）、`custom`（庆余年）、`tencent`（子夜归）、`iqiyi`（赴山海）、`imgo`（锦月如歌）、`youku`（黑白局）、`migu`（低智商犯罪）、`sohu`（风生水起）、`leshi`（甄嬛传）、`xigua`（大宋提刑官）、`maiduidui`（寻秦记）、`aiyifan`（子夜归）、`hanjutv`（请回答1988）、`bahamut`（胆大党） |
    | `search`：实际搜索并校验标题命中；不宣称下游弹幕已通过 | `360`、`douban`、`tmdb`（需 `TMDB_API_KEY`） |
    | 按测试策略固定跳过 | `vod`、`other`（保留矩阵条目并显示 `SKIP`，不发送源请求） |
    | 缺配置跳过 | `dandan` 需同时提供 `DANDANPLAY_ACCOUNT` 和 `DANDANPLAY_PASSWORD`；`custom` 需 `CUSTOM_SOURCE_API_URL`；`tmdb` 需 `TMDB_API_KEY`。Bilibili Cookie 非必需，但匿名请求可能被限流 |
@@ -624,8 +624,10 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 | DEPLOY_PLATFROM_TOKEN    | 【可选】部署平台token，调用部署服务API需要，配置后可使用UI界面配置服务，不同部署平台获取方式可查看 [部署平台环境变量配置指南](https://github.com/huangxd-/danmu_api/tree/main/danmu_api/ui/README.md#部署平台环境变量配置指南) ，docker部署和本地node部署并不需要配置       |
 | NODE_TLS_REJECT_UNAUTHORIZED      | 【可选】在建立 HTTPS 连接时是否验证服务器的 SSL/TLS 证书，0表示忽略，默认为1       |
 | IP_BLACKLIST    | 【可选】IP 黑名单列表，命中则拒绝请求。支持逗号/分号/换行分隔，支持 `/regex/` 或 `/regex/i` 正则，支持 IPv4/IPv6 CIDR，例如：`192.168.1.10,10.0.0.0/24,2001:db8::/64,/^203\.0\.113\./`       |
-| SSRF_CHECK_MODE | 【可选】SSRF 出站校验模式，默认 `auto`：`auto` 按部署环境自动选择策略（本地/Docker 自建环境默认对 DNS 解析结果放行标准透明代理 FakeIP 网段 `198.18.0.0/15`、`fc00::/18`、`fdfe:dcba:9876::/64` 且跳过 IP 固定，Vercel/Netlify/EdgeOne/Cloudflare/HuggingFace 等云与 Serverless 容器自动收紧为纯严格模式）；`strict` 始终严格校验 DNS（不附带默认 FakeIP 白名单）；`host-only` 保留 URL 与重定向主机校验但跳过 DNS IP 校验（适合自定义透明代理/内网分流 DNS） |
+| SSRF_CHECK_MODE | 【可选】SSRF 出站校验模式，默认 `auto`：`auto` 按部署环境自动选择策略（本地/Docker 自建环境默认对 DNS 解析结果放行标准透明代理 FakeIP 网段 `198.18.0.0/15`、`fc00::/18`、`fdfe:dcba:9876::/64` 且跳过 IP 固定，Vercel/Netlify/EdgeOne/Cloudflare/HuggingFace 等云与 Serverless 容器自动收紧为纯严格模式）；`strict` 始终严格校验 DNS（不附带默认 FakeIP 白名单）；`host-only` 保留 URL 与重定向主机校验但跳过 DNS IP 校验（适合自定义透明代理/内网分流 DNS）。另：设置 `NODE_USE_ENV_PROXY=1`（或 `true`）会读取 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY` 走环境代理，此时目标域名不再做 SSRF DNS 解析与公网 IP 固定校验（由代理解析 DNS），请确保代理本身可信，且不要把服务暴露给不可信调用方 |
 | SSRF_ALLOW_CIDRS | 【可选】SSRF DNS 解析结果额外放行的 IP/CIDR 列表（仅作用于域名 DNS 解析结果，绝不放行 URL 中的 IP 字面量；命中时跳过 IP 固定）。支持逗号/分号/换行分隔，例如：`100.64.0.0/10,198.18.0.0/15,fc00::/18`；填写 `none` 可在 `auto` 模式下关闭默认 FakeIP 放行 |
+
+> `dan-any` 的 Lite 引擎以低内存和低延迟为优先，部分平台格式可能只保留有损/默认字段；Full 引擎可能额外写入 `dan_any` 无损还原元数据或不同的默认字段。`DAN_ANY_MODE=dual` 在后台 Full 升级完成后，同一 URL 的 JSON/XML 等导出结果可能从 Lite 形态切换为 Full 形态，这是双线热升级的预期行为；需要固定产物形态时请显式使用 `lite` 或 `full`。
 
 ```regex
 # EPISODE_TITLE_FILTER 默认值

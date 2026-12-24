@@ -213,6 +213,11 @@ async function runCommentFetchWithConfiguredMode(fetchFn) {
   return { result: dual.result, session: dual.session, mode: 'dual' };
 }
 
+async function runCommentFetchWithoutBackgroundUpgrade(fetchFn) {
+  const mode = resolveEffectiveDanAnyMode(globals.danAnyMode) === 'full' ? 'full' : 'lite';
+  return { result: await runWithDanAnyMode(mode, fetchFn), mode };
+}
+
 function scheduleDirectFullCachePersist(cacheKey, comments, expectedEpoch) {
   if (!cacheKey || !Array.isArray(comments) || !isCommentCacheReusable(comments.length)) return;
   scheduleDanAnyBackgroundTask(`persist:${cacheKey}`, async () => {
@@ -4728,7 +4733,9 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
   let sharedFlight = false;
   let usedStaleFallback = false;
   if (segmentFlag) {
-    danmus = await fetchEpisodeDanmus();
+    const executed = await runCommentFetchWithoutBackgroundUpgrade(fetchEpisodeDanmus);
+    danmus = executed.result;
+    fetchMode = executed.mode;
   } else {
     try {
       const executed = await runSingleFlightCommentFetch(`comment:${cacheKey}`, () => runCommentFetchWithConfiguredMode(fetchEpisodeDanmus));
@@ -5149,10 +5156,12 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
     let fetchMode = 'full';
     let sharedFlight = false;
     let usedStaleFallback = false;
-    const upstreamFailures = { failures: 0, lastError: null };
+    const upstreamFailures = { failures: 0, lastError: null, hadSuccess: false };
     await httpFailureContext.run(upstreamFailures, async () => {
       if (segmentFlag) {
-        danmus = await fetchUrlDanmus();
+        const executed = await runCommentFetchWithoutBackgroundUpgrade(fetchUrlDanmus);
+        danmus = executed.result;
+        fetchMode = executed.mode;
       } else {
         try {
           const executed = await runSingleFlightCommentFetch(`url:${cacheKey}`, () => runCommentFetchWithConfiguredMode(fetchUrlDanmus));
@@ -5177,7 +5186,7 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
       }
     });
 
-    if (!usedStaleFallback && Array.isArray(danmus) && danmus.length === 0 && upstreamFailures.failures > 0) {
+    if (!usedStaleFallback && Array.isArray(danmus) && danmus.length === 0 && upstreamFailures.failures > 0 && !upstreamFailures.hadSuccess) {
       log('error', `[system] [LogVar-API] Upstream danmaku fetch failed (${upstreamFailures.failures} HTTP failures): ${upstreamFailures.lastError?.message || ''}`);
       phase('弹幕·抓取与过滤', {
         status: 'fail',

@@ -77,8 +77,31 @@ if (typeof forwardGlobal.URLSearchParams === 'undefined') {
       return this._rows.map(([key]) => key)[Symbol.iterator]();
     }
 
+    values() {
+      return this._rows.map(([, value]) => value)[Symbol.iterator]();
+    }
+
     entries() {
       return this._rows[Symbol.iterator]();
+    }
+
+    getAll(key) {
+      const name = String(key);
+      return this._rows.filter(([item]) => item === name).map(([, value]) => value);
+    }
+
+    sort() {
+      this._rows.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    }
+
+    forEach(callback, thisArg) {
+      for (const [key, value] of this._rows) {
+        callback.call(thisArg, value, key, this);
+      }
+    }
+
+    [Symbol.iterator]() {
+      return this.entries();
     }
 
     toString() {
@@ -148,13 +171,27 @@ class URL {
     return this._url;
   }
 
+  get href() {
+    return this._url;
+  }
+
   get host() {
     return this.hostname;
+  }
+
+  get origin() {
+    return this.protocol && this.hostname ? `${this.protocol}//${this.hostname}` : 'null';
   }
 
   get searchParams() {
     return new URLSearchParams(this.search);
   }
+
+  static createObjectURL(object) {
+    return `blob:${String(object)}`;
+  }
+
+  static revokeObjectURL() {}
 }
 
 class AbortController {
@@ -170,19 +207,35 @@ class AbortController {
 class AbortSignal {
   constructor() {
     this.aborted = false;
+    this.onabort = null;
     this.listeners = [];
   }
 
   abort() {
     if (this.aborted) return;
     this.aborted = true;
-    this.listeners.forEach(listener => {
-      try {
-        listener({ type: 'abort' });
-      } catch (e) {
-        // 忽略监听器中的错误
+    this.dispatchEvent({ type: 'abort' });
+  }
+
+  dispatchEvent(event) {
+    if (event?.type === 'abort') {
+      if (typeof this.onabort === 'function') {
+        try {
+          this.onabort.call(this, event);
+        } catch (e) {
+          // 忽略监听器中的错误
+        }
       }
-    });
+      this.listeners.slice().forEach(listener => {
+        try {
+          if (typeof listener === 'function') listener.call(this, event);
+          else listener?.handleEvent?.(event);
+        } catch (e) {
+          // 忽略监听器中的错误
+        }
+      });
+    }
+    return true;
   }
 
   addEventListener(type, listener) {
@@ -190,7 +243,8 @@ class AbortSignal {
       this.listeners.push(listener);
       if (this.aborted) {
         try {
-          listener({ type: 'abort' });
+          if (typeof listener === 'function') listener.call(this, { type: 'abort' });
+          else listener?.handleEvent?.({ type: 'abort' });
         } catch (e) {
           // 忽略监听器中的错误
         }
@@ -324,6 +378,10 @@ class Headers {
 class Response {
   constructor(body, init = {}) {
     this.status = init.status || 200;
+    this.statusText = init.statusText || '';
+    this.type = init.type || 'default';
+    this.url = init.url || '';
+    this.redirected = Boolean(init.redirected);
     this.headers = new Headers(init.headers || {});
     this._bodyUsed = false;
     this._body = body !== undefined && body !== null ? body : '';
@@ -331,6 +389,22 @@ class Response {
 
   get ok() {
     return this.status >= 200 && this.status < 300;
+  }
+
+  get bodyUsed() {
+    return this._bodyUsed;
+  }
+
+  clone() {
+    if (this._bodyUsed) throw new TypeError('body stream already read');
+    return new Response(this._body, {
+      status: this.status,
+      statusText: this.statusText,
+      type: this.type,
+      url: this.url,
+      redirected: this.redirected,
+      headers: this.headers,
+    });
   }
 
   _checkBodyUsed() {

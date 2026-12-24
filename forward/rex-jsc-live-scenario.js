@@ -71,7 +71,11 @@ globalThis.__rexPostGlobals = __rexGlobals();
       const candidates = (search?.animes || []).filter(anime => matches(anime.animeTitle));
       output.searchCount = search?.animes?.length || 0;
       output.matchedCount = candidates.length;
-      check(candidates.length > 0, 'No search candidate matches the configured title');
+      // 区分「一条候选都没有」和「有候选但标题都不匹配」：前者要查源是否可用/被限流/空结果降级，
+      // 后者才需要检查用例标题或标题匹配规则，混在一起会把上游故障误读成用例配置问题。
+      check(candidates.length > 0, output.searchCount === 0
+        ? 'Search produced no candidates (source returned nothing or all results were filtered out)'
+        : `None of ${output.searchCount} search candidates matches the configured title`);
       const selected = candidates.find(anime => baseTitle(anime.animeTitle) === normalizeTitle(config.title)) || candidates[0];
       output.selectedTitle = selected.animeTitle;
       output.stage = 'getDetailById';
@@ -99,7 +103,13 @@ globalThis.__rexPostGlobals = __rexGlobals();
       output.matchedCount = items.filter(item => matches(item.titleTxt || item.target?.title || item.vod_name)).length;
       check(output.matchedCount > 0, 'No search result matches the configured title');
     }
-    if (config.scope !== 'search') check(output.finalCount > 0, 'All sampled segments returned zero danmaku');
+    if (config.scope !== 'search') {
+      // 未配置 Cookie 时 B 站对会员/付费番剧返回 39 字节的空 seg.so，容易被误判成弹幕接口回归。
+      const loginHint = config.source === 'bilibili' && !String(params.bilibiliCookie || '').trim()
+        ? ' (BILIBILI_COOKIE not set; paid/limited episodes return empty segments)'
+        : '';
+      check(output.finalCount > 0, `All sampled segments returned zero danmaku${loginHint}`);
+    }
     output.ok = true;
   } catch (error) {
     output.error = `${error?.name || 'Error'}: ${error?.message || error}\n${error?.stack || ''}`;

@@ -6,10 +6,22 @@ dotenv.config();
 import test from 'node:test';
 import assert from 'node:assert';
 import { Globals, globals } from '../../configs/globals.js';
-import BilibiliSource from '../../sources/bilibili.js';
+import BilibiliSource, { applyCombinedSegmentWindow } from '../../sources/bilibili.js';
 import { withMockFetch, mockJsonResponse, resetSearchState } from '../helpers/context.js';
 
 const SEASON_URL_PREFIX = 'https://api.bilibili.com/pgc/view/web/season?season_id=';
+
+test('BilibiliSource 合并分 P 时丢弃非法时间而不是映射到 0 秒', () => {
+  const comments = applyCombinedSegmentWindow([
+    { progress: 5000, mode: 1, color: 16777215, content: '有效弹幕' },
+    { progress: 'invalid', mode: 1, color: 16777215, content: '非法时间' },
+    { progress: -1000, mode: 1, color: 16777215, content: '负时间' },
+    { progress: 20000, mode: 1, color: 16777215, content: '窗口外' },
+  ], { start: 0, end: 10, offset: 2 });
+
+  assert.deepEqual(comments.map(comment => comment.content), ['有效弹幕']);
+  assert.equal(comments[0].progress, 7000);
+});
 
 test('BilibiliSource should resolve b23.tv short links from redirect location', async () => {
   Globals.init({});

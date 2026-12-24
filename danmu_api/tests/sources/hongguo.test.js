@@ -13,6 +13,7 @@ import {
   isHongguoSeriesId, isHongguoPlayerUrl, parseHongguoPlayerUrl, parseHongguoPlaybackHint, HongguoEpisodeUnresolved,
 } from '../../sources/hongguo.js';
 import HongguoSource, { resetHongguoRiskControl } from '../../sources/hongguo.js';
+import { runWithDanAnyDualTrack, runWithDanAnyMode } from '../../utils/dan-any.js';
 
 // 熔断是模块级状态，用例间重置避免互相污染
 beforeEach(() => resetHongguoRiskControl());
@@ -439,6 +440,98 @@ test('hongguo comment windows reuse pending and completed requests', async (t) =
   assert.equal(requests, 1);
   assert.deepEqual(first, second);
   assert.deepEqual(second, third);
+});
+
+test('hongguo 显式 Lite 会话保留分页与全集源缓存', async (t) => {
+  hongguoSource.commentWindowCache.clear();
+  hongguoSource.pendingCommentWindows.clear();
+  hongguoSource.seriesDanmuCache.clear();
+  hongguoSource.pendingSeriesDanmu.clear();
+  t.after(() => {
+    hongguoSource.commentWindowCache.clear();
+    hongguoSource.pendingCommentWindows.clear();
+    hongguoSource.seriesDanmuCache.clear();
+    hongguoSource.pendingSeriesDanmu.clear();
+  });
+
+  let windowRequests = 0;
+  t.mock.method(hongguoSource, 'request', async () => {
+    windowRequests++;
+    return {
+      code: 0,
+      data: {
+        data_list: [],
+        common_list_info: { cursor: '', has_more: false },
+        extra: { next_query_danmaku_list_time: 30000 },
+      },
+    };
+  });
+  const info = { seriesId: 'series-lite-cache', vid: 'vid-lite-cache', duration: 30 };
+  await runWithDanAnyMode('lite', async () => {
+    await hongguoSource.fetchCommentWindow(info, 0, '');
+    await hongguoSource.fetchCommentWindow(info, 0, '');
+  });
+  assert.equal(windowRequests, 1, '显式 Lite 不应禁用分页缓存');
+
+  let episodeFetches = 0;
+  t.mock.method(hongguoSource, 'getEpisodes', async () => ({
+    episodes: [{ index: 1, vid: 'series-lite-vid', duration: 30, commentCount: 1 }],
+  }));
+  t.mock.method(hongguoSource, 'getDanmuForEpisode', async () => {
+    episodeFetches++;
+    return [{ commentId: 'lite-cache', text: '缓存', offsetMs: 1000, diggCount: 0 }];
+  });
+  await runWithDanAnyMode('lite', async () => {
+    await hongguoSource.getSeriesDanmu('series-lite-cache');
+    await hongguoSource.getSeriesDanmu('series-lite-cache');
+  });
+  assert.equal(episodeFetches, 1, '显式 Lite 不应禁用全集缓存');
+});
+
+test('hongguo dual 可升级 Lite 前台跳过分页与全集源缓存', async (t) => {
+  hongguoSource.commentWindowCache.clear();
+  hongguoSource.pendingCommentWindows.clear();
+  hongguoSource.seriesDanmuCache.clear();
+  hongguoSource.pendingSeriesDanmu.clear();
+  t.after(() => {
+    hongguoSource.commentWindowCache.clear();
+    hongguoSource.pendingCommentWindows.clear();
+    hongguoSource.seriesDanmuCache.clear();
+    hongguoSource.pendingSeriesDanmu.clear();
+  });
+
+  let windowRequests = 0;
+  t.mock.method(hongguoSource, 'request', async () => {
+    windowRequests++;
+    return {
+      code: 0,
+      data: {
+        data_list: [],
+        common_list_info: { cursor: '', has_more: false },
+        extra: { next_query_danmaku_list_time: 30000 },
+      },
+    };
+  });
+  const info = { seriesId: 'series-dual-cache', vid: 'vid-dual-cache', duration: 30 };
+  await runWithDanAnyDualTrack(async () => {
+    await hongguoSource.fetchCommentWindow(info, 0, '');
+    await hongguoSource.fetchCommentWindow(info, 0, '');
+  });
+  assert.equal(windowRequests, 2, 'dual Lite 前台不应写入分页缓存');
+
+  let episodeFetches = 0;
+  t.mock.method(hongguoSource, 'getEpisodes', async () => ({
+    episodes: [{ index: 1, vid: 'series-dual-vid', duration: 30, commentCount: 1 }],
+  }));
+  t.mock.method(hongguoSource, 'getDanmuForEpisode', async () => {
+    episodeFetches++;
+    return [{ commentId: 'dual-cache', text: '缓存', offsetMs: 1000, diggCount: 0 }];
+  });
+  await runWithDanAnyDualTrack(async () => {
+    await hongguoSource.getSeriesDanmu('series-dual-cache');
+    await hongguoSource.getSeriesDanmu('series-dual-cache');
+  });
+  assert.equal(episodeFetches, 2, 'dual Lite 前台不应写入全集缓存');
 });
 
 test('hongguo collection skips confirmed empty episodes and keeps partial successes', async (t) => {

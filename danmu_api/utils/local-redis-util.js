@@ -250,7 +250,7 @@ export async function deleteLocalRedisByPrefix(prefix, { timeoutMs = 5000 } = {}
   return deleted;
 }
 
-// 优化后的 getLocalRedisCaches，批量并发获取所有键（node-redis 自动流水线合并）
+// 批量并发获取所有键（node-redis 自动流水线合并）
 export async function getLocalRedisCaches(restored = {}) {
   if (globals.localRedisCacheInitialized) return true;
   if (initializing) return initializing;
