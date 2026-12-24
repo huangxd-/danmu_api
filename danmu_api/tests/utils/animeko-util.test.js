@@ -226,7 +226,7 @@ test('animeko requestMirror 内置域名可用时不请求发布页', async () =
 
 test('animeko requestMirror 内置域名失败时切换至发布页备用域名', async () => {
   const payload = publishPayload([
-    apiMirror('builtin', 1000, ['api.bangumi.lat']),
+    apiMirror('builtin', 1000, ['api.agm.lat']),
     apiMirror('backup', 800, ['api.backup.example']),
   ]);
 
@@ -297,7 +297,7 @@ test('animeko requestMirror 全部域名失败时返回 null', async () => {
 });
 
 test('animeko requestMirror 发布页仅返回当前域名时不再尝试其它域名', async () => {
-  const payload = publishPayload([apiMirror('builtin', 1000, ['api.bangumi.lat'])]);
+  const payload = publishPayload([apiMirror('builtin', 1000, ['api.agm.lat'])]);
 
   const { mockFetch } = createFetchMock((url) => {
     if (url.startsWith(MIRROR_PUBLISH_API)) return mockJsonResponse(payload, url);

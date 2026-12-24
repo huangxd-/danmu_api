@@ -13,7 +13,7 @@ const MIRROR_PUBLISH_API = 'https://bangumi.wiki/api/v1/mirrors';
 const MIRROR_PUBLISH_USER_AGENT = `huangxd-/danmu_api/${globals.version}(https://github.com/huangxd-/danmu_api)`;
 
 // 内置镜像 API 基础域名，提供与官方一致的 /v0 接口
-export const BUILTIN_MIRROR_API_BASE = 'https://api.bangumi.lat';
+export const BUILTIN_MIRROR_API_BASE = 'https://api.agm.lat';
 
 // 镜像请求失败后从发布页获取的备用域名数量上限
 export const MAX_MIRROR_FALLBACK_HOSTS = 2;

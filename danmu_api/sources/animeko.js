@@ -5,6 +5,7 @@ import { httpGet, httpPost } from "../utils/http-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { SegmentListResponse } from '../models/dandan-model.js';
 import { titleMatches, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle } from "../utils/common-util.js";
+import { generateValidStartDate } from '../utils/time-util.js';
 import { searchBangumiData } from '../utils/bangumi-data-util.js';
 import { getCurrentMirrorBase, requestMirror } from '../utils/animeko-util.js';
 
@@ -634,18 +635,47 @@ export default class AnimekoSource extends BaseSource {
   }
 
   /**
-   * 从 Animeko API 模板化 infobox 中提取指定键值
-   * @param {Object} infobox
+   * 从条目 infobox 中提取指定键值，兼容 Bangumi V0 扁平数组与 Animeko V2 模板结构
+   * @param {Object|Array} infobox
    * @param {string} targetKey
    * @returns {string|null}
    */
   _extractInfoboxValue(infobox, targetKey) {
-    if (!infobox || !infobox.fields || !Array.isArray(infobox.fields)) return null;
-    const field = infobox.fields.find(f => f.key === targetKey);
-    if (field && field.values && field.values.length > 0) {
-      return field.values[0].v || null;
+    if (!infobox) return null;
+    if (Array.isArray(infobox)) {
+      const field = infobox.find(entry => entry?.key === targetKey);
+      const value = field?.value;
+      if (Array.isArray(value)) return value[0]?.v || null;
+      return value || null;
     }
-    return null;
+    const fields = infobox.fields;
+    if (!Array.isArray(fields)) return null;
+    const field = fields.find(entry => entry?.key === targetKey);
+    return field?.values?.[0]?.v || null;
+  }
+
+  /**
+   * 从日期字符串中提取四位年份
+   * @param {string} value 日期字符串
+   * @returns {string} 四位年份字符串，无可用年份时返回空串
+   */
+  _extractDateYear(value) {
+    const match = /(?:19|20)\d{2}/.exec(String(value || ""));
+    return match ? match[0] : "";
+  }
+
+  /**
+   * 从条目 infobox 的日期字段中提取四位年份，优先上映年度，其次放送开始
+   * @param {Object|Array} infobox
+   * @returns {string} 四位年份字符串，无可用年份时返回空串
+   */
+  _extractInfoboxYear(infobox) {
+    for (const key of ['上映年度', '放送开始']) {
+      const value = this._extractInfoboxValue(infobox, key);
+      const match = /^(?:19|20)\d{2}/.exec(String(value || '').trim());
+      if (match) return match[0];
+    }
+    return '';
   }
 
   _ExtractInfoboxAliases(infobox) {
@@ -722,8 +752,9 @@ export default class AnimekoSource extends BaseSource {
           if (!aliases.includes(item.nameCn)) aliases.push(item.nameCn);
       }
 
-      // 统一日期字段（Animeko API 用 airDate，Bangumi V0 用 date）
+      // 统一日期字段（Animeko API 用 airDate，Bangumi V0 用 date），日期缺失或无合法年份时提取 infobox 年份
       const airDate = item.airDate || item.date || "";
+      const releaseYear = this._extractDateYear(airDate) ? "" : this._extractInfoboxYear(item.infobox);
 
       return {
         id: item.id,
@@ -732,6 +763,7 @@ export default class AnimekoSource extends BaseSource {
         aliases: aliases,
         images: item.images,
         air_date: airDate,
+        releaseYear,
         score: item.score ? parseFloat(item.score) : 0,
         typeDescription: typeDesc
       };
@@ -819,7 +851,7 @@ export default class AnimekoSource extends BaseSource {
             for (const ep of eps) {
               if (ep.type !== 0) continue; // 仅保留本篇
 
-              if (!effectiveStartDate && ep.airdate) {
+              if (!this._extractDateYear(effectiveStartDate) && ep.airdate) {
                 effectiveStartDate = ep.airdate;
               }
 
@@ -835,8 +867,12 @@ export default class AnimekoSource extends BaseSource {
             }
           }
 
+          if (!this._extractDateYear(effectiveStartDate) && anime.releaseYear) {
+            effectiveStartDate = generateValidStartDate(anime.releaseYear);
+          }
+
           if (links.length > 0) {
-            const yearStr = effectiveStartDate ? new Date(effectiveStartDate).getFullYear() : "";
+            const yearStr = this._extractDateYear(effectiveStartDate);
 
             let transformedAnime = {
               animeId: anime.id,
