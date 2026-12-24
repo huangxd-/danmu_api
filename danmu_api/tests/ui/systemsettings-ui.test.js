@@ -289,8 +289,8 @@ test('系统设置页按声明顺序把环境变量归入分类', () => {
   const categorized = group(originalEnvVars, globals.envVarConfig);
 
   assert.deepStrictEqual(
-    categorized.source.map(item => item.key).slice(0, 3),
-    ['SOURCE_ORDER', 'MERGE_SOURCE_PAIRS', 'CUSTOM_MERGE_RULES'],
+    categorized.source.map(item => item.key).slice(0, 4),
+    ['SOURCE_ORDER', 'SOURCE_CHANNELS', 'MERGE_SOURCE_PAIRS', 'CUSTOM_MERGE_RULES'],
     '源配置按声明顺序排列'
   );
   const token = categorized.api.find(item => item.key === 'TOKEN');
