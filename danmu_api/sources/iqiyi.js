@@ -20,6 +20,22 @@ function iqiyiContentTypeToCt(value) {
   return 1;
 }
 
+function parseIqiyiColorV2(raw) {
+  if (!raw) return undefined;
+  try {
+    const info = JSON.parse(raw);
+    if (String(info?.type) !== '1') return undefined;
+    const details = typeof info.details === 'string' ? JSON.parse(info.details) : info.details;
+    if (!Array.isArray(details) || details.length < 2) return undefined;
+    const colors = details
+      .filter(item => typeof item === 'string' && /^[0-9a-f]{6}$/i.test(item.trim()))
+      .map(item => parseInt(item.trim(), 16));
+    return colors.length >= 2 ? colors.join(',') : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function buildIqiyiSegments(tvid, bulletPath, duration, channel) {
   const segmentDuration = IQIYI_CHANNEL_SECONDS[channel] || 60;
   const page = Math.ceil(duration / segmentDuration);
@@ -1193,12 +1209,14 @@ export default class IqiyiSource extends BaseSource {
         if (!content) continue;
         const ct = iqiyiContentTypeToCt(this._getIqiyiProtoString(item, 12));
 
+        const colorV2 = parseIqiyiColorV2(this._getIqiyiProtoString(item, 63));
         contents.push({
           content,
           showTime: this._getIqiyiProtoString(item, 6) || blockShowTime || "0",
           color: this._getIqiyiProtoString(item, 8) || "ffffff",
           like: parseInt(this._getIqiyiProtoString(item, 14), 10) || 0,
           ct,
+          ...(colorV2 ? { color_v2: colorV2 } : {}),
         });
       }
     }
@@ -1267,7 +1285,8 @@ export default class IqiyiSource extends BaseSource {
   }
 
   _getIqiyiProtoString(fields, number) {
-    const field = fields.find(item => item.number === number && (item.wireType === 2 || item.wireType === undefined));
+    const field = fields.find(item => item.number === number
+      && (item.wireType === 0 || item.wireType === 2 || item.wireType === undefined));
     return field?.value || "";
   }
 

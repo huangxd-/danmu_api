@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createRequire } from 'node:module';
-import { brotliDecompressSync, gunzipSync, inflateSync, inflateRawSync } from 'node:zlib';
+import { promisify } from 'node:util';
+import { brotliDecompress, gunzip, inflate, inflateRaw } from 'node:zlib';
 import { adapterCatalog, FORMAT_ALIASES } from '@dan-uni/dan-any/adapters/catalog';
 import { detectLiteSync, importLiteSync } from '@dan-uni/dan-any/lite/adapters/all';
 import {
@@ -1082,13 +1083,18 @@ function shouldUseNodeZlib() {
     || getHostResourceProfile()?.tier === 'constrained';
 }
 
-function decompressNodeZlib(bytes, codecHint) {
+const asyncGunzip = promisify(gunzip);
+const asyncInflate = promisify(inflate);
+const asyncInflateRaw = promisify(inflateRaw);
+const asyncBrotliDecompress = promisify(brotliDecompress);
+
+async function decompressNodeZlib(bytes, codecHint) {
   try {
     switch (codecHint) {
-      case 'GZIP': return gunzipSync(bytes);
-      case 'ZLIB': return inflateSync(bytes);
-      case 'DEFLATE': return inflateRawSync(bytes);
-      case 'BROTLI': return brotliDecompressSync(bytes);
+      case 'GZIP': return await asyncGunzip(bytes);
+      case 'ZLIB': return await asyncInflate(bytes);
+      case 'DEFLATE': return await asyncInflateRaw(bytes);
+      case 'BROTLI': return await asyncBrotliDecompress(bytes);
       default: return bytes;
     }
   } catch (error) {
@@ -1111,7 +1117,7 @@ function detectDanAnyCodecHint(bytes, filename = '', explicitHint = '') {
 export async function decompressDanAnyBytes(input, { filename = '', codecHint = '' } = {}) {
   if (!(input instanceof Uint8Array) || input.length === 0) return null;
   const hint = detectDanAnyCodecHint(input, filename, codecHint);
-  if (shouldUseNodeZlib()) return decompressNodeZlib(input, hint);
+  if (shouldUseNodeZlib()) return await decompressNodeZlib(input, hint);
   if (hint === 'NONE') return input;
   try {
     const runtime = await getRuntime();
@@ -1146,7 +1152,7 @@ async function normalizeDanAnyLiteInput(input, filename = '', { binary = false, 
   if (input instanceof Uint8Array) {
     const hint = detectDanAnyCodecHint(bytes, filename, codecHint);
     if (hint && hint !== 'NONE') {
-      const normalized = decompressNodeZlib(bytes, hint);
+      const normalized = await decompressNodeZlib(bytes, hint);
       if (!normalized) return null;
       bytes = normalized;
     }
