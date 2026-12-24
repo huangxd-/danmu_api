@@ -250,3 +250,22 @@ test('codec convertToAsciiSum / simpleHash / generateRandomSid / serializeValue 
   assert.strictEqual(decodeHtmlEntities(''), '', '空串原样返回');
   assert.strictEqual(decodeHtmlEntities(null), null, 'null 原样返回');
 });
+
+test('codec parseDanmakuBase64 补齐 proto3 默认值并使用 field 22 animation', () => {
+  const varint = value => {
+    const out = [];
+    let v = value;
+    while (v > 0x7f) { out.push((v & 0x7f) | 0x80); v >>>= 7; }
+    out.push(v);
+    return out;
+  };
+  const bytesField = (field, text) => [...varint((field << 3) | 2), ...varint(Buffer.byteLength(text)), ...Buffer.from(text, 'utf8')];
+  const body = [...bytesField(7, '默认字段弹幕'), ...bytesField(22, '{"from":1}')];
+  const payload = new Uint8Array([0x0a, ...varint(body.length), ...body]);
+  const parsed = parseDanmakuBase64(Buffer.from(payload).toString('base64'));
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].progress, 0);
+  assert.equal(parsed[0].mode, 1);
+  assert.equal(parsed[0].color, 0);
+  assert.equal(parsed[0].animation, '{"from":1}');
+});

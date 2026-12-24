@@ -401,11 +401,15 @@ function looksLikeTextPayload(value) {
 
 function decodeWidgetPayloadBytes(bytes) {
   const text = utf8BytesToString(bytes);
-  if (looksLikeTextPayload(text)) return text;
+  try {
+    JSON.parse(text);
+    return text;
+  } catch { /* 可能是压缩数据，继续尝试解压 */ }
   try {
     const restored = utf8BytesToString(decompressBrotli(bytes));
-    if (looksLikeTextPayload(restored)) return restored;
-  } catch { /* 不是 Brotli 数据时保留 UTF-8 解码结果 */ }
+    JSON.parse(restored);
+    return restored;
+  } catch { /* 不是 Brotli 压缩的 JSON 时保留 UTF-8 解码结果 */ }
   return text;
 }
 

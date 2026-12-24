@@ -57,3 +57,15 @@ test('runChannelFallback 跳过异常与空结果，全部失败时返回 null',
   assert.equal(channel, null);
   assert.equal(result, null);
 });
+
+test('Forward 运行时跳过 iqiyi z 通道（无 zlib 解压能力）', () => {
+  Globals.init({ SOURCE_CHANNELS: 'iqiyi:br,z' });
+  const previous = globalThis.__FORWARD_WIDGET__;
+  globalThis.__FORWARD_WIDGET__ = true;
+  try {
+    assert.deepEqual(resolveSourceChannels('iqiyi'), ['br']);
+  } finally {
+    if (previous === undefined) delete globalThis.__FORWARD_WIDGET__;
+    else globalThis.__FORWARD_WIDGET__ = previous;
+  }
+});

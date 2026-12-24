@@ -25,6 +25,9 @@ export const LOGIN_GATED_CHANNELS = Object.freeze({
   creator: cookie => /(?:^|;\s*)SESSDATA=[^;\s]+/i.test(String(cookie || '')),
 });
 
+// Forward/JSC 无 zlib 解压能力，不能消费 .z 分片
+const FORWARD_UNAVAILABLE_CHANNELS = Object.freeze({ iqiyi: new Set(['z']) });
+
 export function parseSourceChannels(text) {
   const result = {};
   for (const entry of String(text || '').split(';')) {
@@ -45,7 +48,14 @@ export function resolveSourceChannels(sourceKey) {
   const configured = parseSourceChannels(globals.sourceChannels)[key];
   const candidates = configured || DEFAULT_SOURCE_CHANNELS[key] || [];
   const loginChecks = LOGIN_GATED_CHANNELS;
+  const unavailable = globalThis.__FORWARD_WIDGET__ === true
+    ? (FORWARD_UNAVAILABLE_CHANNELS[key] || new Set())
+    : new Set();
   return [...new Set(candidates)].filter(channel => {
+    if (unavailable.has(channel)) {
+      log('info', `[${sourceKey}] 通道 ${channel} 在当前运行时不可用，已跳过`);
+      return false;
+    }
     const check = loginChecks[channel];
     if (check && !check(globals.bilibliCookie)) {
       log('info', `[${sourceKey}] 通道 ${channel} 需要有效登录态（SESSDATA），已跳过`);

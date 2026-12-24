@@ -217,3 +217,43 @@ test('bilibili app 弹幕通道使用 BILIBILI_ACCESS_KEY 而非从 Cookie 猜�
   assert.match(segments.segmentList[0].url, /access_key=access123/);
   assert.doesNotMatch(segments.segmentList[0].url, /0123456789abcdef/);
 });
+
+test('iqiyi .br 通道无数据时按整集回退重建 .z 分片，不混用 60s/300s 粒度', async () => {
+  const { deflateSync } = await import('node:zlib');
+  const xml = '<?xml version="1.0"?><danmu><data><entry><list><bulletInfo><content>Z弹幕</content><showTime>5</showTime><color>ff0000</color><contentType>100</contentType><position>100</position><likeCount>2</likeCount></bulletInfo></list></entry></data></danmu>';
+  const zBytes = deflateSync(Buffer.from(xml, 'utf8'));
+  Globals.init({ SOURCE_CHANNELS: 'iqiyi:br,z', IQIYI_CONCURRENCY: '2' });
+  const calls = [];
+  const fetchImpl = async (url) => {
+    const target = String(url);
+    calls.push(target);
+    if (target.startsWith('https://www.iqiyi.com/v_')) {
+      return mockResponse('<html><title>测试剧集</title></html>');
+    }
+    if (target.includes('pcw-api.iq.com/api/decode/')) {
+      return mockResponse({ data: '1078946400' });
+    }
+    if (target.includes('pcw-api.iqiyi.com/video/video/baseinfo/')) {
+      return mockResponse({ data: { durationSec: 320 } });
+    }
+    if (target.includes('cmts.iqiyi.com') && target.endsWith('.br')) {
+      return { ok: false, status: 404, url: target, headers: new Headers(), arrayBuffer: async () => new ArrayBuffer(0), text: async () => '' };
+    }
+    if (target.includes('cmts.iqiyi.com') && target.endsWith('300_1.z')) {
+      return mockBinaryResponse(zBytes);
+    }
+    if (target.includes('cmts.iqiyi.com') && target.endsWith('.z')) {
+      return mockBinaryResponse(deflateSync(Buffer.from('<danmu><data></data></danmu>', 'utf8')));
+    }
+    throw new Error(`unexpected fetch: ${target}`);
+  };
+  const comments = await withMockFetch(fetchImpl, () =>
+    new IqiyiSource().getEpisodeDanmu('https://www.iqiyi.com/v_1078946400.html')
+  );
+  assert.equal(comments.length, 1);
+  assert.equal(comments[0].content, 'Z弹幕');
+  assert.equal(comments[0].ct, 5);
+  assert.ok(calls.some(target => target.endsWith('.br')));
+  const zCalls = calls.filter(target => target.endsWith('.z'));
+  assert.equal(zCalls.length, 2, '320 秒应只请求 2 个 300 秒 .z 分片');
+});

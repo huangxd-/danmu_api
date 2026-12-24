@@ -19,17 +19,9 @@ import { runWithTrace } from './pipeline-trace.js';
 const DDPLAY_ADAPTER_ID = 'dan_any.adapter.ddplay-json';
 const BILI_XML_ADAPTER_ID = 'dan_any.adapter.bili-xml';
 const ASS_ADAPTER_ID = 'dan_any.adapter.generic-ass';
-const BINARY_ADAPTER_IDS = new Set([
-  'dan_any.adapter.bili-pb',
-  'dan_any.adapter.bili-pb-bstar',
-  'dan_any.adapter.bili-pb-command',
-  'dan_any.adapter.iqiyi-pb',
-  'dan_any.adapter.tencent-pb',
-  'dan_any.adapter.xigua-pb',
-  'dan_any.adapter.danuni-v2-pb',
-  'dan_any.adapter.danuni-v3-bundle',
-  'dan_any.adapter.animeko-sqlite',
-]);
+const BINARY_ADAPTER_IDS = new Set(
+  adapterCatalog.filter(entry => entry.payloadKind === 'binary').map(entry => entry.adapterId)
+);
 const TIMELINE_PLUGIN_ID = 'dan_any.plugin.timeline';
 const NATIVE_DOWNGRADE_PLUGIN_ID = 'dan_any.plugin.native-downgrade';
 const WEIGHT_FORMULA_PLUGIN_ID = 'dan_any.plugin.weight-formula';
@@ -856,7 +848,11 @@ async function importSourceDanAnyLite(adapterId, input, options) {
     let importInput = input;
     if (input instanceof Uint8Array) {
       const binary = BINARY_ADAPTER_IDS.has(adapterId) || /\.(?:pb|binpb|sqlite|db)$/i.test(options.filename || '');
-      const normalized = await normalizeDanAnyLiteInput(input, options.filename || '', { binary });
+      const normalized = await normalizeDanAnyLiteInput(input, options.filename || '', {
+        binary,
+        codecHint: options.codecHint || '',
+      });
+      if (normalized === null && detectDanAnyCodecHint(input, options.filename || '', options.codecHint || '')) return [];
       importInput = typeof normalized === 'string'
         ? new TextEncoder().encode(normalized)
         : normalized || input;
@@ -962,7 +958,7 @@ export async function importSourceDanAny(adapterId, input, options = {}) {
   if (options.filename) importOpts.filename = options.filename;
   if (payload instanceof Uint8Array) {
     const hint = detectDanAnyCodecHint(payload, options.filename || '', options.codecHint || '');
-    if (hint) importOpts.codecHint = hint.toLowerCase();
+    if (hint && hint !== 'NONE') importOpts.codecHint = hint.toLowerCase();
   }
 
   const runtime = await getRuntime();
@@ -1079,9 +1075,11 @@ function looksLikeUtf16(bytes, littleEndian) {
   return asciiText >= 4 && asciiText * 4 >= pairs && asciiText > lowNul * 2;
 }
 
-/** 低配设备或显式 Lite 模式用 node:zlib 直接解压，避免预热 Full/WASM 运行时。 */
+/** 低配设备、显式 Lite 或 dual-track 前台 Lite 会话用 node:zlib 直接解压，避免预热 Full/WASM。 */
 function shouldUseNodeZlib() {
-  return resolveEffectiveDanAnyMode() === 'lite' || getHostResourceProfile()?.tier === 'constrained';
+  return getActiveDanAnyMode() === 'lite'
+    || resolveEffectiveDanAnyMode() === 'lite'
+    || getHostResourceProfile()?.tier === 'constrained';
 }
 
 function decompressNodeZlib(bytes, codecHint) {
@@ -1100,12 +1098,12 @@ function decompressNodeZlib(bytes, codecHint) {
 }
 
 function detectDanAnyCodecHint(bytes, filename = '', explicitHint = '') {
-  const valid = new Set(['GZIP', 'ZLIB', 'DEFLATE', 'BROTLI']);
+  const valid = new Set(['GZIP', 'ZLIB', 'DEFLATE', 'BROTLI', 'NONE']);
   const normalized = typeof explicitHint === 'string' ? explicitHint.toUpperCase() : '';
   if (valid.has(normalized)) return normalized;
   if (bytes.length >= 2 && bytes[0] === 0x1F && bytes[1] === 0x8B) return 'GZIP';
   if (bytes.length >= 2 && bytes[0] === 0x78 && [0x01, 0x5E, 0x9C, 0xDA].includes(bytes[1])) return 'ZLIB';
-  if (filename.toLowerCase().endsWith('.br')) return 'BROTLI';
+  if (filename.split(/[?#]/)[0].toLowerCase().endsWith('.br')) return 'BROTLI';
   return '';
 }
 
@@ -1114,6 +1112,7 @@ export async function decompressDanAnyBytes(input, { filename = '', codecHint = 
   if (!(input instanceof Uint8Array) || input.length === 0) return null;
   const hint = detectDanAnyCodecHint(input, filename, codecHint);
   if (shouldUseNodeZlib()) return decompressNodeZlib(input, hint);
+  if (hint === 'NONE') return input;
   try {
     const runtime = await getRuntime();
     const { pkg, client } = runtime;
@@ -1141,12 +1140,12 @@ export async function decompressDanAnyBytes(input, { filename = '', codecHint = 
   }
 }
 
-async function normalizeDanAnyLiteInput(input, filename = '', { binary = false } = {}) {
-  if (/\.(?:ass|ssa)$/i.test(filename)) return null;
+async function normalizeDanAnyLiteInput(input, filename = '', { binary = false, codecHint = '' } = {}) {
+  if (/\.(?:ass|ssa)$/i.test(filename.split(/[?#]/)[0])) return null;
   let bytes = input instanceof Uint8Array ? input : Buffer.from(String(input), 'utf8');
   if (input instanceof Uint8Array) {
-    const hint = detectDanAnyCodecHint(bytes, filename);
-    if (hint) {
+    const hint = detectDanAnyCodecHint(bytes, filename, codecHint);
+    if (hint && hint !== 'NONE') {
       const normalized = decompressNodeZlib(bytes, hint);
       if (!normalized) return null;
       bytes = normalized;
@@ -1169,10 +1168,15 @@ export async function parseDanAny(input, options = {}) {
   };
   if (input instanceof Uint8Array) {
     const hint = detectDanAnyCodecHint(input, filename, options.codecHint || '');
-    if (hint) detectOpts.codecHint = hint.toLowerCase();
+    if (hint && hint !== 'NONE') detectOpts.codecHint = hint.toLowerCase();
   }
-  const binary = BINARY_ADAPTER_IDS.has(detectLiteSync(input, detectOpts) || '');
-  const liteInput = await normalizeDanAnyLiteInput(input, filename, { binary });
+  const forcedLite = resolveEffectiveDanAnyMode() === 'lite' || getActiveDanAnyMode() === 'lite';
+  const binary = BINARY_ADAPTER_IDS.has(detectLiteSync(input, detectOpts) || '')
+    || /\.(?:pb|binpb|sqlite|db)$/i.test(filename.split(/[?#]/)[0]);
+  const liteInput = await normalizeDanAnyLiteInput(input, filename, {
+    binary,
+    codecHint: options.codecHint || '',
+  });
   if (liteInput !== null) {
     try {
       const adapterId = detectLiteSync(liteInput, detectOpts);
@@ -1191,11 +1195,13 @@ export async function parseDanAny(input, options = {}) {
         const entry = ADAPTER_BY_ID.get(adapterId);
         const format = entry ? entry.shortFormat : adapterId.replace(/^dan_any\.adapter\./, '');
         if (comments.length > 0) return { adapterId, format, comments };
+        if (forcedLite) return { adapterId, format, comments };
       }
     } catch (error) {
       log('warn', `[system] [dan-any] Lite 解析失败，回退 Full: ${error?.message || error}`);
     }
   }
+  if (forcedLite) return null;
 
   const runtime = await getRuntime();
   const { client } = runtime;
