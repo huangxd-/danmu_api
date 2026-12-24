@@ -79,6 +79,7 @@ const BALANCED_MAX_FULL_COMMENTS = 15000;
 const FULL_TASK_BYTES_PER_COMMENT = 9 * 1024;
 const FULL_TASK_HEAP_RESERVE_RATIO = 0.1;
 const FULL_TASK_ABSOLUTE_BUDGET_BYTES = 2 * 1024 * MiB;
+const DAN_ANY_JSON_WRAPPER_KEYS = new Set(['result', 'body', 'data', 'payload', 'comments', 'barrage_list']);
 
 let testBackendOverride = null;
 let testHostProfileOverride = null;
@@ -231,6 +232,56 @@ function isBinaryAdapter(adapterId) {
 
 function isAssAdapter(adapterId) {
   return adapterId === ASS_ADAPTER_ID || adapterId === 'generic-ass';
+}
+
+function adapterSupportsExportField(adapterId, field) {
+  return ADAPTER_BY_ID.get(adapterId)?.exportOptions?.fields?.includes(field) === true;
+}
+
+function estimateDanAnyCommentCount(input, options = {}) {
+  const explicitCount = Number(options.estimatedCommentCount);
+  if (Number.isFinite(explicitCount) && explicitCount >= 0) return Math.trunc(explicitCount);
+  if (Array.isArray(input)) return input.length;
+  if (input === null || input === undefined) return 0;
+  if (typeof input !== 'object' && typeof input !== 'string') return null;
+
+  let maxArrayLength = 0;
+  let visited = 0;
+  const seen = new WeakSet();
+  const visit = (value, depth = 0, key = '') => {
+    if (value === null || value === undefined || visited++ >= 10000 || depth > 12) return;
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      const mayContainPayload = depth === 0 || DAN_ANY_JSON_WRAPPER_KEYS.has(key);
+      if (mayContainPayload && trimmed.length > 1 && (trimmed[0] === '{' || trimmed[0] === '[')) {
+        try {
+          visit(JSON.parse(trimmed), depth + 1, key);
+        } catch {
+          // Plain string payloads are counted by the serialized-length fallback below.
+        }
+      }
+      return;
+    }
+    if (typeof value !== 'object' || value instanceof Uint8Array) return;
+    if (seen.has(value)) return;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      maxArrayLength = Math.max(maxArrayLength, value.length);
+      for (const item of value) visit(item, depth + 1);
+      return;
+    }
+    for (const [childKey, child] of Object.entries(value)) visit(child, depth + 1, childKey);
+  };
+  visit(input);
+  if (maxArrayLength > 0) return maxArrayLength;
+
+  try {
+    const serialized = typeof input === 'string' ? input : JSON.stringify(input);
+    if (!serialized) return 0;
+    return Math.ceil(serialized.length / FULL_TASK_BYTES_PER_COMMENT);
+  } catch {
+    return null;
+  }
 }
 
 // 基准结论的优先级判断（上游 README + 本机 scripts/bench.mjs 校准）：
@@ -638,10 +689,6 @@ export function clearPendingDanAnyUpgrades() {
   pendingBackgroundTasks.clear();
 }
 
-export function getPendingDanAnyUpgradeCount() {
-  return pendingBackgroundTasks.size;
-}
-
 export async function replayDirectDanAnyCalls(raw, directCalls) {
   if (!Array.isArray(raw) || !Array.isArray(directCalls) || directCalls.length === 0) return null;
   const itemToSlot = new Map();
@@ -880,15 +927,13 @@ export async function importSourceDanAny(adapterId, input, options = {}) {
     postProcess,
   } = options;
 
-  const countableInput = Array.isArray(input)
-    ? input
-    : (Array.isArray(input?.comments) ? input.comments : null);
-  if (countableInput && !canFitDanAnyFullTask(countableInput.length)) {
+  const estimatedCommentCount = estimateDanAnyCommentCount(input, options);
+  if (estimatedCommentCount !== null && !canFitDanAnyFullTask(estimatedCommentCount)) {
     if (mode === 'full') {
-      log('warn', `[system] [dan-any] Full 导入预估超出当前 V8 堆预算，跳过 (${countableInput.length} 条)`);
-      throw new Error(`Full dan-any import exceeds the available heap budget (${countableInput.length} comments)`);
+      log('warn', `[system] [dan-any] Full 导入预估超出当前 V8 堆预算，跳过 (${estimatedCommentCount} 条)`);
+      throw new Error(`Full dan-any import exceeds the available heap budget (${estimatedCommentCount} comments)`);
     }
-    log('warn', `[system] [dan-any] Full 导入预估超出当前 V8 堆预算，回退 Lite (${countableInput.length} 条)`);
+    log('warn', `[system] [dan-any] Full 导入预估超出当前 V8 堆预算，回退 Lite (${estimatedCommentCount} 条)`);
     return importSourceDanAnyLite(adapterId, input, options);
   }
   const payload = typeof input === 'string' || input instanceof Uint8Array
@@ -1184,16 +1229,15 @@ function commentsToLiteRecords(comments, { forAss = false } = {}) {
 
     const placement = rawMode === 4 ? 4 : rawMode === 5 ? 3 : rawMode === 6 ? 2 : 1;
     const color = Number(parts[2]);
-    const colorRgb = Number.isInteger(color) && color >= 0 && color <= 0xFFFFFF ? color : 0xFFFFFF;
-
-    let gradEndRgb = -1;
+    let colorRgb = Number.isInteger(color) && color >= 0 && color <= 0xFFFFFF ? color : 0xFFFFFF;
+    let gradientStops = [];
     if (typeof comment.color_v2 === 'string' && comment.color_v2.includes(',')) {
       const stops = comment.color_v2.split(',');
-      const endColor = Number(stops[stops.length - 1]);
-      if (Number.isInteger(endColor) && endColor >= 0 && endColor <= 0xFFFFFF && endColor !== colorRgb) {
-        gradEndRgb = endColor;
-      }
+      gradientStops = stops.map(value => Number(value.trim()))
+        .filter(value => Number.isInteger(value) && value >= 0 && value <= 0xFFFFFF);
+      if (gradientStops.length >= 2) colorRgb = gradientStops[0];
     }
+    const gradEndRgb = gradientStops.length >= 2 ? gradientStops.at(-1) : -1;
 
     const rawLike = Number(comment.like);
     const likeCount = Number.isFinite(rawLike) && rawLike >= 0 ? Math.trunc(rawLike) : -1;
@@ -1330,9 +1374,49 @@ async function convertAss(danmuData, envs) {
   return { type: 'ass', data: textDecoder.decode(bytes) };
 }
 
+function sanitizeXmlText(value) {
+  let result = '';
+  for (const char of String(value ?? '')) {
+    const code = char.codePointAt(0);
+    if (code === 0x09 || code === 0x0A || code === 0x0D
+      || (code >= 0x20 && code <= 0xD7FF)
+      || (code >= 0xE000 && code <= 0xFFFD)
+      || (code >= 0x10000 && code <= 0x10FFFF)) {
+      result += char;
+    }
+  }
+  return result;
+}
+
+function sanitizeXmlComment(comment) {
+  if (!comment || typeof comment !== 'object') return comment;
+  return {
+    ...comment,
+    ...(typeof comment.m === 'string' ? { m: sanitizeXmlText(comment.m) } : {}),
+    ...(typeof comment.p === 'string' ? { p: sanitizeXmlText(comment.p) } : {}),
+  };
+}
+
+function buildConvertedResult(spec, format, bytes) {
+  if (spec.type === 'json') {
+    return { type: 'json', data: JSON.parse(textDecoder.decode(bytes)) };
+  }
+  if (spec.type === 'xml') {
+    return { type: 'xml', data: textDecoder.decode(bytes) };
+  }
+  if (spec.type === 'text') {
+    return { type: 'text', data: textDecoder.decode(bytes), contentType: spec.contentType };
+  }
+  return {
+    type: 'binary',
+    data: bytes,
+    filename: format === 'danuni.binpb' ? 'danuni.binpb' : spec.filename,
+  };
+}
+
 async function convertLegacyXmlLite(danmuData) {
   if (!Array.isArray(danmuData?.comments)) return null;
-  const records = commentsToLiteRecords(danmuData.comments);
+  const records = commentsToLiteRecords(danmuData.comments.map(sanitizeXmlComment));
   const { lite } = await getLiteRuntimeForTask({ op: 'export', adapterId: BILI_XML_ADAPTER_ID });
   const exportOpts = { biliXmlLegacyP8: true, lossyMarker: false };
   const data = lite.exportText(records, BILI_XML_ADAPTER_ID, exportOpts);
@@ -1344,7 +1428,7 @@ async function convertLegacyXml(danmuData) {
   const runtime = await getRuntime();
   await runtime.ensureAdapter(BILI_XML_ADAPTER_ID);
   const { pkg, client } = runtime;
-  const bundle = buildFullBundleFromComments(runtime, danmuData.comments);
+  const bundle = buildFullBundleFromComments(runtime, danmuData.comments.map(sanitizeXmlComment));
   const config = pkg.toBinary(
     pkg.adapterOptions.AdapterExportOptionsSchema,
     pkg.create(pkg.adapterOptions.AdapterExportOptionsSchema, {
@@ -1366,30 +1450,18 @@ async function convertDanAnyLite(danmuData, format, envs = {}) {
   if (!spec) return null;
   if (!Array.isArray(danmuData?.comments)) return null;
 
-  const records = commentsToLiteRecords(danmuData.comments);
+  const comments = spec.type === 'xml' ? danmuData.comments.map(sanitizeXmlComment) : danmuData.comments;
+  const records = commentsToLiteRecords(comments);
   const { lite } = await getLiteRuntimeForTask({ op: 'export', adapterId: spec.adapterId });
   const embedSetting = envs?.danAnyExportEmbed || configuredExportEmbed;
+  const supportsEmbed = adapterSupportsExportField(spec.adapterId, 'embed_mode');
   const exportOpts = {
     ...(spec.adapterId === DDPLAY_ADAPTER_ID ? { ddplayEmitColorV2: true } : {}),
-    lossyMarker: false,
-    ...(embedSetting === 'lossy' || embedSetting === 'none' ? { embedMode: embedSetting } : {}),
+    ...(supportsEmbed ? { lossyMarker: false } : {}),
+    ...(supportsEmbed && (embedSetting === 'lossy' || embedSetting === 'none') ? { embedMode: embedSetting } : {}),
   };
   const bytes = lite.export(records, spec.adapterId, exportOpts);
-
-  if (spec.type === 'json') {
-    return { type: 'json', data: JSON.parse(textDecoder.decode(bytes)) };
-  }
-  if (spec.type === 'xml') {
-    return { type: 'xml', data: textDecoder.decode(bytes) };
-  }
-  if (spec.type === 'text') {
-    return { type: 'text', data: textDecoder.decode(bytes), contentType: spec.contentType };
-  }
-  return {
-    type: 'binary',
-    data: bytes,
-    filename: format === 'danuni.binpb' ? 'danuni.binpb' : spec.filename,
-  };
+  return buildConvertedResult(spec, format, bytes);
 }
 
 export async function convertDanAny(danmuData, format, envs = {}, options = {}) {
@@ -1419,21 +1491,24 @@ export async function convertDanAny(danmuData, format, envs = {}, options = {}) 
   await runtime.ensureAdapter(spec.adapterId);
 
   const { pkg, client } = runtime;
-  const bundle = buildFullBundleFromComments(runtime, danmuData.comments);
+  const comments = spec.type === 'xml' ? danmuData.comments.map(sanitizeXmlComment) : danmuData.comments;
+  const bundle = buildFullBundleFromComments(runtime, comments);
 
   const exportEmbedSetting = envs?.danAnyExportEmbed || configuredExportEmbed;
   const exportConfigInit = {};
   if (spec.adapterId === DDPLAY_ADAPTER_ID) {
     exportConfigInit.ddplayEmitColorV2 = true;
   }
-  if (exportEmbedSetting === 'embed') {
-    exportConfigInit.embedMode = pkg.adapterOptions.ExportEmbedMode.EMBED;
-    exportConfigInit.lossyMarker = false;
-  } else if (exportEmbedSetting === 'lossy') {
-    exportConfigInit.embedMode = pkg.adapterOptions.ExportEmbedMode.LOSSY;
-  } else if (exportEmbedSetting === 'none') {
-    exportConfigInit.embedMode = pkg.adapterOptions.ExportEmbedMode.NONE;
-    exportConfigInit.lossyMarker = false;
+  if (adapterSupportsExportField(spec.adapterId, 'embed_mode')) {
+    if (exportEmbedSetting === 'embed') {
+      exportConfigInit.embedMode = pkg.adapterOptions.ExportEmbedMode.EMBED;
+      exportConfigInit.lossyMarker = false;
+    } else if (exportEmbedSetting === 'lossy') {
+      exportConfigInit.embedMode = pkg.adapterOptions.ExportEmbedMode.LOSSY;
+    } else if (exportEmbedSetting === 'none') {
+      exportConfigInit.embedMode = pkg.adapterOptions.ExportEmbedMode.NONE;
+      exportConfigInit.lossyMarker = false;
+    }
   }
   const exportOptions = Object.keys(exportConfigInit).length > 0
     ? {
@@ -1444,19 +1519,5 @@ export async function convertDanAny(danmuData, format, envs = {}, options = {}) 
       }
     : undefined;
   const bytes = client.export(bundle, spec.adapterId, undefined, exportOptions);
-
-  if (spec.type === 'json') {
-    return { type: 'json', data: JSON.parse(textDecoder.decode(bytes)) };
-  }
-  if (spec.type === 'xml') {
-    return { type: 'xml', data: textDecoder.decode(bytes) };
-  }
-  if (spec.type === 'text') {
-    return { type: 'text', data: textDecoder.decode(bytes), contentType: spec.contentType };
-  }
-  return {
-    type: 'binary',
-    data: bytes,
-    filename: format === 'danuni.binpb' ? 'danuni.binpb' : spec.filename,
-  };
+  return buildConvertedResult(spec, format, bytes);
 }

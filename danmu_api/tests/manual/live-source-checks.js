@@ -444,7 +444,7 @@ test('真实数据源手工巡检：接口与缓存快照', async t => {
     // mango
     // const keyword = "锦月如歌";
     // bilibili
-    // const keyword = "国王排名";
+    // const keyword = "圣斗士星矢 THE LOST CANVAS 冥王神话";
     // youku
     // const keyword = "黑白局";
     // renren

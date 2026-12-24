@@ -418,11 +418,6 @@ export async function readPersistedCommentCacheState(cacheKey, { allowStale = fa
   return { comments, fresh: hit.fresh, source: hit.source };
 }
 
-export async function readPersistedCommentCache(cacheKey) {
-  const hit = await readPersistedCommentCacheState(cacheKey, { allowStale: false });
-  return hit ? hit.comments : null;
-}
-
 export async function writePersistedCommentCache(cacheKey, comments, { expectedEpoch = getCommentCacheEpoch() } = {}) {
   if (!isCommentCachePersistEnabled() || !cacheKey || !Array.isArray(comments) || comments.length === 0) return false;
   if (expectedEpoch !== getCommentCacheEpoch()) return false;
@@ -538,7 +533,6 @@ export async function getFormattedCommentCacheWithL2(cacheKey, formatCacheKey) {
     result: l2,
     tier: 'full',
     generation: entry.generation,
-    commentTier: entry.tier,
   };
 }
 

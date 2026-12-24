@@ -21,6 +21,55 @@ const sameTitleExceptDubVersion = (left, right) => {
   return Boolean(a && a === b);
 };
 
+export function applyCombinedSegmentWindow(items, { start = 0, end = 0, offset = 0 } = {}) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const records = [];
+  for (let index = 0; index < items.length; index++) {
+    const comment = items[index];
+    if (!comment || typeof comment !== 'object') continue;
+    let time = 0;
+    if (comment.p && typeof comment.p === 'string') time = parseFloat(comment.p.split(',')[0]);
+    else if (comment.t !== undefined) time = Number(comment.t);
+    else if (comment.progress !== undefined) time = comment.progress / 1000;
+    if (!Number.isFinite(time) || time < 0) continue;
+    records.push({
+      id: String(index),
+      positionMs: Math.round(time * 1000),
+      placement: 1,
+      colorRgb: 16777215,
+      gradEndRgb: -1,
+      likeCount: -1,
+      fontSize: 25,
+      opacity: -1,
+      sendTime: 0,
+      author: '',
+      text: '',
+    });
+  }
+  const { records: processed } = timelineLiteSync(records, {
+    clipStartMs: start * 1000,
+    clipEndMs: end * 1000,
+    offsetMs: (offset - start) * 1000,
+    negativePolicy: 'clamp_zero',
+    dedupe: false,
+    sortByPosition: false,
+  });
+  const filtered = [];
+  for (const rec of processed) {
+    const comment = { ...items[Number(rec.id)] };
+    const shiftedTime = rec.positionMs / 1000;
+    if (comment.p && typeof comment.p === 'string') {
+      const parts = comment.p.split(',');
+      parts[0] = shiftedTime.toFixed(5);
+      comment.p = parts.join(',');
+    }
+    if (comment.t !== undefined) comment.t = shiftedTime;
+    if (comment.progress !== undefined) comment.progress = rec.positionMs;
+    filtered.push(comment);
+  }
+  return filtered;
+}
+
 // =====================
 // 获取b站弹幕
 // =====================
@@ -1218,50 +1267,7 @@ export default class BilibiliSource extends BaseSource {
         const start = parseFloat(hashParams.get('combine_start')) || 0;
         const end = parseFloat(hashParams.get('combine_end')) || 0;
         const offset = parseFloat(hashParams.get('combine_offset')) || 0;
-        combinePostProcess = (items) => {
-          // 区间截取与时间平移交由 dan-any Lite timeline 算子执行
-          const records = items.map((c, index) => {
-            let time = 0;
-            if (c.p && typeof c.p === 'string') time = parseFloat(c.p.split(',')[0]);
-            else if (c.t !== undefined) time = Number(c.t);
-            else if (c.progress !== undefined) time = c.progress / 1000;
-            return {
-              id: String(index),
-              positionMs: Number.isFinite(time) ? Math.max(0, Math.round(time * 1000)) : 0,
-              placement: 1,
-              colorRgb: 16777215,
-              gradEndRgb: -1,
-              likeCount: -1,
-              fontSize: 25,
-              opacity: -1,
-              sendTime: 0,
-              author: '',
-              text: '',
-            };
-          });
-          const { records: processed } = timelineLiteSync(records, {
-            clipStartMs: start * 1000,
-            clipEndMs: end * 1000,
-            offsetMs: (offset - start) * 1000,
-            negativePolicy: 'clamp_zero',
-            dedupe: false,
-            sortByPosition: false,
-          });
-          const filtered = [];
-          for (const rec of processed) {
-            const c = { ...items[Number(rec.id)] };
-            const shiftedTime = rec.positionMs / 1000;
-            if (c.p && typeof c.p === 'string') {
-              const parts = c.p.split(',');
-              parts[0] = shiftedTime.toFixed(5);
-              c.p = parts.join(',');
-            }
-            if (c.t !== undefined) c.t = shiftedTime;
-            if (c.progress !== undefined) c.progress = rec.positionMs;
-            filtered.push(c);
-          }
-          return filtered;
-        };
+        combinePostProcess = (items) => applyCombinedSegmentWindow(items, { start, end, offset });
       }
 
       // 处理响应数据并返回 contents 格式的弹幕

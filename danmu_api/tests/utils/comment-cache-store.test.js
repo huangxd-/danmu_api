@@ -329,7 +329,7 @@ test('L2 过期或低于 COMMENT_CACHE_MIN_COUNT 时自动忽略，不回填无�
   assert.equal(await writePersistedCommentCache('https://example.test/disabled-persist', [{ p: '1.00,1,16777215', m: '禁用持久化' }]), false);
 });
 
-test('issue #420：弹幕缓存过期后先保留，上游异常/空/低条数时回退旧弹幕，恢复后正常覆盖更新', async context => {
+test('弹幕缓存过期后先保留，上游异常/空/低条数时回退旧弹幕，恢复后正常覆盖更新', async context => {
   const originalCwd = process.cwd();
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'danmu-stale-fallback-'));
   await fs.mkdir(path.join(tempDir, '.cache'), { recursive: true });
@@ -467,7 +467,7 @@ test('issue #420：弹幕缓存过期后先保留，上游异常/空/低条数�
   assert.equal(bodyHit.comments.length, 130);
 });
 
-test('issue #420：高并发同视频弹幕请求通过 Single-Flight 合并，仅发起 1 次上游抓取', async context => {
+test('高并发同视频弹幕请求通过 Single-Flight 合并，仅发起 1 次上游抓取', async context => {
   resetSearchState();
   clearPendingDanAnyUpgrades();
   context.after(async () => {

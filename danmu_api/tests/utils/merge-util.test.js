@@ -1627,3 +1627,68 @@ test('alignSourceTimelines 无 dandan 源或偏移低于阈值时保持输入不
   assert.equal(JSON.stringify(source), snapshot, '偏移低于阈值不触发对齐');
   assert.equal(same[1], source, '未对齐时保持原数组引用');
 });
+
+test('alignSourceTimelines 传递匹配率与偏移阈值参数', () => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  const build = times => times.map((time, index) => ({
+    m: `t${index}`,
+    p: `${time.toFixed(2)},1,25,16777215`,
+    t: time,
+  }));
+  const dandan = build([10, 20, 30, 40, 50]);
+
+  const borderline = build([15, 25, 35, 45, 500]);
+  const strict = [dandan, borderline];
+  alignSourceTimelines(strict, ['dandan', 'tencent'], ['d1', 't1'], 0.99, 1);
+  assert.equal(strict[1][0].t, 15, '匹配率不足 0.99 时不应用偏移');
+
+  const relaxed = [dandan, build([15, 25, 35, 45, 500])];
+  alignSourceTimelines(relaxed, ['dandan', 'tencent'], ['d2', 't2'], 0.8, 1);
+  assert.equal(relaxed[1][0].t, 10, '匹配率达到 0.8 时应用偏移');
+
+  const belowOffsetThreshold = [dandan, build([12, 22, 32, 42, 52])];
+  alignSourceTimelines(belowOffsetThreshold, ['dandan', 'tencent'], ['d3', 't3'], 0.8, 10);
+  assert.equal(belowOffsetThreshold[1][0].t, 12, '偏移低于 offsetThreshold 秒时不应用');
+});
+
+test('alignSourceTimelines 只改时间字段并保留非标准源对象结构', () => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  const dandan = Array.from({ length: 5 }, (_, index) => ({
+    m: `t${index}`,
+    p: `${10 + index * 10}.00,1,25,16777215,[dandan]`,
+    t: 10 + index * 10,
+  }));
+  const bilibili = Array.from({ length: 5 }, (_, index) => ({
+    progress: 15000 + index * 10000,
+    mode: 1,
+    color: 16777215,
+    content: `t${index}`,
+  }));
+  const sohu = Array.from({ length: 5 }, (_, index) => ({
+    m: `t${index}`,
+    p: `${15 + index * 10}.00,1,25,255,1700000000,0,u0,id${index}`,
+    like: 7,
+    t: 15 + index * 10,
+  }));
+  const leshi = Array.from({ length: 5 }, (_, index) => ({
+    m: `t${index}`,
+    p: `${15 + index * 10}.00,5,25,16711680,[leshi]`,
+    t: 15 + index * 10,
+  }));
+  const results = [dandan, bilibili, sohu, leshi];
+
+  alignSourceTimelines(results, ['dandan', 'bilibili', 'sohu', 'leshi'], ['1', '2', '3', '4'], 0.8, 1);
+
+  assert.deepEqual(results[1][0], {
+    progress: 10000,
+    mode: 1,
+    color: 16777215,
+    content: 't0',
+  }, 'B 站对象只平移 progress，不注入 p/m');
+  assert.equal('p' in results[1][0], false);
+  assert.equal('m' in results[1][0], false);
+
+  assert.equal(results[2][0].p, '10.00,1,25,255,1700000000,0,u0,id0', '搜狐 8 字段 p 仅改首字段');
+  assert.equal(results[2][0].like, 7, '搜狐 like 保留');
+  assert.equal(results[3][0].p, '10.00,5,25,16711680,[leshi]', '乐视 p 结构保留');
+});

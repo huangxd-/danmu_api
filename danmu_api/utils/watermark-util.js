@@ -142,9 +142,10 @@ export function applyDanmuWatermarks(danmuData, context = {}, options = {}) {
   const injected = report?.watermarksInjected ?? 0;
   if (injected === 0) return danmuData;
 
+  const originalTexts = new Map(timed.map(item => [item.index, item.comment.m]));
   for (const rec of processed) {
     const index = Number(rec.id);
-    if (Number.isInteger(index) && comments[index] && rec.text !== timed.find(item => item.index === index)?.comment.m) {
+    if (Number.isInteger(index) && comments[index] && rec.text !== originalTexts.get(index)) {
       comments[index] = { ...comments[index], m: rec.text };
     }
   }

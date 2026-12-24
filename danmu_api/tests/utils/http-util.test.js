@@ -11,6 +11,7 @@ import {
   sortedQueryString, updateQueryString, getPathname, toLogSourceName, runWithHttpCache,
   getPageTitle, httpGetWithStreamCheck, sourceLogContext, httpCacheContext, httpPost, isHttpUrl, isPublicHttpUrl,
   resolvePublicHttpTarget, createPinnedLookup, shouldSwitchRedirectToGet, getActiveSsrfPolicy, resolveEnvProxyUrl,
+  httpFailureContext,
 } from '../../utils/http-util.js';
 import {
   parseIpCidrRule, parseIpCidrList, isIpInCidr, detectRuntimePlatformProfile, resolveSsrfPolicy,
@@ -27,6 +28,40 @@ test('httpPatch 的 allow_redirects 与 GET/POST 行为一致', async () => {
 
   await withMockFetch(capture, () => httpPatch('http://example.com/b', 'body', {}));
   assert.strictEqual(seenOptions.redirect, 'follow', '默认跟随重定向');
+});
+
+test('httpGet 重试成功后不计失败，最终失败只计一次', async () => {
+  const successState = { failures: 0, lastError: null, hadSuccess: false };
+  let calls = 0;
+  const result = await httpFailureContext.run(successState, () => withMockFetch(
+    async () => {
+      calls += 1;
+      if (calls === 1) {
+        throw Object.assign(new Error('first attempt timed out'), { cause: { code: 'ETIMEDOUT' } });
+      }
+      return new Response('[]', { status: 200 });
+    },
+    () => httpGet('https://retry.example.com/ok', { retries: 1, timeout: 1000 }),
+  ));
+  assert.deepStrictEqual(result.data, []);
+  assert.strictEqual(successState.failures, 0, '中间失败次数不累计');
+  assert.strictEqual(successState.hadSuccess, true, '记录曾成功响应');
+
+  const failedState = { failures: 0, lastError: null, hadSuccess: false };
+  calls = 0;
+  await assert.rejects(
+    httpFailureContext.run(failedState, () => withMockFetch(
+      async () => {
+        calls += 1;
+        throw Object.assign(new Error('timeout'), { cause: { code: 'ETIMEDOUT' } });
+      },
+      () => httpGet('https://retry.example.com/fail', { retries: 1, timeout: 1000 }),
+    )),
+    /timeout/,
+  );
+  assert.strictEqual(calls, 2);
+  assert.strictEqual(failedState.failures, 1, '重试耗尽后只记一次失败');
+  assert.strictEqual(failedState.hadSuccess, false);
 });
 
 // ============================================================================

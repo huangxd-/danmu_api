@@ -478,10 +478,6 @@ function rememberStaleCommentEntry(videoUrl, entry) {
     }
 }
 
-export function clearStaleCommentFallback() {
-    staleCommentFallbackMap.clear();
-}
-
 export function getCommentCacheEpoch() {
     return commentCacheEpoch;
 }

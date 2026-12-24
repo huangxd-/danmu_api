@@ -31,6 +31,10 @@ const liveEnv = { ...(options['env-file'] ? parseEnv(fs.readFileSync(options['en
 const cases = selectedCases.map(entry => prepareLiveCase(entry, liveEnv));
 const secrets = cases.flatMap(entry => Object.values(entry.params));
 const redact = value => redactLiveText(value, secrets);
+// 默认不读本地 .env（见 README）；失败时提示，避免把「没带 Cookie/代理」误判成源回归。
+const envFileHint = live && !options['env-file'] && fs.existsSync(path.join(root, 'config', '.env'))
+  ? '\nHINT: config/.env exists but was not loaded; re-run with --env-file config/.env'
+  : '';
 
 if (options.list) {
   for (const entry of cases) console.log(`${entry.source}: ${entry.scope}${entry.skipReason ? ` — SKIP: ${entry.skipReason}` : ''}`);
@@ -147,7 +151,7 @@ try {
         return { source, scope, status: 'pass', durationMs: Date.now() - startedAt, data };
       } catch (error) {
         const message = redact(error.message);
-        console.error(`FAIL: ${source} [${scope}] ${message}\n${diagnostics(data)}`);
+        console.error(`FAIL: ${source} [${scope}] ${message}\n${diagnostics(data)}${envFileHint}`);
         return { source, scope, status: 'fail', durationMs: Date.now() - startedAt, error: message, data };
       }
     }, concurrency);

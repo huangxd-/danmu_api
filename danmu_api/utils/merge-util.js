@@ -6,6 +6,7 @@ import { simplized } from '../utils/zh-util.js';
 import { stripNonTitleChars, convertChineseNumber, getDubVersionLabel, LANG_CN_MANDARIN, LANG_CN_CANTONESE, LANG_CN_TAIWANESE, LANG_CN_HONGKONG, LANG_CN_SUBTITLE, LANG_JP_SOURCE } from '../utils/common-util.js';
 import { platformKey, sourceKey } from './platform-util.js';
 import { alignSourcesLite } from './dan-any-process.js';
+import { applyOffset } from './offset-util.js';
 
 // ==============================================================================
 //  源合并处理工具 (merge-util.js)
@@ -3748,18 +3749,16 @@ export function alignSourceTimelines(results, sourceNames, realIds, minMatchRati
     return results;
   }
 
-  const { results: aligned, estimates } = alignSourcesLite(results, dandanIndex);
-  aligned.forEach((list, idx) => {
-    if (idx === dandanIndex || !list?.length) return;
-    const estimate = estimates.find(item => item.batchIndex === idx);
-    if (estimate?.applied) {
-      log("info", `[merge][aligntimeline] ${sourceNames[idx]}:${realIds[idx]} 应用偏移 ${Math.round(estimate.estimatedOffsetMs / 1000)}s`);
-    }
+  const { estimates } = alignSourcesLite(results, dandanIndex, {
+    minMatchRatio,
+    offsetThresholdMs: offsetThreshold * 1000,
   });
-  aligned.forEach((list, index) => {
-    if (index !== dandanIndex && estimates.some(item => item.batchIndex === index && item.applied)) {
-      results[index] = list;
-    }
-  });
+  for (const estimate of estimates) {
+    const index = estimate.batchIndex;
+    if (index === dandanIndex || !estimate.applied) continue;
+    const offsetSeconds = -estimate.estimatedOffsetMs / 1000;
+    results[index] = applyOffset(results[index], offsetSeconds);
+    log("info", `[merge][aligntimeline] ${sourceNames[index]}:${realIds[index]} 应用偏移 ${Math.round(offsetSeconds)}s`);
+  }
   return results;
 }

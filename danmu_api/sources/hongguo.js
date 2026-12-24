@@ -19,7 +19,7 @@ import {
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { getDeviceIdentity, deviceIdentityReady, rotateDeviceIdentity } from "../utils/device-identity-util.js";
 import { generateValidStartDate } from "../utils/time-util.js";
-import { getActiveDanAnyMode, importSourceDanAny } from "../utils/dan-any.js";
+import { getDanAnyDualTrackSession, importSourceDanAny } from "../utils/dan-any.js";
 import { titleMatches, normalizeTitleForMatch } from "../utils/common-util.js";
 import { SegmentListResponse } from "../models/dandan-model.js";
 
@@ -28,6 +28,11 @@ import { SegmentListResponse } from "../models/dandan-model.js";
 // signed Hongguo requests must forward their JSON body and auth headers
 // byte-for-byte.
 export const hongguoNodeHttp = Object.freeze({ get: httpGet, post: httpPost });
+
+function shouldSkipSourceCacheForDualUpgrade() {
+  const session = getDanAnyDualTrackSession();
+  return session?.mode === 'lite' && session?.upgradable === true;
+}
 
 // 身份参数按红果短剧 7.4.9.32 APK（2026-12 最新版）逆向核对：
 // aid/app_name/网关/接口路径未变；真实渠道 update_64，UA 模板 novelread/<版本> (Linux; Android <版本>; <机型>)。
@@ -1962,7 +1967,7 @@ export default class HongguoSource extends BaseSource {
         cursor: String(listInfo.cursor || ""),
         hasMore: Boolean(listInfo.has_more),
       };
-      if (getActiveDanAnyMode() !== 'lite') {
+      if (!shouldSkipSourceCacheForDualUpgrade()) {
         this.commentWindowCache.set(cacheKey, result);
         while (this.commentWindowCache.size > COMMENT_WINDOW_CACHE_MAX) {
           this.commentWindowCache.delete(this.commentWindowCache.keys().next().value);
@@ -2081,7 +2086,7 @@ export default class HongguoSource extends BaseSource {
         log("warn", `[Hongguo] 全集弹幕部分完成: ${failed.length}/${attempted.length} 集抓取失败`);
       }
       const comments = dedupeDanmus(groupedResults.flatMap((result) => result.comments));
-      if (getActiveDanAnyMode() !== 'lite') {
+      if (!shouldSkipSourceCacheForDualUpgrade()) {
         this.seriesDanmuCache.set(normalizedSeriesId, { comments, timestamp: Date.now() });
         while (this.seriesDanmuCache.size > SERIES_DANMU_CACHE_MAX) {
           this.seriesDanmuCache.delete(this.seriesDanmuCache.keys().next().value);

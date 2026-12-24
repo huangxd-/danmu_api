@@ -1,54 +1,74 @@
 const LOW_THRESHOLD_TAGS = ['hanjutv', 'sohu', 'bilibili1', 'migu'];
 
-export function readPosition(comment) {
+function readPosition(comment) {
   if (Number.isFinite(Number(comment?.t))) return Number(comment.t);
   const parsed = parseFloat(String(comment?.p ?? '').split(',')[0]);
-  return Number.isFinite(parsed) ? parsed : 0;
+  if (Number.isFinite(parsed)) return parsed;
+  if (Number.isFinite(Number(comment?.progress))) return Number(comment.progress) / 1000;
+  if (Number.isFinite(Number(comment?.timepoint))) return Number(comment.timepoint);
+  return 0;
 }
 
-export function readMode(comment) {
+function readMode(comment) {
   const mode = Number(String(comment?.p ?? '').split(',')[1]);
-  return Number.isFinite(mode) ? mode : 1;
+  if (Number.isFinite(mode)) return mode;
+  const fallback = Number(comment?.mode);
+  return Number.isFinite(fallback) ? fallback : 1;
 }
 
 function readColor(comment) {
   const parts = String(comment?.p ?? '').split(',');
   const color = Number(parts[2]);
-  return Number.isInteger(color) && color >= 0 && color <= 0xFFFFFF ? color : 0xFFFFFF;
+  if (Number.isInteger(color) && color >= 0 && color <= 0xFFFFFF) return color;
+  const fallback = Number(comment?.color);
+  return Number.isInteger(fallback) && fallback >= 0 && fallback <= 0xFFFFFF ? fallback : 0xFFFFFF;
 }
 
 export function readSourceTag(comment) {
   return String(comment?.p ?? '').split(',')[3]?.replace(/^\[|\]$/g, '') ?? '';
 }
 
-function readGradientEnd(comment) {
+function readGradientStops(comment) {
   const raw = String(comment?.color_v2 ?? '');
-  if (!raw.includes(',')) return -1;
-  const end = Number(raw.split(',').at(-1));
-  return Number.isInteger(end) && end >= 0 && end <= 0xFFFFFF ? end : -1;
+  if (!raw.includes(',')) return [];
+  return raw.split(',')
+    .map(value => Number(value.trim()))
+    .filter(value => Number.isInteger(value) && value >= 0 && value <= 0xFFFFFF);
+}
+
+function readText(comment) {
+  if (typeof comment?.m === 'string') return comment.m;
+  if (typeof comment?.content === 'string') return comment.content;
+  return String(comment?.m ?? comment?.content ?? '');
 }
 
 export function toLiteRecords(comments) {
-  return comments.map((comment, index) => ({
-    id: String(comment?.cid ?? index + 1),
-    positionMs: Math.max(0, Math.round(readPosition(comment) * 1000)),
-    placement: readMode(comment) === 4 ? 4 : readMode(comment) === 5 ? 3 : readMode(comment) === 6 ? 2 : 1,
-    colorRgb: readColor(comment),
-    gradEndRgb: readGradientEnd(comment),
-    likeCount: Number.isFinite(comment?.like) && comment.like >= 0 ? Math.trunc(comment.like) : -1,
-    fontSize: 25,
-    opacity: -1,
-    sendTime: 0,
-    author: '',
-    text: String(comment?.m ?? ''),
-    ...(readSourceTag(comment) ? { sourceTag: readSourceTag(comment) } : {}),
-  }));
+  return comments.map((comment, index) => {
+    const gradientStops = readGradientStops(comment);
+    const sourceTag = readSourceTag(comment);
+    return {
+      id: String(comment?.cid ?? index + 1),
+      positionMs: Math.max(0, Math.round(readPosition(comment) * 1000)),
+      placement: readMode(comment) === 4 ? 4 : readMode(comment) === 5 ? 3 : readMode(comment) === 6 ? 2 : 1,
+      colorRgb: gradientStops.length >= 2 ? gradientStops[0] : readColor(comment),
+      gradEndRgb: gradientStops.length >= 2 ? gradientStops.at(-1) : -1,
+      likeCount: Number.isFinite(comment?.like) && comment.like >= 0 ? Math.trunc(comment.like) : -1,
+      fontSize: 25,
+      opacity: -1,
+      sendTime: 0,
+      author: '',
+      text: readText(comment),
+      ...(sourceTag ? { sourceTag } : {}),
+    };
+  });
 }
 
-export function fromLiteRecords(records, originals) {
+export function fromLiteRecords(records, originals, options = {}) {
   const byId = new Map(originals.map((comment, index) => [String(comment?.cid ?? index + 1), comment]));
   return records.map(record => {
     const original = byId.get(record.id) ?? {};
+    const originalStops = readGradientStops(original);
+    const originalColor = readColor(original);
     const mode = record.placement === 4 ? 4 : record.placement === 3 ? 5 : record.placement === 2 ? 6 : 1;
     const tag = record.sourceTag ? `,[${record.sourceTag}]` : '';
     const result = {
@@ -59,7 +79,21 @@ export function fromLiteRecords(records, originals) {
       ...(Object.hasOwn(original, 'progress') ? { progress: Math.round(record.positionMs) } : {}),
     };
     delete result.like;
-    if (record.gradEndRgb >= 0) result.color_v2 = `${record.colorRgb},${record.gradEndRgb}`;
+
+    let colorV2;
+    if (originalStops.length >= 2) {
+      if (options.colorMode === 'reset') {
+        colorV2 = originalStops.map(() => record.colorRgb).join(',');
+      } else {
+        const stops = originalStops.slice();
+        if (record.colorRgb !== originalColor) stops[0] = record.colorRgb;
+        if (record.gradEndRgb >= 0) stops[stops.length - 1] = record.gradEndRgb;
+        colorV2 = stops.join(',');
+      }
+    } else if (record.gradEndRgb >= 0) {
+      colorV2 = `${record.colorRgb},${record.gradEndRgb}`;
+    }
+    if (colorV2 !== undefined) result.color_v2 = colorV2;
     else delete result.color_v2;
     return result;
   });

@@ -61,7 +61,7 @@ function encodeBiliSegItem({ id = 0, progress, mode, color = 16777215, content }
   return [...encodeVarint((1 << 3) | 2), ...encodeVarint(elem.length), ...elem];
 }
 
-test('Lite 与 Full 双引擎覆盖全部 34 个可导出格式及新增 jiongciyuan/dongmanguo 格式', async () => {
+test('Lite 与 Full 双引擎覆盖全部 34 个可导出格式及 jiongciyuan/dongmanguo 格式', async () => {
   const sample = {
     comments: [
       { cid: 101, p: '1.5,1,16777215,uid-a', m: '普通弹幕', color_v2: '16777215,255' },
@@ -76,6 +76,23 @@ test('Lite 与 Full 双引擎覆盖全部 34 个可导出格式及新增 jiongci
     assert.notEqual(lite, null, `lite ${format} 不应为 null`);
     assert.notEqual(full, null, `full ${format} 不应为 null`);
     assert.equal(lite.type, full.type, format);
+  }
+});
+
+test('Lite 与 Full 导出对不支持 embed_mode 的格式忽略元数据模式', async () => {
+  const sample = {
+    comments: [
+      { cid: 101, p: '1.5,1,16777215,uid-a', m: '普通弹幕', color_v2: '16777215,255' },
+    ],
+  };
+  const formats = ['danuni.v2.json', 'danuni.binpb', 'danuni.v3.bundle', 'generic.delimited'];
+  for (const mode of ['lite', 'full']) {
+    for (const embed of ['embed', 'lossy', 'none']) {
+      for (const format of formats) {
+        const converted = await convertDanAny(sample, format, { danAnyExportEmbed: embed }, { mode });
+        assert.notEqual(converted, null, `${mode} ${format} ${embed} 不应返回 null`);
+      }
+    }
   }
 });
 
@@ -202,6 +219,45 @@ test('Full 升级按堆上限与剩余堆预算估算，阻止大批量 OOM 风�
   });
   await waitForPendingDanAnyUpgrades();
   assert.equal(fullTaskRan, false);
+});
+
+test('Full 导入预算闸门覆盖常见源包装对象与嵌套序列化 payload', async context => {
+  setHostResourceProfileForTest({ tier: 'low', heapLimitMB: 64, memoryLimitMB: 128, cpuCount: 1, runtime: 'node' });
+  setMemoryUsageForTest(() => ({ heapUsed: 60 * 1024 * 1024, rss: 100 * 1024 * 1024 }));
+  context.after(() => {
+    setHostResourceProfileForTest(null);
+    setMemoryUsageForTest(null);
+  });
+
+  assert.equal(canFitDanAnyFullTask(100), false);
+  const comments = Array.from({ length: 100 }, (_, index) => ({ time_offset: index, content: 'x' }));
+  const payloads = [
+    ['comments', { comments }],
+    ['barrage_list', { barrage_list: comments }],
+    ['data.items', { status: 0, data: { items: comments } }],
+    ['body.result', { code: 200, body: { result: comments } }],
+    ['info.comments', { info: { comments } }],
+    ['data.danmu', { data: { danmu: comments, totalCount: comments.length } }],
+    ['danmakuList', { danmakuList: comments }],
+    ['data.list', { data: { list: comments } }],
+    ['old/new barrage arrays', { old_barrages: [], new_barrages: comments }],
+    ['nested JSON result', { data: { result: JSON.stringify({ data: { result: comments } }) } }],
+  ];
+  for (const [name, payload] of payloads) {
+    await assert.rejects(
+      importSourceDanAny('dan_any.adapter.tencent-json', payload, { mode: 'full' }),
+      /available heap budget/,
+      name,
+    );
+  }
+  await assert.rejects(
+    importSourceDanAny('dan_any.adapter.tencent-json', { opaque_payload: comments }, {
+      mode: 'full',
+      estimatedCommentCount: comments.length,
+    }),
+    /available heap budget/,
+    '显式 estimatedCommentCount 应优先参与预算判定',
+  );
 });
 
 test('双线全链路（JSON 源）：先轻量解析输出并写 lite 缓存，后台全量计算完成后自动切换缓存数据且不重复抓取', async context => {
@@ -594,6 +650,50 @@ test('前端开放配置项 DAN_ANY_MODE / DAN_ANY_BACKEND / DAN_ANY_NATIVE_DOWN
   assert.equal(getCommentCacheEntry(resolveCommentCacheKey(fullUrl))?.tier, 'full');
 });
 
+test('segmentflag 入口按 DAN_ANY_MODE 选择 Lite 或 Full 引擎', async context => {
+  resetSearchState();
+  context.after(resetSearchState);
+  context.mock.method(TencentSource.prototype, 'getComments', async (_url, _plat, segmentFlag) => {
+    assert.equal(segmentFlag, true);
+    return [{ p: '1.00,1,16777215,uid-segment', m: '分段模式探测' }];
+  });
+  addAnime({
+    animeId: 6010605,
+    bangumiId: 'segment-mode',
+    animeTitle: '分段模式测试剧',
+    source: 'tencent',
+    links: [{ title: '【qq】 第1集', url: 'https://v.qq.com/x/cover/segment-mode/ep1.html' }],
+  });
+  const episode = Globals.animes.find(anime => anime.animeId === 6010605).links[0];
+  const baseEnv = {
+    LOG_LEVEL: 'error',
+    RATE_LIMIT_MAX_REQUESTS: '0',
+    COMMENT_CACHE_MIN_COUNT: '0',
+    LOCAL_CACHE_ENABLED: 'false',
+    CONVERT_COLOR: 'default',
+  };
+  const requestMode = async (mode, path) => {
+    const response = await handleRequestWithTrace(
+      new MockRequest(`${urlPrefix}${path}`),
+      { ...baseEnv, DAN_ANY_MODE: mode },
+      'node',
+      `segment-mode-${mode}`,
+    );
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+
+  for (const mode of ['lite', 'full']) {
+    const byId = await requestMode(mode, `/api/v2/comment/${episode.id}?format=ddplay.json&segmentflag=1`);
+    assert.equal(Boolean(byId.dan_any), mode === 'full', `getComment segmentflag 应使用 ${mode}`);
+    const byUrl = await requestMode(
+      mode,
+      `/api/v2/comment?url=${encodeURIComponent('https://v.qq.com/x/cover/segment-mode/ep1.html')}&format=ddplay.json&segmentflag=1`,
+    );
+    assert.equal(Boolean(byUrl.dan_any), mode === 'full', `getCommentByUrl segmentflag 应使用 ${mode}`);
+  }
+});
+
 test('低内存/低配设备自动收敛为 Lite + JS 不预热 WASM，高内存水位熔断跳过后台全量任务且串行队列有界防 OOM', async context => {
   resetSearchState();
   clearPendingDanAnyUpgrades();
@@ -678,7 +778,7 @@ test('低内存/低配设备自动收敛为 Lite + JS 不预热 WASM，高内存
   assert.equal(getCommentCacheEntry(resolveCommentCacheKey(lowMemUrl))?.tier, 'lite', '低内存容器默认不触发后台 Full 升级');
 });
 
-test('Node without process.getBuiltinModule uses the compatible builtin loader', () => {
+test('Node 缺少 process.getBuiltinModule 时使用兼容内置模块加载器', () => {
   const descriptor = Object.getOwnPropertyDescriptor(process, 'getBuiltinModule');
   try {
     Object.defineProperty(process, 'getBuiltinModule', { configurable: true, value: undefined });
