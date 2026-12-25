@@ -390,3 +390,16 @@ test('maiduidui SOURCE_CHANNELS restricts search to configured channel', async (
   assert.equal(webResults[0].name, '网页结果');
   assert.deepEqual(calls, [searchUrl]);
 });
+
+test('maiduidui webToken signs web search payload and sends wtkofmdd cookie', () => {
+  Globals.init({ MAIDUIDUI_WEB_TOKEN: 'login-token-xyz' });
+  const source = new MaiduiduiSource();
+  const payload = source.getWebSearchPayload('寻秦记');
+  const expected = createHash('md5')
+    .update(`webToken:login-token-xyz|time:${payload.time}|privateKey:${webSearchKey}|data:keyWord=寻秦记&`)
+    .digest('hex');
+  assert.equal(payload.sign, expected);
+  assert.equal(payload.webToken, 'login-token-xyz');
+  assert.equal(source.getWebSearchHeaders('寻秦记').Cookie, 'wtkofmdd=login-token-xyz');
+  Globals.init({});
+});

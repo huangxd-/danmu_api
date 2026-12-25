@@ -24,7 +24,7 @@ export class Envs {
   static sensitiveKeys = new Set();
 
   // 允许在值中写入 # 等 dotenv 视为注释字符的变量；读取时绕过 dotenv 截断以保留完整内容。加密变量按掩码写入预览集合，原始值仅供运行期使用与日志脱敏。
-  static RAW_ENV_KEYS = new Set(['ADMIN_TOKEN', 'AI_API_KEY', 'AI_MATCH_PROMPT', 'ANIME_TITLE_FILTER', 'AUTO_MATCH_MAPPING_TABLE', 'BILIBILI_ACCESS_KEY', 'BILIBILI_COOKIE', 'BLOCKED_WORDS', 'COLOR_POOL', 'CUSTOM_MERGE_RULES', 'CUSTOM_SOURCE_API_URL', 'DANDANPLAY_ACCOUNT', 'DANDANPLAY_PASSWORD', 'DANMU_OFFSET', 'DANMU_PUSH_URL', 'DANMU_WATERMARK_SECRET', 'DANMU_WATERMARK_TEXT', 'DEPLOY_PLATFROM_ACCOUNT', 'DEPLOY_PLATFROM_PROJECT', 'DEPLOY_PLATFROM_TOKEN', 'DOUBAN_COOKIE', 'EPISODE_TITLE_FILTER', 'HONGGUO_DEVICE_IDENTITY', 'IP_BLACKLIST', 'LOCAL_REDIS_URL', 'MAIDUIDUI_DEVICE_IDENTITY', 'OTHER_SERVER', 'PROXY_URL', 'SOURCE_CHANNELS', 'TITLE_MAPPING_TABLE', 'TITLE_NOISE_FILTER', 'TITLE_PLATFORM_MAP', 'TMDB_API_KEY', 'TOKEN', 'UPSTASH_REDIS_REST_TOKEN', 'UPSTASH_REDIS_REST_URL', 'VOD_SERVERS']);
+  static RAW_ENV_KEYS = new Set(['ADMIN_TOKEN', 'AI_API_KEY', 'AI_MATCH_PROMPT', 'ANIME_TITLE_FILTER', 'AUTO_MATCH_MAPPING_TABLE', 'BILIBILI_ACCESS_KEY', 'BILIBILI_COOKIE', 'BLOCKED_WORDS', 'COLOR_POOL', 'CUSTOM_MERGE_RULES', 'CUSTOM_SOURCE_API_URL', 'DANDANPLAY_ACCOUNT', 'DANDANPLAY_PASSWORD', 'DANMU_OFFSET', 'DANMU_PUSH_URL', 'DANMU_WATERMARK_SECRET', 'DANMU_WATERMARK_TEXT', 'DEPLOY_PLATFROM_ACCOUNT', 'DEPLOY_PLATFROM_PROJECT', 'DEPLOY_PLATFROM_TOKEN', 'DOUBAN_COOKIE', 'EPISODE_TITLE_FILTER', 'HONGGUO_DEVICE_IDENTITY', 'IP_BLACKLIST', 'LOCAL_REDIS_URL', 'MAIDUIDUI_DEVICE_IDENTITY', 'MAIDUIDUI_WEB_TOKEN', 'OTHER_SERVER', 'PROXY_URL', 'SOURCE_CHANNELS', 'TITLE_MAPPING_TABLE', 'TITLE_NOISE_FILTER', 'TITLE_PLATFORM_MAP', 'TMDB_API_KEY', 'TOKEN', 'UPSTASH_REDIS_REST_TOKEN', 'UPSTASH_REDIS_REST_URL', 'VOD_SERVERS']);
 
   static VOD_ALLOWED_PLATFORMS = ['qiyi', 'bilibili1', 'imgo', 'youku', 'qq', 'migu', 'sohu', 'leshi', 'xigua', 'maiduidui', 'aiyifan']; // vod允许的播放平台
   static ALLOWED_PLATFORMS = ['qiyi', 'bilibili1', 'imgo', 'youku', 'qq', 'migu', 'renren', 'hanjutv', 'sohu', 'leshi', 'xigua', 'maiduidui', 'aiyifan', 'hongguo', 'dandan', 'bahamut', 'animeko', 'lanerc', '5dm', 'custom']; // 全部源允许的播放平台
@@ -737,6 +737,7 @@ export class Envs {
       'DANDANPLAY_PASSWORD': { category: 'source', type: 'text', description: '弹弹play密码（dandan 源使用）\n与账号同时填写后开启 NipaPlay 中转弹弹play辅助服务。\n点击编辑界面的测试连通性按钮可验证账号与 NipaPlay 中转弹弹play服务端是否可用', accessor: 'dandanplayPassword' , sensitive: true },
       'HONGGUO_DEVICE_IDENTITY': { category: 'source', type: 'text', description: '红果短剧设备身份 JSON 覆盖（默认自动生成并落盘，含 deviceId/iid/cdid/openudid 键）', accessor: 'hongguoDeviceIdentity' , sensitive: true },
       'MAIDUIDUI_DEVICE_IDENTITY': { category: 'source', type: 'text', description: '埋堆堆设备身份 JSON 覆盖（默认自动生成并落盘，含 deviceNum 键）', accessor: 'maiduiduiDeviceIdentity' , sensitive: true },
+      'MAIDUIDUI_WEB_TOKEN': { category: 'source', type: 'text', description: '埋堆堆网页登录态 webToken（即 Cookie wtkofmdd，仅真实登录态需要填写；填写后按官方 webToken 签名恢复网页搜索通道）', accessor: 'maiduiduiWebToken' , sensitive: true },
       
       // 匹配配置：标题过滤规则置于启用开关之前，开关的作用对象是规则
       'PLATFORM_ORDER': { category: 'match', type: 'multi-select', options: this.ALLOWED_PLATFORMS, description: '平台排序配置，可以配置自动匹配时的优选平台。\n当配置合并平台的时候，可以指定期望的合并源，\n示例：一个结果返回了"dandan&bilibili1&animeko"和"youku"时，\n当配置"youku"时返回"youku" \n当配置"dandan&animeko"时返回"dandan&bilibili1&animeko"', accessor: 'platformOrderArr' },
@@ -849,6 +850,7 @@ export class Envs {
       dandanplayPassword: this.get('DANDANPLAY_PASSWORD', '', 'string', true), // 弹弹play密码，dandan 源使用
       hongguoDeviceIdentity: this.get('HONGGUO_DEVICE_IDENTITY', '', 'string', true),
       maiduiduiDeviceIdentity: this.get('MAIDUIDUI_DEVICE_IDENTITY', '', 'string', true),
+      maiduiduiWebToken: this.get('MAIDUIDUI_WEB_TOKEN', '', 'string', true),
       platformOrderArr: platformOrderArr, // 自动匹配优选平台
       titlePlatformMap: this.resolveTitleMappingTable('TITLE_PLATFORM_MAP', platformTitleKey, value => normalizePlatformGroup(value, this.ALLOWED_PLATFORMS)),
       animeTitleFilter: this.resolveAnimeTitleFilter(), // 剧名正则过滤

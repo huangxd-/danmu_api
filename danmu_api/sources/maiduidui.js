@@ -151,16 +151,22 @@ class MaiduiduiSource extends BaseSource {
 
   getWebSearchPayload(keyword) {
     const time = Date.now();
+    const webToken = String(globals.maiduiduiWebToken || '').trim();
+    const raw = webToken
+      ? `webToken:${webToken}|time:${time}|privateKey:${WEB_SEARCH_KEY}|data:keyWord=${keyword}&`
+      : `time:${time}|privateKey:${WEB_SEARCH_KEY}|data:keyWord=${keyword}&`;
     return {
       time,
-      sign: md5(`time:${time}|privateKey:${WEB_SEARCH_KEY}|data:keyWord=${keyword}&`),
+      sign: md5(raw),
       data: { keyWord: keyword },
       reqEncrypt: 0,
       respEncrypt: 0,
+      ...(webToken ? { webToken } : {}),
     };
   }
 
   getWebSearchHeaders(keyword) {
+    const webToken = String(globals.maiduiduiWebToken || '').trim();
     return {
       "Accept": "application/json, text/plain, */*",
       "Accept-Language": "zh-CN,zh;q=0.9",
@@ -172,7 +178,8 @@ class MaiduiduiSource extends BaseSource {
       "sec-ch-ua": '"Not_A Brand";v="24", "Chromium";v="158", "Google Chrome";v="158"',
       "sec-ch-ua-mobile": "?0",
       "sec-ch-ua-platform": '"macOS"',
-      "User-Agent": WEB_SEARCH_USER_AGENT
+      "User-Agent": WEB_SEARCH_USER_AGENT,
+      ...(webToken ? { "Cookie": `wtkofmdd=${webToken}` } : {}),
     };
   }
 

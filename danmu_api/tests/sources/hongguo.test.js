@@ -1871,3 +1871,50 @@ test('hongguo signed API requests use an 8s per-host timeout within a 20s total 
   assert.equal(new Set(hosts).size, 5);
   assert.ok(timeouts.every(timeout => timeout > 0 && timeout <= 8_000), `timeouts: ${timeouts}`);
 });
+
+test('hongguo search registers device and sends install_id/ttreq cookie with light-sign headers', async t => {
+  const { resetDeviceIdentity } = await import('../../utils/device-identity-util.js');
+  const { mockPublicDns, withMockFetch, mockJsonResponse } = await import('../helpers/context.js');
+  mockPublicDns(t);
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'hongguo-identity-'));
+  process.env.HONGGUO_DEVICE_FILE = join(dir, 'identity.json');
+  resetDeviceIdentity('hongguo');
+  t.after(() => {
+    delete process.env.HONGGUO_DEVICE_FILE;
+    resetDeviceIdentity('hongguo');
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const source = new HongguoSource();
+  source.throttle = async () => {};
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    const target = String(url);
+    calls.push({ url: target, headers: init?.headers || {} });
+    if (target.includes('/service/2/device_register/')) {
+      return {
+        ok: true, status: 200,
+        headers: new Headers({ 'set-cookie': 'install_id=1905892595382586; ttreq=abc123' }),
+        text: async () => JSON.stringify({
+          device_id_str: '1905892595378490', install_id_str: '1905892595382586', klink_egdi: 'edg',
+        }),
+      };
+    }
+    if (target.includes('/reading/bookapi/search/tab/v')) return mockJsonResponse({ search_tabs: [] }, target);
+    throw new Error(`unexpected fetch: ${target}`);
+  };
+  await withMockFetch(fetchImpl, () => source.request('POST', '/reading/bookapi/search/tab/v', {
+    body: {}, extraQuery: { query: '测试' },
+  }));
+  const registerCall = calls.find(call => call.url.includes('/service/2/device_register/'));
+  assert.ok(registerCall);
+  assert.match(registerCall.url, /req_id=/);
+  const searchCall = calls.find(call => call.url.includes('/reading/bookapi/search/tab/v'));
+  assert.equal(searchCall.headers.cookie, 'install_id=1905892595382586; ttreq=abc123');
+  assert.match(searchCall.headers['x-reading-request'], /^\d+-\d+$/);
+  assert.match(searchCall.headers['x-ss-req-ticket'], /^\d+$/);
+  assert.equal(searchCall.headers.lc, 'cn-sh');
+});

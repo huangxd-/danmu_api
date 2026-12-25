@@ -93,6 +93,12 @@ export function deviceIdentityReady(key) {
   return identityStore.get(key)?.ready || Promise.resolve();
 }
 
+/** 身份在运行期被服务端更新后重新落盘。 */
+export function saveDeviceIdentity(key) {
+  const entry = identityStore.get(key);
+  return entry ? persistIdentity(entry) : Promise.resolve();
+}
+
 /** 身份被上游拉黑时换新并落盘（调用方负责限频，避免 churn）。 */
 export function rotateDeviceIdentity(key) {
   const entry = identityStore.get(key);
