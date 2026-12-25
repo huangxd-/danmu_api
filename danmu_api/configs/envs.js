@@ -27,9 +27,9 @@ export class Envs {
   static RAW_ENV_KEYS = new Set(['ADMIN_TOKEN', 'AI_API_KEY', 'AI_MATCH_PROMPT', 'ANIME_TITLE_FILTER', 'AUTO_MATCH_MAPPING_TABLE', 'BILIBILI_ACCESS_KEY', 'BILIBILI_COOKIE', 'BLOCKED_WORDS', 'COLOR_POOL', 'CUSTOM_MERGE_RULES', 'CUSTOM_SOURCE_API_URL', 'DANDANPLAY_ACCOUNT', 'DANDANPLAY_PASSWORD', 'DANMU_OFFSET', 'DANMU_PUSH_URL', 'DANMU_WATERMARK_SECRET', 'DANMU_WATERMARK_TEXT', 'DEPLOY_PLATFROM_ACCOUNT', 'DEPLOY_PLATFROM_PROJECT', 'DEPLOY_PLATFROM_TOKEN', 'DOUBAN_COOKIE', 'EPISODE_TITLE_FILTER', 'HONGGUO_DEVICE_IDENTITY', 'IP_BLACKLIST', 'LOCAL_REDIS_URL', 'MAIDUIDUI_DEVICE_IDENTITY', 'MAIDUIDUI_WEB_TOKEN', 'OTHER_SERVER', 'PROXY_URL', 'SOURCE_CHANNELS', 'TITLE_MAPPING_TABLE', 'TITLE_NOISE_FILTER', 'TITLE_PLATFORM_MAP', 'TMDB_API_KEY', 'TOKEN', 'UPSTASH_REDIS_REST_TOKEN', 'UPSTASH_REDIS_REST_URL', 'VOD_SERVERS']);
 
   static VOD_ALLOWED_PLATFORMS = ['qiyi', 'bilibili1', 'imgo', 'youku', 'qq', 'migu', 'sohu', 'leshi', 'xigua', 'maiduidui', 'aiyifan']; // vod允许的播放平台
-  static ALLOWED_PLATFORMS = ['qiyi', 'bilibili1', 'imgo', 'youku', 'qq', 'migu', 'renren', 'hanjutv', 'sohu', 'leshi', 'xigua', 'maiduidui', 'aiyifan', 'hongguo', 'dongmanguo', 'dandan', 'bahamut', 'animeko', 'lanerc', '5dm', 'custom']; // 全部源允许的播放平台
-  static ALLOWED_SOURCES = ['360', 'vod', 'tmdb', 'douban', 'tencent', 'youku', 'iqiyi', 'imgo', 'bilibili', 'migu', 'renren', 'hanjutv', 'sohu', 'leshi', 'xigua', 'maiduidui', 'aiyifan', 'hongguo', 'dongmanguo', 'dandan', 'bahamut', 'animeko', 'lanerc', '5dm', 'custom', 'local']; // 允许的源
-  static MERGE_ALLOWED_SOURCES = ['tencent', 'youku', 'iqiyi', 'imgo', 'bilibili', 'migu', 'renren', 'hanjutv', 'sohu', 'leshi', 'xigua', 'maiduidui', 'aiyifan', 'hongguo', 'dongmanguo', 'dandan', 'bahamut', 'animeko', 'lanerc', '5dm']; // 允许的源合并
+  static ALLOWED_PLATFORMS = ['qiyi', 'bilibili1', 'imgo', 'youku', 'qq', 'migu', 'renren', 'hanjutv', 'sohu', 'leshi', 'xigua', 'maiduidui', 'aiyifan', 'hongguo', 'dongmanguo', 'jcy', 'dandan', 'bahamut', 'animeko', 'lanerc', '5dm', 'custom']; // 全部源允许的播放平台
+  static ALLOWED_SOURCES = ['360', 'vod', 'tmdb', 'douban', 'tencent', 'youku', 'iqiyi', 'imgo', 'bilibili', 'migu', 'renren', 'hanjutv', 'sohu', 'leshi', 'xigua', 'maiduidui', 'aiyifan', 'hongguo', 'dongmanguo', 'jcy', 'dandan', 'bahamut', 'animeko', 'lanerc', '5dm', 'custom', 'local']; // 允许的源
+  static MERGE_ALLOWED_SOURCES = ['tencent', 'youku', 'iqiyi', 'imgo', 'bilibili', 'migu', 'renren', 'hanjutv', 'sohu', 'leshi', 'xigua', 'maiduidui', 'aiyifan', 'hongguo', 'dongmanguo', 'jcy', 'dandan', 'bahamut', 'animeko', 'lanerc', '5dm']; // 允许的源合并
   static ASS_FONT_PRESETS = ['Microsoft YaHei', 'SimHei', 'SimSun', 'PingFang SC', 'Noto Sans CJK SC', 'Source Han Sans SC', 'WenQuanYi Micro Hei', 'Arial'];
   static DEFAULT_AI_MATCH_PROMPT = `你是一个专业的影视匹配专家，你的的任务是根据用户提供的 JSON 数据，从候选动漫列表中匹配最符合条件的动漫及集数。
 
@@ -788,7 +788,9 @@ export class Envs {
       'ASS_LINE_GAP': { category: 'danmu', type: 'number', min: 0, max: 20, description: 'ASS 上下轨道间距，默认2，随分辨率等比缩放', accessor: 'assLineGap' },
       'ASS_SIDE_MARGIN': { category: 'danmu', type: 'number', min: 0, max: 20, description: 'ASS 左右留白，默认2，随分辨率等比缩放', accessor: 'assSideMargin' },
       'ASS_OPACITY': { category: 'danmu', type: 'number', min: 0, max: 100, description: 'ASS 不透明度百分比，默认100', accessor: 'assOpacity' },
-      'ASS_DISPLAY_AREA': { category: 'danmu', type: 'number', min: 10, max: 100, description: 'ASS 滚动弹幕可用高度百分比，默认40，不影响底部弹幕贴底（底部保留字幕安全边距）', accessor: 'assDisplayArea' },
+      'ASS_DISPLAY_AREA': { category: 'danmu', type: 'number', min: 10, max: 100, description: '滚动弹幕高度%，默认40', accessor: 'assDisplayArea' },
+      'ASS_TOP_AREA': { category: 'danmu', type: 'number', min: 0, max: 100, description: '顶部高度%', accessor: 'assTopArea' },
+      'ASS_BOTTOM_IGNORE_RESERVE': { category: 'danmu', type: 'boolean', description: '底部贴底', accessor: 'assBottomIgnoreReserve' },
       'ASS_SCROLL_DURATION': { category: 'danmu', type: 'number', min: 1, max: 30, description: 'ASS 滚动弹幕时长（秒），默认10', accessor: 'assScrollDuration' },
       'ASS_STATIC_DURATION': { category: 'danmu', type: 'number', min: 1, max: 30, description: 'ASS 顶部/底部弹幕时长（秒），默认5', accessor: 'assStaticDuration' },
       'DANMU_PUSH_URL': { category: 'danmu', type: 'text', description: '弹幕推送地址，示例 http://127.0.0.1:9978/action?do=refresh&type=danmaku&path= ', accessor: 'danmuPushUrl' , sensitive: true },
@@ -913,6 +915,8 @@ export class Envs {
       assSideMargin: this.get('ASS_SIDE_MARGIN', '2', 'string'),
       assOpacity: this.get('ASS_OPACITY', '100', 'string'),
       assDisplayArea: this.get('ASS_DISPLAY_AREA', '40', 'string'),
+      assTopArea: this.get('ASS_TOP_AREA', '0', 'string'),
+      assBottomIgnoreReserve: this.get('ASS_BOTTOM_IGNORE_RESERVE', false, 'boolean'),
       assScrollDuration: this.get('ASS_SCROLL_DURATION', '10', 'string'),
       assStaticDuration: this.get('ASS_STATIC_DURATION', '5', 'string'),
       strictTitleMatch: this.get('STRICT_TITLE_MATCH', false, 'boolean'), // 严格标题匹配模式配置（默认 false，宽松模糊匹配）

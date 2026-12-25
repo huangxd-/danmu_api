@@ -51,7 +51,7 @@ test('danAnyFormats 暴露全部 34 个非 ASS 的可导出格式且顺序稳定
     'generic.delimited',
     'lanerc.json',
     '5dm.json',
-    'jiongciyuan.json',
+    'jcy.json',
     'dongmanguo.json',
   ]);
   assert.equal(danAnyFormatCatalog.length, danAnyFormats.length);

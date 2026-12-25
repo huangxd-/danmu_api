@@ -63,6 +63,7 @@ const optionalModules = {
       async getSegmentComments() { return []; }
     }
   `,
+  'danmu_api/sources/jcy.js': `export { default } from './dongmanguo.js';`,
   'danmu_api/utils/local-danmu-store.js': `
     export async function findLocalDanmu() { return null; }
   `,

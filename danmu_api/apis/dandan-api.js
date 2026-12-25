@@ -2829,6 +2829,7 @@ function resolveSourceAndRealId(url) {
  */
 function detectPlatformFromUrl(url) {
   if (String(url).startsWith('hongguo:') || isHongguoPlayerUrl(url)) return 'hongguo';
+  if (String(url).startsWith('jcy:')) return 'jcy';
   if (url.includes('.qq.com')) return 'tencent';
   if (url.includes('.iqiyi.com')) return 'iqiyi';
   if (url.includes('.mgtv.com')) return 'imgo';
@@ -5414,6 +5415,8 @@ export async function getSegmentComment(segment, queryFormat) {
       } else if (platform === "other_server") {
         return sourceLogContext.run('other', () => otherSource.getSegmentComments(segment));
       }
+      const segmentSource = getSourceByKey(platform);
+      if (segmentSource?.getSegmentComments) return sourceLogContext.run(platform, () => segmentSource.getSegmentComments(segment));
       return [];
     };
 
