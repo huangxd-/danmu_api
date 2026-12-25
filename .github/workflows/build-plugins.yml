@@ -1,0 +1,57 @@
+name: Build Plugins
+
+# main 有新提交（含 PR 合入产生的 merge commit）后，自动构建 Forward 与 Loon
+# 插件并上传到分发 Gist 替换旧版；也可手动 workflow_dispatch 触发。
+#
+# 前置条件（仓库管理员手动配置一次）：
+#   Settings → Secrets and variables → Actions → 新增 Secret：GIST_TOKEN
+#   值为 classic PAT，只勾 gist 权限（fine-grained token 不支持 Gist API）。
+#   缺失时上传步骤会明确报错并让 job 失败，不会静默跳过。
+#
+# 分发 Gist：https://gist.github.com/huangxd-/efef37c0c3d7962d44fc02926e911362
+# raw 地址不带 commit hash，始终指向最新版，插件安装地址长期不变。
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-plugins
+  cancel-in-progress: false
+
+env:
+  GIST_ID: efef37c0c3d7962d44fc02926e911362
+  GIST_OWNER: huangxd-
+  LOON_SCRIPT_URL: https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/danmu-loon.js
+
+jobs:
+  build-and-upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      # 仓库未提交 lockfile（与 test.yml 一致），使用 npm install，不启用 npm 缓存
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build Forward plugin
+        run: npm run build-forward-widget
+
+      - name: Build Loon plugin
+        run: node build-loon-plugin.js --script-url "$LOON_SCRIPT_URL"
+
+      - name: Upload to Gist
+        env:
+          GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
+        run: node scripts/upload-plugins-gist.mjs
