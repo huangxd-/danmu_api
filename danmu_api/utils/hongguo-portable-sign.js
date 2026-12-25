@@ -887,9 +887,9 @@ const rc4Gorgon = (data, key) => {
   return out;
 };
 
-const xGorgonFlags = (query, body, hasBody, khronos, random, flags) => {
+const xGorgonFlags = (query, body, hasBody, khronos, random, flags, bodyMD5Override) => {
   const queryMD5 = md5Raw(stringToUtf8Bytes(query));
-  const bodyMD5 = hasBody ? md5Raw(body) : new Uint8Array(16);
+  const bodyMD5 = bodyMD5Override || (hasBody ? md5Raw(body) : new Uint8Array(16));
   const input = concat(
     queryMD5.subarray(0, 4),
     bodyMD5.subarray(0, 4),
@@ -1109,10 +1109,10 @@ const defaultMedusaEnv = (launchMillis) => ({
 
 const medusaFlags = (env) => (env.device ? MEDUSA_DEVICE_FLAGS : MEDUSA_EMULATOR_FLAGS);
 
-const newMedusaV5Input = (query, body, ts) => {
+const newMedusaV5Input = (query, body, ts, bodyMD5Override) => {
   const t = ts >>> 0;
   const querySM3 = sm3Sum(stringToUtf8Bytes(query));
-  const bodyMD5 = body != null ? md5Raw(body) : new Uint8Array(16);
+  const bodyMD5 = bodyMD5Override || (body != null ? md5Raw(body) : new Uint8Array(16));
   const digest = f13V5(querySM3, bodyMD5, t);
   if (!digest) return null;
   return { querySM3, bodyMD5, digest, ts: t };
@@ -1331,6 +1331,7 @@ const buildRequest = (pairs, nowMillis, deviceID, body, ent) => {
   let khronos = Math.floor(ticket / 1000) >>> 0;
   let query = '';
   let medusaIn = null;
+  const bodyMD5 = hasBody ? md5Raw(body) : new Uint8Array(16);
   // _rticket branch-0 loop: offset < 256, stepping by 1 ms until f13V5 supports the variant.
   for (let offset = 0; offset < 256; offset++) {
     ticket = base + offset;
@@ -1338,7 +1339,7 @@ const buildRequest = (pairs, nowMillis, deviceID, body, ent) => {
     const withTicket = pairs.slice();
     withTicket.push(['ts', String(khronos)], ['_rticket', String(ticket)]);
     query = encodeQuery(withTicket);
-    medusaIn = newMedusaV5Input(query, hasBody ? body : null, khronos);
+    medusaIn = newMedusaV5Input(query, hasBody ? body : null, khronos, bodyMD5);
     if (medusaIn) break;
   }
   if (!medusaIn) throw new Error('hongguo portable sign: no supported f13V5 branch in 256 ms');
@@ -1354,14 +1355,14 @@ const buildRequest = (pairs, nowMillis, deviceID, body, ent) => {
     'x-khronos': String(khronos),
     'x-ladon': bytesToBase64(be32(khronos)),
     'x-argus': bytesToBase64(le32(khronos)),
-    'x-gorgon': xGorgonFlags(query, hasBody ? body : null, hasBody, khronos, ent.gorgonRandom, medusaFlags(env)),
+    'x-gorgon': xGorgonFlags(query, hasBody ? body : null, hasBody, khronos, ent.gorgonRandom, medusaFlags(env), bodyMD5),
     'x-helios': heliosV5(khronos, ent.heliosRandom),
     'x-medusa': assembleMedusaV5(medusaIn, deviceID, env, medusaRandom(ent)),
     'x-tt-dt': '',
   };
   if (hasBody) {
     headers['Content-Type'] = 'application/json; charset=UTF-8';
-    headers['x-ss-stub'] = bytesToHex(md5Raw(body)).toUpperCase();
+    headers['x-ss-stub'] = bytesToHex(bodyMD5).toUpperCase();
   }
   return { query, headers };
 };

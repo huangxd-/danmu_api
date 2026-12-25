@@ -31,7 +31,9 @@ const API_HEALTH = {
   danmu: 'TV'
 };
 
-const RENREN_TIER_ORDER = ['WIN', 'TV', 'MAC', 'WEB', 'LEGACY'];
+const RENREN_SEARCH_TIER_ORDER = ['WIN', 'TV', 'MAC', 'WEB', 'LEGACY'];
+const RENREN_DETAIL_TIER_ORDER = ['WEB', 'TV', 'MAC', 'WIN', 'LEGACY'];
+const RENREN_DANMU_TIER_ORDER = ['TV', 'MAC', 'WIN', 'WEB', 'LEGACY'];
 const RENREN_WEB_HOSTS = {
   web: { api: "api.yichengwlkj.com", danmu: "static-dm.yichengwlkj.com" },
   legacy: { api: "api.rrmj.plus", danmu: "static-dm.rrmj.plus" },
@@ -43,7 +45,7 @@ function getAllowedTiers() {
 
 function clampTier(tier) {
   const allowed = getAllowedTiers();
-  return allowed.has(tier) ? tier : (RENREN_TIER_ORDER.find(item => allowed.has(item)) || tier);
+  return allowed.has(tier) ? tier : (RENREN_SEARCH_TIER_ORDER.find(item => allowed.has(item)) || tier);
 }
 
 function setHealth(stage, tier) {
@@ -773,7 +775,7 @@ export default class RenrenSource extends BaseSource {
     let allResults = [];
     let hasValidResponse = false;
 
-    const tiers = RENREN_TIER_ORDER.filter(tier => getAllowedTiers().has(tier));
+    const tiers = RENREN_SEARCH_TIER_ORDER.filter(tier => getAllowedTiers().has(tier));
     let currentTierIndex = tiers.indexOf(API_HEALTH.search);
     if (currentTierIndex === -1) currentTierIndex = 0;
 
@@ -1107,7 +1109,7 @@ export default class RenrenSource extends BaseSource {
 
   async _getDetailLocal(id, episodeSid, diagnostics = null) {
     let detail = null;
-    const tiers = RENREN_TIER_ORDER.filter(tier => getAllowedTiers().has(tier));
+    const tiers = RENREN_DETAIL_TIER_ORDER.filter(tier => getAllowedTiers().has(tier));
 
     let currentTierIndex = tiers.indexOf(API_HEALTH.detail);
     if (currentTierIndex === -1) currentTierIndex = 0;
@@ -1484,7 +1486,7 @@ export default class RenrenSource extends BaseSource {
     }
 
     let danmuList = null;
-    const tiers = RENREN_TIER_ORDER.filter(tier => getAllowedTiers().has(tier));
+    const tiers = RENREN_DANMU_TIER_ORDER.filter(tier => getAllowedTiers().has(tier));
     
     let currentTierIndex = tiers.indexOf(API_HEALTH.danmu);
     if (currentTierIndex === -1) currentTierIndex = 0;

@@ -944,9 +944,6 @@ export async function importSourceDanAny(adapterId, input, options = {}) {
     postProcess,
   } = options;
 
-  const payload = typeof input === 'string' || input instanceof Uint8Array
-    ? input
-    : JSON.stringify(input);
   const estimatedCommentCount = estimateDanAnyCommentCount(input, options);
   if (estimatedCommentCount !== null && !canFitDanAnyFullTask(estimatedCommentCount)) {
     if (mode === 'full') {
@@ -954,8 +951,11 @@ export async function importSourceDanAny(adapterId, input, options = {}) {
       throw new Error(`Full dan-any import exceeds the available heap budget (${estimatedCommentCount} comments)`);
     }
     log('warn', `[system] [dan-any] Full 导入预估超出当前 V8 堆预算，回退 Lite (${estimatedCommentCount} 条)`);
-    return importSourceDanAnyLite(adapterId, payload, options);
+    return importSourceDanAnyLite(adapterId, input, options);
   }
+  const payload = typeof input === 'string' || input instanceof Uint8Array
+    ? input
+    : JSON.stringify(input);
   const importOpts = {};
   if (options.filename) importOpts.filename = options.filename;
   if (payload instanceof Uint8Array) {
@@ -1107,15 +1107,17 @@ const asyncInflate = promisify(inflate);
 const asyncInflateRaw = promisify(inflateRaw);
 const asyncBrotliDecompress = promisify(brotliDecompress);
 
+const VALID_DAN_ANY_CODEC_HINTS = new Set(['GZIP', 'ZLIB', 'DEFLATE', 'BROTLI', 'NONE']);
+const ZLIB_DECOMPRESS_OPTIONS = { maxOutputLength: MAX_DAN_ANY_DECOMPRESSED_BYTES };
+
 async function decompressNodeZlib(bytes, codecHint) {
   if (!codecHint || codecHint === 'NONE') return bytes;
   try {
-    const options = { maxOutputLength: MAX_DAN_ANY_DECOMPRESSED_BYTES };
     switch (codecHint) {
-      case 'GZIP': return await asyncGunzip(bytes, options);
-      case 'ZLIB': return await asyncInflate(bytes, options);
-      case 'DEFLATE': return await asyncInflateRaw(bytes, options);
-      case 'BROTLI': return await asyncBrotliDecompress(bytes, options);
+      case 'GZIP': return await asyncGunzip(bytes, ZLIB_DECOMPRESS_OPTIONS);
+      case 'ZLIB': return await asyncInflate(bytes, ZLIB_DECOMPRESS_OPTIONS);
+      case 'DEFLATE': return await asyncInflateRaw(bytes, ZLIB_DECOMPRESS_OPTIONS);
+      case 'BROTLI': return await asyncBrotliDecompress(bytes, ZLIB_DECOMPRESS_OPTIONS);
       default: return bytes;
     }
   } catch (error) {
@@ -1125,9 +1127,8 @@ async function decompressNodeZlib(bytes, codecHint) {
 }
 
 function detectDanAnyCodecHint(bytes, filename = '', explicitHint = '') {
-  const valid = new Set(['GZIP', 'ZLIB', 'DEFLATE', 'BROTLI', 'NONE']);
   const normalized = typeof explicitHint === 'string' ? explicitHint.toUpperCase() : '';
-  if (valid.has(normalized)) return normalized;
+  if (VALID_DAN_ANY_CODEC_HINTS.has(normalized)) return normalized;
   if (bytes.length >= 2 && bytes[0] === 0x1F && bytes[1] === 0x8B) return 'GZIP';
   if (bytes.length >= 2 && bytes[0] === 0x78 && [0x01, 0x5E, 0x9C, 0xDA].includes(bytes[1])) return 'ZLIB';
   if (filename.split(/[?#]/)[0].toLowerCase().endsWith('.br')) return 'BROTLI';
@@ -1135,10 +1136,10 @@ function detectDanAnyCodecHint(bytes, filename = '', explicitHint = '') {
 }
 
 /** 解压弹幕流；brotli / raw deflate 需提供 filename 或 codecHint。 */
-export async function decompressDanAnyBytes(input, { filename = '', codecHint = '' } = {}) {
+export async function decompressDanAnyBytes(input, { filename = '', codecHint = '', preferNodeZlib = false } = {}) {
   if (!(input instanceof Uint8Array) || input.length === 0) return null;
   const hint = detectDanAnyCodecHint(input, filename, codecHint);
-  if (shouldUseNodeZlib()) return await decompressNodeZlib(input, hint);
+  if (preferNodeZlib || shouldUseNodeZlib()) return await decompressNodeZlib(input, hint);
   if (hint === 'NONE') return input;
   try {
     const runtime = await getRuntime();

@@ -13,6 +13,15 @@ import { resolveSourceChannels } from '../utils/source-channels.js';
 const iqiyiSegmentContext = new WeakMap();
 const IQIYI_CHANNEL_SECONDS = Object.freeze({ br: 60, z: 300 });
 
+const IQIYI_XML_TAG_REGEX = Object.freeze({
+  content: /<content>([\s\S]*?)<\/content>/,
+  showTime: /<showTime>([\s\S]*?)<\/showTime>/,
+  color: /<color>([\s\S]*?)<\/color>/,
+  likeCount: /<likeCount>([\s\S]*?)<\/likeCount>/,
+  contentType: /<contentType>([\s\S]*?)<\/contentType>/,
+  position: /<position>([\s\S]*?)<\/position>/,
+});
+
 function iqiyiContentTypeToCt(value) {
   const n = Number(value);
   if (n === 100 || n === 108) return 5;
@@ -1128,7 +1137,7 @@ export default class IqiyiSource extends BaseSource {
       }
 
       const compressed = base64ToBytes(response.data);
-      let payload = await decompressDanAnyBytes(compressed, { filename: url });
+      let payload = await decompressDanAnyBytes(compressed, { filename: url, preferNodeZlib: true });
       if (!payload) {
         if (globalThis.__FORWARD_WIDGET__ !== true || isZlib) {
           log("warn", `[iqiyi] 弹幕流解压失败 (${isZlib ? 'zlib' : 'brotli'}): ${url}`);
@@ -1192,7 +1201,7 @@ export default class IqiyiSource extends BaseSource {
     const blocks = xml.includes("<bulletInfo>")
       ? [...xml.matchAll(/<bulletInfo>([\s\S]*?)<\/bulletInfo>/g)].map(match => match[1])
       : [...xml.matchAll(/<d(?:\s[^>]*)?>([\s\S]*?)<\/d>/g)].map(match => match[1]);
-    const pick = (block, tag) => block.match(new RegExp(`<${tag}>([\\s\\S]*?)<\\/${tag}>`))?.[1];
+    const pick = (block, tag) => block.match(IQIYI_XML_TAG_REGEX[tag])?.[1];
 
     return blocks.map(block => {
       const content = pick(block, "content");

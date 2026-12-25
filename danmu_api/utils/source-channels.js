@@ -91,7 +91,10 @@ function filterAvailableCandidates(sourceKey, candidates) {
   return accepted;
 }
 
-export function resolveSourceChannels(sourceKey) {
+let channelCacheKey = '';
+let channelCache = new Map();
+
+function computeSourceChannels(sourceKey) {
   const key = String(sourceKey || '').toLowerCase();
   const configured = parseSourceChannels(globals.sourceChannels)[key];
   if (configured && !KNOWN_SOURCE_CHANNELS[key]) {
@@ -102,9 +105,26 @@ export function resolveSourceChannels(sourceKey) {
     : filterAvailableCandidates(sourceKey, DEFAULT_SOURCE_CHANNELS[key] || []);
   if (available.length === 0 && configured && DEFAULT_SOURCE_CHANNELS[key]?.length) {
     warnOnce(key, `[${sourceKey}] 配置的通道均不可用，回退默认通道`);
-    return filterAvailableCandidates(sourceKey, DEFAULT_SOURCE_CHANNELS[key]);
+    return Object.freeze(filterAvailableCandidates(sourceKey, DEFAULT_SOURCE_CHANNELS[key]));
   }
-  return available;
+  return Object.freeze(available);
+}
+
+export function resolveSourceChannels(sourceKey) {
+  const key = String(sourceKey || '').toLowerCase();
+  const cacheKey = JSON.stringify([
+    globals.sourceChannels,
+    globals.bilibliCookie,
+    globals.bilibiliAccessKey,
+    globalThis.__FORWARD_WIDGET__ === true,
+  ]);
+  if (cacheKey !== channelCacheKey) {
+    channelCacheKey = cacheKey;
+    channelCache = new Map();
+    warnedChannels.clear();
+  }
+  if (!channelCache.has(key)) channelCache.set(key, computeSourceChannels(sourceKey));
+  return channelCache.get(key);
 }
 
 export function isChannelResultValid(result) {

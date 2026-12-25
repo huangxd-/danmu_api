@@ -1345,7 +1345,6 @@ export default class BilibiliSource extends BaseSource {
             ? `https://api.bilibili.com/x/v2/dm/list/seg.so?type=1&oid=${cid}${aid ? `&pid=${aid}` : ''}&segment_index=${index}`
             : `https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=${cid}${aid ? `&pid=${aid}` : ''}&segment_index=${index}`,
         };
-        bilibiliSegmentContext.set(segment, { cid, aid, index });
         segmentList.push(segment);
       }
       const response = new SegmentListResponse({
