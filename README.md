@@ -30,24 +30,42 @@ LogVar 弹幕 API 服务器
 
 # 目录
 
-- [功能](#功能)
-- [前置条件](#前置条件)
-- [本地运行](#本地运行)
-- [使用 Docker 运行](#使用-docker-运行)
-- [Docker 一键启动 【推荐】](#docker-一键启动-推荐)
-- [部署到 Vercel 【推荐】](#部署到-vercel-推荐)
-- [部署到 Netlify](#部署到-netlify)
-- [部署到 腾讯云 EdgeOne Makers](#部署到-腾讯云-edgeone-makers)
-- [部署到 Cloudflare](#部署到-cloudflare)
-- [部署到 Hugging Face Spaces](#部署到-hugging-face-spaces)
-- [API食用指南](#api食用指南)
-- [环境变量列表](#环境变量列表)
-- [采集源及对应平台列表](#采集源及对应平台列表)
-- [项目结构](#项目结构)
-- [注意事项](#注意事项)
-- [关联项目](#关联项目)
-- [特别感谢](#特别感谢)
-- [贡献者](#贡献者)
+- [目录](#目录)
+  - [功能](#功能)
+  - [前置条件](#前置条件)
+  - [本地运行](#本地运行)
+    - [Forward 真机调试](#forward-真机调试)
+  - [使用 Docker 运行](#使用-docker-运行)
+  - [Docker 一键启动 【推荐】](#docker-一键启动-推荐)
+    - [一键安装脚本](#一键安装脚本)
+  - [安卓App](#安卓app)
+  - [部署到 Vercel 【推荐】](#部署到-vercel-推荐)
+    - [一键部署](#一键部署)
+    - [优化点](#优化点)
+  - [部署到 Netlify](#部署到-netlify)
+    - [一键部署](#一键部署-1)
+  - [部署到 腾讯云 EdgeOne Makers](#部署到-腾讯云-edgeone-makers)
+    - [一键部署](#一键部署-2)
+  - [部署到 Cloudflare](#部署到-cloudflare)
+    - [一键部署](#一键部署-3)
+    - [~~手动部署~~](#手动部署)
+  - [部署到 Hugging Face Spaces](#部署到-hugging-face-spaces)
+    - [Docker 部署](#docker-部署)
+  - [API食用指南](#api食用指南)
+    - [XML 格式说明](#xml-格式说明)
+  - [环境变量列表](#环境变量列表)
+    - [弹幕水印与溯源](#弹幕水印与溯源)
+  - [采集源及对应平台列表](#采集源及对应平台列表)
+  - [项目结构](#项目结构)
+  - [注意事项](#注意事项)
+    - [热更新相关](#热更新相关)
+    - [其他注意事项](#其他注意事项)
+    - [部署完成后在播放器填写后弹幕未生效自主排查步骤](#部署完成后在播放器填写后弹幕未生效自主排查步骤)
+    - [关联项目](#关联项目)
+    - [特别感谢](#特别感谢)
+    - [贡献者](#贡献者)
+    - [📈项目 Star 数增长趋势](#项目-star-数增长趋势)
+      - [Star History](#star-history)
 
 ## 功能
 - **API 接口**：
@@ -972,6 +990,8 @@ npm run watermark:verify -- --secret '你的密钥' --resource 'comment:10001' -
 - 开源项目 [bangumi-data](https://github.com/bangumi-data/bangumi-data) 提供的平台动画元数据
 
 - 开源项目 [Bangumi-syncer](https://github.com/SanaeMio/Bangumi-syncer) 提供的 UI 灵感
+
+- 开源项目 [dan-any](https://github.com/ani-uni/dan-any) 提供的弹幕格式转换工具
 
 ### 贡献者
 <a href="https://github.com/huangxd-/danmu_api/graphs/contributors">
