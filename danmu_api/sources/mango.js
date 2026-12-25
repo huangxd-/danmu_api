@@ -8,7 +8,8 @@ import { rgbToInt } from "../utils/danmu-util.js";
 import { md5, convertToAsciiSum } from "../utils/codec-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { SegmentListResponse } from '../models/dandan-model.js';
-import { resolveSourceChannels, runChannelFallback } from '../utils/source-channels.js';
+import { resolveSourceChannels, runChannelFallback, parseChannelJson, assertChannelSuccess } from '../utils/source-channels.js';
+import { assertDanAnyChannelConformity } from '../utils/dan-any.js';
 
 const mangoSegmentContext = new WeakMap();
 const api_ctl_barrage = "https://galaxy.bz.mgtv.com/getctlbarrage";
@@ -711,10 +712,14 @@ export default class MangoSource extends BaseSource {
         },
         retries: 1,
       });
-      if (!response?.data) throw new Error('mango 分片响应为空');
-      const parsedData = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
-      const items = parsedData?.data?.items;
-      return Array.isArray(items) ? items : [];
+      const payload = parseChannelJson(response, '[mango] 分片');
+      assertChannelSuccess(payload, { label: '[mango] 分片' });
+      const items = payload?.data?.items;
+      if (!Array.isArray(items)) {
+        await assertDanAnyChannelConformity('dan_any.adapter.mgtv-json', payload, { label: '[mango] 分片' });
+        throw new Error('[mango] 分片响应不符合 mgtv-json 结构');
+      }
+      return items;
     };
 
     if (!ctx) {

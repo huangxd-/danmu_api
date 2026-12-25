@@ -1913,3 +1913,40 @@ test('hongguo search registers device and sends install_id/ttreq cookie with lig
   assert.match(searchCall.headers['x-ss-req-ticket'], /^\d+$/);
   assert.equal(searchCall.headers.lc, 'cn-sh');
 });
+
+test('hongguo device registration failure enters cooldown instead of repeating on every request', async t => {
+  const { resetDeviceIdentity } = await import('../../utils/device-identity-util.js');
+  const { mockPublicDns, withMockFetch, mockJsonResponse } = await import('../helpers/context.js');
+  mockPublicDns(t);
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'hongguo-identity-'));
+  process.env.HONGGUO_DEVICE_FILE = join(dir, 'identity.json');
+  resetDeviceIdentity('hongguo');
+  t.after(() => {
+    delete process.env.HONGGUO_DEVICE_FILE;
+    resetDeviceIdentity('hongguo');
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const source = new HongguoSource();
+  source.throttle = async () => {};
+  const calls = [];
+  const fetchImpl = async (url) => {
+    const target = String(url);
+    calls.push(target);
+    if (target.includes('/service/2/device_register/')) {
+      return { ok: true, status: 200, headers: new Headers(), text: async () => JSON.stringify({}) };
+    }
+    if (target.includes('/reading/bookapi/search/tab/v')) return mockJsonResponse({ search_tabs: [] }, target);
+    throw new Error(`unexpected fetch: ${target}`);
+  };
+  for (let i = 0; i < 2; i += 1) {
+    await withMockFetch(fetchImpl, () => source.request('GET', '/reading/bookapi/search/tab/v', {
+      extraQuery: { query: '测试' },
+    }));
+  }
+  assert.equal(calls.filter(url => url.includes('/service/2/device_register/')).length, 3);
+  assert.equal(calls.filter(url => url.includes('/reading/bookapi/search/tab/v')).length, 2);
+});

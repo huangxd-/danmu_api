@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Globals } from '../../configs/globals.js';
 import { md5 } from '../../utils/codec-util.js';
 import { withMockFetch, mockJsonResponse } from '../helpers/context.js';
-import YoukuSource from '../../sources/youku.js';
+import YoukuSource, { isYoukuCdnTokenError } from '../../sources/youku.js';
 import IqiyiSource from '../../sources/iqiyi.js';
 import TencentSource from '../../sources/tencent.js';
 import MangoSource from '../../sources/mango.js';
@@ -428,4 +428,102 @@ test('youku cdn 并发分片共享单次令牌刷新', async () => {
   assert.equal(segments.segmentList.length, 3);
   assert.equal(calls.filter(call => call.target.includes('refreshAccessToken')).length, 1);
   assert.ok(segments.segmentList.every(segment => segment.url.includes('token=x')));
+});
+
+test('youku apk 上游畸形响应经 dan-any 判定无符合项后回退 cdn', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'youku:apk,cdn' });
+  const calls = [];
+  const fetchImpl = async (url) => {
+    const target = String(url);
+    calls.push(target);
+    if (target.includes('openapi.youku.com/v2/videos/show.json')) return mockResponse({ title: '测试', duration: 70 });
+    if (target.includes('log.mmstat.com')) return mockResponse('', { etag: '"maQrIwQESUACASdE0z2p2AgV"' });
+    if (target.includes('mtop.com.youku.aplatform.weakget')) {
+      return mockResponse({}, { 'set-cookie': '_m_h5_tk=token123_456;Path=/;_m_h5_tk_enc=enc123;Path=/' });
+    }
+    if (target.includes('mopen.youku.danmu.list')) {
+      return mockResponse({ data: { result: JSON.stringify({ code: '0', data: { result: 'unexpected' } }) } });
+    }
+    if (target.includes('refreshAccessToken')) {
+      return mockResponse({ data: { result: JSON.stringify({ listUrl: 'https://cdn.youku.test/danmu?token=x' }) } });
+    }
+    if (target.includes('cdn.youku.test/danmu')) {
+      return mockResponse({ code: 1, data: { list: [{ playat: 1000, content: 'CDN弹幕' }] } });
+    }
+    throw new Error(`unexpected fetch: ${target}`);
+  };
+  const contents = await withMockFetch(fetchImpl, () =>
+    new YoukuSource().getEpisodeDanmu('https://v.youku.com/v_show/id_XNjQ3ODMyNjU3Mg==.html')
+  );
+  assert.ok(contents.some(item => item.content === 'CDN弹幕'));
+  assert.ok(calls.some(target => target.includes('refreshAccessToken')));
+});
+
+test('mango 上游非预期 code/msg 与畸形响应均回退到 opbarrage 通道', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'mango:web,opbarrage' });
+  const calls = [];
+  let rdbarrageCalls = 0;
+  const fetchImpl = async (url) => {
+    const target = String(url);
+    calls.push(target);
+    if (target.includes('pcweb.api.mgtv.com/video/info')) return mockResponse({ data: { info: { time: '00:01:30' } } });
+    if (target.includes('getctlbarrage')) return mockResponse({ code: 5000, msg: 'ctl unavailable' });
+    if (target.includes('galaxy.bz.mgtv.com/rdbarrage')) {
+      rdbarrageCalls += 1;
+      return mockResponse(rdbarrageCalls === 1 ? { code: 5000, msg: 'rate limited' } : { status: 0, foo: 'bar' });
+    }
+    if (target.includes('/cdn/opbarrage')) {
+      return mockResponse({ data: { items: [{ timepoint: 1, content: 'OP弹幕' }] } });
+    }
+    throw new Error(`unexpected fetch: ${target}`);
+  };
+  const source = new MangoSource();
+  for (let i = 0; i < 2; i += 1) {
+    const segments = await withMockFetch(fetchImpl, () =>
+      source.getEpisodeDanmuSegments('https://www.mgtv.com/b/1/2.html')
+    );
+    const items = await withMockFetch(fetchImpl, () => source.getEpisodeSegmentDanmu(segments.segmentList[0]));
+    assert.equal(items.length, 1);
+    assert.equal(items[0].content, 'OP弹幕');
+  }
+  assert.ok(calls.filter(target => target.includes('rdbarrage')).length >= 2);
+});
+
+test('bilibili 创作中心分页按首屏 total 并发请求并保持顺序', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'bilibili:creator', BILIBILI_COOKIE: 'SESSDATA=abc' });
+  const calls = [];
+  let active = 0;
+  let maxActive = 0;
+  const fetchImpl = async (url) => {
+    const pn = Number(new URL(url).searchParams.get('pn'));
+    calls.push(pn);
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    active -= 1;
+    if (pn === 3) return mockResponse({ code: -412, msg: 'risk control' });
+    return mockResponse({
+      code: 0,
+      data: {
+        page: { total: 200 },
+        result: Array.from({ length: 50 }, (_, i) => ({ id: pn * 100 + i, msg: `p${pn}-${i}`, progress: i })),
+      },
+    });
+  };
+  const items = await withMockFetch(fetchImpl, () => new BilibiliSource().fetchCreatorDanmu('12345'));
+  assert.ok(maxActive >= 2, '分页应并发发起');
+  assert.equal(calls.length, 4);
+  assert.equal(items.length, 150);
+  assert.equal(items[0].content, 'p1-0');
+  assert.equal(items[49].content, 'p1-49');
+  assert.equal(items[50].content, 'p2-0');
+  assert.equal(items[100].content, 'p4-0');
+});
+
+test('youku CDN 令牌失效语义仅覆盖鉴权错误与缺失 listUrl', () => {
+  assert.equal(isYoukuCdnTokenError(new Error('HTTP error! status: 401')), true);
+  assert.equal(isYoukuCdnTokenError(new Error('HTTP error! status: 403')), true);
+  assert.equal(isYoukuCdnTokenError(new Error('refreshAccessToken 未返回 listUrl')), true);
+  assert.equal(isYoukuCdnTokenError(new Error('HTTP error! status: 503')), false);
+  assert.equal(isYoukuCdnTokenError(new Error('ECONNRESET')), false);
 });

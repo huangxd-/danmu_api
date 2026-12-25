@@ -186,7 +186,7 @@ async function registerHongguoDevice(identity) {
           "x-vc-bdturing-sdk-version": "4.0.3.cn",
           "x-ss-stub": md5(stringToUtf8Bytes(payload)).toUpperCase(),
         },
-        timeout: 8000,
+        timeout: 4000,
       });
       const data = typeof res?.data === "string" ? JSON.parse(res.data) : res?.data;
       const deviceId = String(data?.device_id_str || data?.device_id || "");
@@ -209,12 +209,29 @@ async function registerHongguoDevice(identity) {
   return null;
 }
 
+let hongguoRegisterCooldownUntil = 0;
+let hongguoRegisterFailures = 0;
+
 async function ensureHongguoRegistered() {
   const identity = getHongguoIdentity();
   await deviceIdentityReady("hongguo");
   if (identity.registered && identity.ttreq) return identity;
+  if (Date.now() < hongguoRegisterCooldownUntil) return null;
   if (!hongguoRegisterPromise) {
-    hongguoRegisterPromise = registerHongguoDevice(identity).finally(() => { hongguoRegisterPromise = null; });
+    hongguoRegisterPromise = registerHongguoDevice(identity)
+      .then(result => {
+        if (result) {
+          hongguoRegisterFailures = 0;
+          hongguoRegisterCooldownUntil = 0;
+        } else {
+          hongguoRegisterFailures += 1;
+          const backoffMs = Math.min(30_000 * 2 ** (hongguoRegisterFailures - 1), 300_000);
+          hongguoRegisterCooldownUntil = Date.now() + backoffMs;
+          log("warn", `[Hongguo] 设备注册失败，冷却 ${Math.round(backoffMs / 1000)}s`);
+        }
+        return result;
+      })
+      .finally(() => { hongguoRegisterPromise = null; });
   }
   return await hongguoRegisterPromise;
 }
@@ -1467,6 +1484,8 @@ export default class HongguoSource extends BaseSource {
     getHongguoIdentity();
     await deviceIdentityReady("hongguo");
     const isSearchPath = String(path || "").startsWith("/reading/bookapi/search/");
+    // 跨主机总预算：注册、换身份重试都计入同一预算，避免串行叠加超时
+    const deadline = Date.now() + HONGGUO_API_TOTAL_TIMEOUT_MS;
     let activeReadingIdentity = isSearchPath
       ? await ensureHongguoRegistered()
       : null;
@@ -1477,8 +1496,6 @@ export default class HongguoSource extends BaseSource {
     // 不再像旧实现那样 3 设备 × 6 主机 × 3 次在封禁期内持续敲门。
     // 主机切换只对网络层错误；业务/风控错误换主机无意义（冷却与主机无关）。
     let rotated = false;
-    // 跨主机总预算：换身份重试也计入同一预算，避免 5 主机 × 单主机超时串行叠加
-    const deadline = Date.now() + HONGGUO_API_TOTAL_TIMEOUT_MS;
     const hosts = isSearchPath
       ? ["api5-normal-sinfonlinec.fqnovel.com", ...this.getApiHosts().filter(host => host !== "api5-normal-sinfonlinec.fqnovel.com")]
       : this.getApiHosts();

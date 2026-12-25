@@ -907,6 +907,16 @@ async function importSourceDanAnyLite(adapterId, input, options) {
   return typeof postProcess === 'function' ? postProcess(results) : results;
 }
 
+export async function assertDanAnyChannelConformity(adapterId, payload, { label = '' } = {}) {
+  if (payload === null || payload === undefined) return null;
+  const parsed = await importSourceDanAny(adapterId, payload, {});
+  if (parsed === null) return null;
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    throw new Error(`${label || adapterId} dan-any 未发现符合项`);
+  }
+  return parsed;
+}
+
 export async function importSourceDanAny(adapterId, input, options = {}) {
   if (input === null || input === undefined) return [];
   if (typeof input === 'string' && !input.trim()) return [];

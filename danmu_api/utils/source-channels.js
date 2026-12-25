@@ -131,6 +131,23 @@ export function isChannelResultValid(result) {
   return result !== null && result !== undefined && result !== false;
 }
 
+export function parseChannelJson(response, label = '') {
+  if (!response?.data) throw new Error(`${label} 上游响应为空`);
+  const payload = typeof response.data === 'string' ? JSON.parse(response.data) : response.data;
+  if (!payload || typeof payload !== 'object') throw new Error(`${label} 上游响应非对象`);
+  return payload;
+}
+
+export function assertChannelSuccess(payload, { label = '', allowedCodes = [0, '0'] } = {}) {
+  const code = payload.code ?? payload.ret;
+  if (code !== undefined && !allowedCodes.includes(code)) {
+    throw new Error(`${label} 上游返回非预期 code=${code}${payload.msg ? ` msg=${payload.msg}` : ''}`);
+  }
+  if (payload.msg && code === undefined && !('data' in payload)) {
+    throw new Error(`${label} 上游返回非预期 msg=${payload.msg}`);
+  }
+}
+
 /**
  * 按用户配置的通道顺序依次尝试，首个产生有效响应的通道胜出。
  * 空数组代表「成功但无弹幕」；上游失败/风控应抛错以触发下一通道。

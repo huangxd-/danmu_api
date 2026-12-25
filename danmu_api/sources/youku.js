@@ -7,7 +7,8 @@ import { md5, convertToAsciiSum } from "../utils/codec-util.js";
 import { generateValidStartDate } from "../utils/time-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { SegmentListResponse } from '../models/dandan-model.js';
-import { resolveSourceChannels, runChannelFallback } from '../utils/source-channels.js';
+import { resolveSourceChannels, runChannelFallback, parseChannelJson, assertChannelSuccess } from '../utils/source-channels.js';
+import { assertDanAnyChannelConformity } from '../utils/dan-any.js';
 
 const youkuSegmentContext = new WeakMap();
 const YOUKU_APK_SALT = 'HsX7gMW8FvcHIPs4dgyxDrK7ff4ANJDj';
@@ -114,9 +115,18 @@ function youkuBuildMtopRequest(ctx, mat, channel) {
   return { url: `${ctx.api_danmaku}?${buildQueryString(params)}`, data };
 }
 
+export function isYoukuCdnTokenError(error) {
+  const status = error?.status ?? error?.response?.status;
+  const message = String(error?.message || error || '');
+  return status === 401 || status === 403
+    || /HTTP error! status: (401|403)\b/.test(message)
+    || /未返回 listUrl|token.*expired|invalid.*token/i.test(message);
+}
+
 async function youkuFetchCdnListUrl(ctx) {
   if (ctx.listUrl) return ctx.listUrl;
   if (ctx.cdnUnavailable) throw new Error('CDN 弹幕令牌不可用');
+  if (ctx.cdnRetryAfter > Date.now()) throw new Error('CDN 弹幕令牌暂不可用');
   if (!ctx.listUrlPromise) {
     ctx.listUrlPromise = (async () => {
       const t = Date.now();
@@ -142,14 +152,17 @@ async function youkuFetchCdnListUrl(ctx) {
         allow_redirects: false,
         retries: 1,
       });
-      const rawResult = res?.data?.data?.result;
+      const payload = parseChannelJson(res, '[youku] refreshAccessToken');
+      assertChannelSuccess(payload, { label: '[youku] refreshAccessToken' });
+      const rawResult = payload.data?.result;
       const result = typeof rawResult === "string" ? JSON.parse(rawResult) : rawResult;
       const listUrl = result?.listUrl || result?.data?.listUrl;
       if (!listUrl) throw new Error("refreshAccessToken 未返回 listUrl");
       ctx.listUrl = listUrl;
       return listUrl;
     })().catch(error => {
-      ctx.cdnUnavailable = true;
+      if (isYoukuCdnTokenError(error)) ctx.cdnUnavailable = true;
+      else ctx.cdnRetryAfter = Date.now() + 5_000;
       throw error;
     }).finally(() => { ctx.listUrlPromise = null; });
   }
@@ -183,12 +196,24 @@ async function youkuRequestMtopMat(ctx, mat, channel) {
     allow_redirects: false,
     retries: 1,
   });
-  const raw = response?.data?.data?.result;
-  if (!raw) throw new Error('mtop 响应缺少 result');
+  const payload = parseChannelJson(response, '[youku] mtop');
+  assertChannelSuccess(payload, { label: '[youku] mtop' });
+  const raw = payload.data?.result;
+  if (!raw) {
+    await assertDanAnyChannelConformity('dan_any.adapter.youku-json', payload, { label: '[youku] mtop' });
+    throw new Error('mtop 响应缺少 result');
+  }
   const result = typeof raw === "string" ? JSON.parse(raw) : raw;
   if (String(result.code) === "-1") throw new Error(`mtop code=-1: ${result.message || ''}`);
+  if (result.code !== undefined && !['0', 0].includes(result.code)) {
+    throw new Error(`[youku] mtop 上游返回非预期 code=${result.code}${result.message ? ` msg=${result.message}` : ''}`);
+  }
   const items = result.data?.result;
-  return Array.isArray(items) ? items : [];
+  if (!Array.isArray(items)) {
+    await assertDanAnyChannelConformity('dan_any.adapter.youku-json', payload, { label: '[youku] mtop' });
+    throw new Error('[youku] mtop 响应不符合 youku-json 结构');
+  }
+  return items;
 }
 
 async function youkuRequestCdnMat(ctx, mat) {
@@ -208,9 +233,14 @@ async function youkuRequestCdnMat(ctx, mat) {
     }
     response = await request(listUrl);
   }
-  const payload = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
-  const items = payload?.data?.list ?? payload?.data?.result ?? [];
-  return Array.isArray(items) ? items : [];
+  const payload = parseChannelJson(response, '[youku] cdn');
+  assertChannelSuccess(payload, { label: '[youku] cdn', allowedCodes: [0, '0', 1, '1'] });
+  const items = payload?.data?.list ?? payload?.data?.result;
+  if (!Array.isArray(items)) {
+    await assertDanAnyChannelConformity('dan_any.adapter.youku-json', payload, { label: '[youku] cdn' });
+    throw new Error('[youku] cdn 响应不符合 youku-json 结构');
+  }
+  return items;
 }
 
 export default class YoukuSource extends BaseSource {

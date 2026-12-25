@@ -3,7 +3,7 @@ import { log, recordProbeIncomplete } from "../utils/log-util.js";
 import { buildQueryString, httpGet} from "../utils/http-util.js";
 import { printFirst200Chars, titleMatches, normalizeTitleForMatch, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle, extractEpisodeNumberFromTitle, extractAnimeTitle, withDubVersionLabel, formatDubVersionTitle } from "../utils/common-util.js";
 import { md5, convertToAsciiSum, decodeHtmlEntities, base64ToBytes, decompressBrotli, utf8BytesToString } from "../utils/codec-util.js";
-import { importSourceDanAny, decompressDanAnyBytes } from "../utils/dan-any.js";
+import { importSourceDanAny, decompressDanAnyBytes, assertDanAnyChannelConformity } from "../utils/dan-any.js";
 import { generateValidStartDate } from "../utils/time-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { globals } from '../configs/globals.js';
@@ -1146,7 +1146,7 @@ export default class IqiyiSource extends BaseSource {
         }
         payload = await this._decompressBrotli(compressed);
       }
-      return await this.parseIqiyiPayload(payload);
+      return await this.parseIqiyiPayload(payload, options);
     };
 
     const inferred = segment.channel || (String(segment.url || "").endsWith(".z") ? "z" : "br");
@@ -1158,7 +1158,7 @@ export default class IqiyiSource extends BaseSource {
    }
   }
 
-  async parseIqiyiPayload(payload) {
+  async parseIqiyiPayload(payload, options = {}) {
     const isXml = payload[0] === 60;
     const xmlText = isXml ? utf8BytesToString(payload) : null;
 
@@ -1186,11 +1186,16 @@ export default class IqiyiSource extends BaseSource {
       log("warn", `[iqiyi] dan-any ${isXml ? 'iqiyi-xml' : 'iqiyi-pb'} 解析失败，回退内置解析: ${error?.message || error}`);
     }
 
-    if (isXml) {
-      return this._parseIqiyiXmlDanmu(xmlText);
+    const items = isXml ? this._parseIqiyiXmlDanmu(xmlText) : this._parseIqiyiProtoDanmu(payload);
+    if (options.throwOnError && payload.length > 0 && items.length === 0 && (!isXml || xmlText.includes('<content>'))) {
+      await assertDanAnyChannelConformity(
+        isXml ? 'dan_any.adapter.iqiyi-xml' : 'dan_any.adapter.iqiyi-pb',
+        payload,
+        { label: '[iqiyi] 分片' }
+      );
+      throw new Error(`[iqiyi] 分片无符合项 (${isXml ? 'iqiyi-xml' : 'iqiyi-pb'})`);
     }
-
-    return this._parseIqiyiProtoDanmu(payload);
+    return items;
   }
 
   async _decompressBrotli(bytes) {

@@ -4,7 +4,7 @@ import { globals } from '../configs/globals.js';
 import { log } from "../utils/log-util.js";
 import { httpGet, httpGetWithStreamCheck } from "../utils/http-util.js";
 import { parseDanmakuBase64, base64ToBytes, md5, convertToAsciiSum, decodeHtmlEntities } from "../utils/codec-util.js";
-import { importSourceDanAny } from "../utils/dan-any.js";
+import { importSourceDanAny, assertDanAnyChannelConformity } from "../utils/dan-any.js";
 import { generateValidStartDate } from "../utils/time-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { titleMatches, titleDecisionMeta, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle, extractEpisodeNumberFromTitle, withDubVersionLabel, stripDubVersionLabel, normalizeTitleForMatch, formatDubVersionTitle } from "../utils/common-util.js";
@@ -13,7 +13,7 @@ import { SegmentListResponse } from '../models/dandan-model.js';
 import { simplized } from "../utils/zh-util.js";
 import { getTmdbJaOriginalTitle, smartTitleReplace } from "../utils/tmdb-util.js";
 import { searchBangumiData } from '../utils/bangumi-data-util.js';
-import { resolveSourceChannels, runChannelFallback } from '../utils/source-channels.js';
+import { resolveSourceChannels, runChannelFallback, parseChannelJson, assertChannelSuccess } from '../utils/source-channels.js';
 
 const bilibiliSegmentContext = new WeakMap();
 
@@ -1389,9 +1389,10 @@ export default class BilibiliSource extends BaseSource {
   }
 
   async fetchCreatorDanmu(cid) {
-    const result = [];
     const pageSize = 50;
-    for (let pn = 1; pn <= 200; pn += 1) {
+    const maxPages = 200;
+    const concurrency = 4;
+    const fetchPage = async (pn) => {
       const params = new URLSearchParams({
         oid: String(cid),
         type: '1',
@@ -1411,8 +1412,32 @@ export default class BilibiliSource extends BaseSource {
         },
         retries: 1,
       });
-      const payload = typeof res.data === "string" ? JSON.parse(res.data) : res.data;
-      if (payload?.code !== 0 || !Array.isArray(payload?.data?.result)) break;
+      const payload = parseChannelJson(res, '[bilibili] creator');
+      assertChannelSuccess(payload, { label: '[bilibili] creator' });
+      if (!Array.isArray(payload?.data?.result)) {
+        throw new Error(`[bilibili] creator 分页 ${pn} 响应不符合结构`);
+      }
+      return { pn, payload };
+    };
+
+    const first = await fetchPage(1);
+    const total = Number(first.payload.data?.page?.total) || 0;
+    const totalPages = first.payload.data.result.length < pageSize
+      ? 1
+      : Math.min(maxPages, Math.max(1, Math.ceil(total / pageSize)));
+    const pages = [first];
+    for (let start = 2; start <= totalPages; start += concurrency) {
+      const batch = [];
+      for (let pn = start; pn < Math.min(start + concurrency, totalPages + 1); pn += 1) batch.push(pn);
+      const settled = await Promise.allSettled(batch.map(fetchPage));
+      for (const entry of settled) {
+        if (entry.status === 'fulfilled') pages.push(entry.value);
+        else log('warn', `[bilibili] creator 分页失败: ${entry.reason?.message || entry.reason}`);
+      }
+    }
+    pages.sort((a, b) => a.pn - b.pn);
+    const result = [];
+    for (const { payload } of pages) {
       for (const item of payload.data.result) {
         const colorHex = String(item.color ?? 'ffffff').replace(/^#/, '');
         result.push({
@@ -1424,8 +1449,6 @@ export default class BilibiliSource extends BaseSource {
           like_num: Number(item.like_count) || 0,
         });
       }
-      const total = Number(payload.data?.page?.total) || 0;
-      if (payload.data.result.length < pageSize || result.length >= total) break;
     }
     return result;
   }
@@ -1473,6 +1496,10 @@ export default class BilibiliSource extends BaseSource {
       }
       if (parsed !== null) return parsed;
       const fallback = parseDanmakuBase64(response.data);
+      if (fallback.length === 0) {
+        await assertDanAnyChannelConformity('dan_any.adapter.bili-pb', base64ToBytes(response.data), { label: '[bilibili] 分片' });
+        throw new Error('[bilibili] 分片响应不符合 bili-pb 结构');
+      }
       return combinePostProcess ? combinePostProcess(fallback) : fallback;
     };
 
