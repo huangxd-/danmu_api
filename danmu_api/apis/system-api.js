@@ -1,4 +1,4 @@
-import { Globals, globals } from "../configs/globals.js";
+import { Globals, globals, isLocalDeployPlatform } from "../configs/globals.js";
 import { clearCommentCache, getEpisodeIdFloor, queryCacheKeys } from "../utils/cache-util.js";
 import { clearPersistedCommentCache } from "../utils/comment-cache-store.js";
 import { jsonResponse } from "../utils/http-util.js";
@@ -27,7 +27,7 @@ export function handleUI() {
     .replace("globals.uiTheme", resolveUiTheme(globals.uiTheme))
     .replace("globals.localDanmuCanUpload", String(localDanmuCanUpload))
     .replace("globals.localDanmuRedisValid", String(globals.redisValid === true))
-    .replace("globals.localDanmuIsCloud", String(Boolean(globals.deployPlatform && !['node', 'loon'].includes(globals.deployPlatform.toLowerCase()))));
+    .replace("globals.localDanmuIsCloud", String(Boolean(globals.deployPlatform && !isLocalDeployPlatform())));
 
   return new Response(html, {
     headers: {
@@ -121,7 +121,7 @@ export async function handleDeploy() {
     log("info", `[system] [server] Deployment request received for platform: ${deployPlatform}`);
     
     // Node / Loon 均为本地持久化，配置即时生效，不需要重新部署
-    if (['node', 'loon'].includes(deployPlatform.toLowerCase())) {
+    if (isLocalDeployPlatform(deployPlatform)) {
       log("info", `[system] [server] ${deployPlatform} deployment - no redeployment needed, config changes take effect automatically`);
       return jsonResponse({ success: true, message: `${deployPlatform} deployment - configuration changes take effect automatically, no redeployment needed` }, 200);
     }

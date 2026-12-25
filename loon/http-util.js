@@ -21,7 +21,7 @@ import { isPublicHttpUrl, resolveSsrfPolicy } from '../danmu_api/utils/http-shar
 export { toLogSourceName, jsonResponse, xmlResponse, binResponse, buildQueryString, sortedQueryString, updateQueryString, getPathname } from '../danmu_api/utils/http-shared.js';
 export { isHttpUrl, isPublicHttpUrl } from '../danmu_api/utils/http-shared-ssrf.js';
 
-import { AsyncLocalStorage } from './async-hooks.js';
+import { AsyncLocalStorage } from './stubs.js';
 import { capTimeoutToBudget, budgetRemainingMs, recordHttpLog, sanitizeUrlForLog } from './budget.js';
 export { AsyncLocalStorage };
 

@@ -68,6 +68,10 @@ async function runBundle(bundle, { request = null, argument = {}, store = new Ma
   let doneArg;
   let doneCount = 0;
   const context = vm.createContext({
+    // 真机探针证实 Loon 宿主自带这些原生全局，vm 需注入以模拟宿主
+    URL, URLSearchParams, TextEncoder, TextDecoder, Headers, Response, Request,
+    AbortController, AbortSignal, Blob, File, FormData, Buffer, btoa, atob,
+    structuredClone, queueMicrotask, crypto: globalThis.crypto,
     console: { log() {}, info() {}, warn() {}, error() {}, debug() {} },
     setTimeout,
     clearTimeout,

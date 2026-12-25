@@ -13,7 +13,8 @@
 //   Redis/Upstash/本地 Redis/多实例共享、部署运维、Bangumi-Data 数据集、
 //   dan-any Full(WASM) 与二进制导出格式、实时日志推送、代理服务、
 //   SSRF DNS 解析与 IP 固定、服务端限流/IP 黑名单。
-// 其余功能尽量保留，替换模块见 loon/ 目录各文件头注释。
+// 其余功能尽量保留；小桩/薄替换合在 loon/stubs.js 与 loon/redis-util.js，
+// 同一文件可被多条原路径映射（导出面为并集），改一处即全生效。
 import * as esbuild from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -37,14 +38,14 @@ const liteProcessContent = fs.readFileSync('forward/dan-any-process-fwd.js', 'ut
 const replacements = {
   'danmu_api/utils/http-util.js': 'loon/http-util.js',
   'danmu_api/utils/redis-util.js': 'loon/redis-util.js',
-  'danmu_api/utils/local-redis-util.js': 'loon/local-redis-util.js',
+  'danmu_api/utils/local-redis-util.js': 'loon/redis-util.js',
   'danmu_api/utils/comment-cache-store.js': 'loon/comment-cache-store.js',
   'danmu_api/utils/local-danmu-store.js': 'loon/local-danmu-store.js',
-  'danmu_api/utils/bangumi-data-util.js': 'loon/bangumi-data-util.js',
+  'danmu_api/utils/bangumi-data-util.js': 'loon/stubs.js',
   'danmu_api/utils/dan-any.js': 'loon/dan-any.js',
-  'danmu_api/utils/device-identity-util.js': 'loon/device-identity-util.js',
-  'danmu_api/utils/proxy-server-util.js': 'loon/proxy-server-util.js',
-  'danmu_api/configs/handlers/handler-factory.js': 'loon/handler-factory.js',
+  'danmu_api/utils/device-identity-util.js': 'loon/stubs.js',
+  'danmu_api/utils/proxy-server-util.js': 'loon/stubs.js',
+  'danmu_api/configs/handlers/handler-factory.js': 'loon/stubs.js',
   // Forward 的 lite process 注入到原路径后，其 ./dan-any-lite-mapping.js 相对引用成立
   'danmu_api/utils/dan-any-process.js': { contents: liteProcessContent },
 };
@@ -55,8 +56,8 @@ if (noUi) {
 }
 
 const nodeShims = {
-  'node:async_hooks': 'loon/async-hooks.js',
-  'node:crypto': 'loon/node-crypto.js',
+  'node:async_hooks': 'loon/stubs.js',
+  'node:crypto': 'loon/stubs.js',
 };
 
 function replacementPlugin() {

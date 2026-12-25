@@ -8,7 +8,11 @@ import { adapterCatalog, FORMAT_ALIASES } from '@dan-uni/dan-any/adapters/catalo
 import { createLiteClient, liteAll } from '@dan-uni/dan-any/lite/all';
 import { detectLiteSync, importLiteSync } from '@dan-uni/dan-any/lite/adapters/all';
 import { log } from '../danmu_api/utils/log-util.js';
-import { AsyncLocalStorage } from './async-hooks.js';
+import { AsyncLocalStorage } from './stubs.js';
+import {
+  placementToMode, mapNormalizedItem, looksLikeUtf16,
+  resolveAssParams, commentsToLiteRecords, sanitizeXmlText, sanitizeXmlComment,
+} from '../danmu_api/utils/dan-any-shared.js';
 
 const DDPLAY_ADAPTER_ID = 'dan_any.adapter.ddplay-json';
 const BILI_XML_ADAPTER_ID = 'dan_any.adapter.bili-xml';
@@ -125,33 +129,7 @@ export async function waitForPendingDanAnyUpgrades() {
 export function clearPendingDanAnyUpgrades() {}
 
 // ---------- 记录映射（与原 dan-any.js lite 路径一致） ----------
-function placementToMode(placement) {
-  if (placement === 4) return 4;
-  if (placement === 3) return 5;
-  if (placement === 2) return 6;
-  return 1;
-}
 
-function mapNormalizedItem({ record, positionMs, mode, color, text, like, colorV2, index, platformTag, sourceLabel, formatTime, rawRecordMapper }) {
-  const time = positionMs / 1000;
-  if (rawRecordMapper) {
-    return rawRecordMapper({ record, data: null, positionMs, time, mode, color, text, like, colorV2, index });
-  }
-  const numericId = Number(record.id);
-  const cid = record.id && Number.isSafeInteger(numericId) ? numericId : (record.id || `${time}-${index}`);
-  const formattedTime = formatTime ? formatTime(time) : time.toFixed(2);
-  const tag = sourceLabel || platformTag;
-  const p = tag ? `${formattedTime},${mode},${color},[${tag}]` : `${formattedTime},${mode},${color}`;
-  return {
-    cid,
-    p,
-    m: text,
-    t: time,
-    ...(like !== undefined ? { like } : {}),
-    ...(colorV2 !== undefined ? { color_v2: colorV2 } : {}),
-    ...(sourceLabel !== undefined ? { _sourceLabel: sourceLabel } : {}),
-  };
-}
 
 export async function importSourceDanAny(adapterId, input, options = {}) {
   if (input === null || input === undefined) return [];
@@ -187,40 +165,12 @@ export async function importSourceDanAny(adapterId, input, options = {}) {
       : undefined;
     const like = extractLikes && Number.isFinite(rec.likeCount) && rec.likeCount >= 0 ? rec.likeCount : undefined;
     const item = mapNormalizedItem({
-      record: rec, positionMs, mode, color, text, like, colorV2, index,
+      record: rec, data: null, positionMs, mode, color, text, like, colorV2, index,
       platformTag, sourceLabel, formatTime, rawRecordMapper,
     });
     if (item) results.push(item);
   }
   return typeof postProcess === 'function' ? postProcess(results) : results;
-}
-
-function looksLikeUtf16(bytes, littleEndian) {
-  const n = bytes.length;
-  if (n < 4 || n % 2 !== 0) return false;
-  const limit = Math.min(n, 512);
-  const pairs = limit / 2;
-  let asciiText = 0;
-  let lowNul = 0;
-  for (let i = 0; i < limit; i += 2) {
-    const u = littleEndian ? (bytes[i] | (bytes[i + 1] << 8)) : ((bytes[i] << 8) | bytes[i + 1]);
-    if (u === 0 || u === 0xFFFE || u === 0xFFFF) return false;
-    if (u < 0x20 && u !== 0x09 && u !== 0x0A && u !== 0x0D) return false;
-    if (u >= 0xD800 && u <= 0xDBFF) {
-      if (i + 2 < limit) {
-        const next = littleEndian
-          ? (bytes[i + 2] | (bytes[i + 3] << 8))
-          : ((bytes[i + 2] << 8) | bytes[i + 3]);
-        if (next < 0xDC00 || next > 0xDFFF) return false;
-        i += 2;
-        continue;
-      }
-      if (limit === n) return false;
-    } else if (u >= 0xDC00 && u <= 0xDFFF) return false;
-    if (u === 0x09 || u === 0x0A || u === 0x0D || (u >= 0x20 && u <= 0x7E)) asciiText++;
-    else if ((u & 0xFF) === 0) lowNul++;
-  }
-  return asciiText >= 4 && asciiText * 4 >= pairs && asciiText > lowNul * 2;
 }
 
 function normalizeLiteInput(input) {
@@ -271,101 +221,7 @@ export async function parseDanAny(input, options = {}) {
 }
 
 // ---------- ASS / XML / 其他格式导出（lite） ----------
-const ASS_RESOLUTIONS = {
-  '720p': { width: 1280, height: 720 },
-  '1080p': { width: 1920, height: 1080 },
-  '4k': { width: 3840, height: 2160 },
-};
 
-function resolveAssParams(envs) {
-  const number = (key, fallback, min, max) => {
-    const raw = envs[key];
-    if (raw == null || String(raw).trim() === '') return fallback;
-    const value = Number(raw);
-    if (Number.isFinite(value) && value >= min && value <= max) return value;
-    log('warn', `[system] [ass] Invalid ${key}; using ${fallback}`);
-    return fallback;
-  };
-  const boolean = (key, fallback) => {
-    const raw = envs[key];
-    if (raw == null || String(raw).trim() === '') return fallback;
-    const text = String(raw).trim().toLowerCase();
-    if (['true', '1', 'yes', 'on'].includes(text)) return true;
-    if (['false', '0', 'no', 'off'].includes(text)) return false;
-    log('warn', `[system] [ass] Invalid ${key}; using ${fallback}`);
-    return fallback;
-  };
-  const resolutionKey = String(envs.assResolution ?? '').trim().toLowerCase();
-  const resolution = ASS_RESOLUTIONS[resolutionKey];
-  if (!resolution && resolutionKey) {
-    log('warn', `[system] [ass] Invalid ASS_RESOLUTION "${envs.assResolution}"; using 1080p`);
-  }
-  const { width: playResX, height: playResY } = resolution || ASS_RESOLUTIONS['1080p'];
-  return {
-    playResX,
-    playResY,
-    referenceHeight: 1080,
-    fontName: String(envs.assFontName ?? '').replace(/[,\\r\\n]/g, ' ').trim() || 'Microsoft YaHei',
-    fontSize: number('assFontSize', 40, 12, 96),
-    outline: Math.max(0, number('assOutline', 2, 0, 10)),
-    lineGap: Math.max(0, number('assLineGap', 2, 0, 20)),
-    sideMargin: Math.max(0, number('assSideMargin', 2, 0, 20)),
-    opacity: Math.round(number('assOpacity', 100, 0, 100)),
-    scrollArea: number('assDisplayArea', 40, 10, 100) / 100,
-    bottomReservePx: 60,
-    scrollTimeMs: Math.round(number('assScrollDuration', 10, 1, 30) * 1000),
-    fixTimeMs: Math.round(number('assStaticDuration', 5, 1, 30) * 1000),
-    bold: boolean('assBold', false),
-  };
-}
-
-function commentsToLiteRecords(comments, { forAss = false } = {}) {
-  const records = [];
-  for (let i = 0; i < comments.length; i++) {
-    const comment = comments[i];
-    if (!comment || typeof comment !== 'object') continue;
-    const parts = String(comment.p ?? '').split(',');
-    const rawTime = comment.t ?? parts[0];
-    const time = Number(rawTime);
-    const rawMode = Number(parts[1]);
-    let text = String(comment.m ?? '');
-    if (forAss) {
-      text = text.replace(/[\x00-\x1F\x7F]/g, ' ');
-      if (String(rawTime).trim() === '' || !Number.isFinite(time) || time < 0 || ![1, 4, 5].includes(rawMode) || !text.trim()) {
-        continue;
-      }
-    } else if (!Number.isFinite(time) || time < 0) {
-      continue;
-    }
-    const placement = rawMode === 4 ? 4 : rawMode === 5 ? 3 : rawMode === 6 ? 2 : 1;
-    const color = Number(parts[2]);
-    let colorRgb = Number.isInteger(color) && color >= 0 && color <= 0xFFFFFF ? color : 0xFFFFFF;
-    let gradientStops = [];
-    if (typeof comment.color_v2 === 'string' && comment.color_v2.includes(',')) {
-      gradientStops = comment.color_v2.split(',')
-        .map(value => Number(value.trim()))
-        .filter(value => Number.isInteger(value) && value >= 0 && value <= 0xFFFFFF);
-      if (gradientStops.length >= 2) colorRgb = gradientStops[0];
-    }
-    const gradEndRgb = gradientStops.length >= 2 ? gradientStops.at(-1) : -1;
-    const rawLike = Number(comment.like);
-    const likeCount = Number.isFinite(rawLike) && rawLike >= 0 ? Math.trunc(rawLike) : -1;
-    records.push({
-      id: comment.cid !== undefined && comment.cid !== null ? String(comment.cid) : '',
-      positionMs: Math.round(time * 1000),
-      placement,
-      colorRgb,
-      gradEndRgb,
-      likeCount,
-      fontSize: forAss ? 0 : 25,
-      opacity: -1,
-      sendTime: 0,
-      author: parts[3] ?? '',
-      text,
-    });
-  }
-  return records;
-}
 
 function convertAssLite(danmuData, envs) {
   if (!Array.isArray(danmuData?.comments)) return null;
@@ -390,29 +246,6 @@ function convertAssLite(danmuData, envs) {
     lossyMarker: false,
   });
   return { type: 'ass', data };
-}
-
-function sanitizeXmlText(value) {
-  let result = '';
-  for (const char of String(value ?? '')) {
-    const code = char.codePointAt(0);
-    if (code === 0x09 || code === 0x0A || code === 0x0D
-      || (code >= 0x20 && code <= 0xD7FF)
-      || (code >= 0xE000 && code <= 0xFFFD)
-      || (code >= 0x10000 && code <= 0x10FFFF)) {
-      result += char;
-    }
-  }
-  return result;
-}
-
-function sanitizeXmlComment(comment) {
-  if (!comment || typeof comment !== 'object') return comment;
-  return {
-    ...comment,
-    ...(typeof comment.m === 'string' ? { m: sanitizeXmlText(comment.m) } : {}),
-    ...(typeof comment.p === 'string' ? { p: sanitizeXmlText(comment.p) } : {}),
-  };
 }
 
 function convertLegacyXmlLite(danmuData) {

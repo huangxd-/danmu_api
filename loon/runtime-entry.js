@@ -14,14 +14,14 @@ import { readJson, STORAGE_KEYS } from './storage.js';
 import { restoreSnapshots, saveAllSnapshots, setExpectedSourceOrder } from './persistence.js';
 import { runDueFavoriteSchedules } from '../danmu_api/utils/favorite-schedule-util.js';
 import { refreshFavoriteByKeyword, persistFavorites } from '../danmu_api/apis/favorite-api.js';
-import { installSourceDeadlines } from './source-deadline.js';
 import {
   beginRequestBudget, clearRequestBudget, persistHttpDiagnostics,
   readPersistedHttpDiagnostics, getHttpLogRing, getSourceEvents,
+  installSourceDeadlines,
 } from './budget.js';
-import { isRegisteredSource } from '../danmu_api/sources/registry.js';
+import { getAllSourceMetas, isRegisteredSource } from '../danmu_api/sources/registry.js';
 
-installSourceDeadlines();
+installSourceDeadlines(getAllSourceMetas());
 
 installFetchShim();
 // 红果源在 Widget.http 存在时走 base64 空响应恢复 + accept-encoding identity
@@ -237,15 +237,25 @@ async function main() {
       doneJson(401, { success: false, errorCode: 401, errorMessage: 'Unauthorized' });
       return;
     }
+    // 宿主全局探针：区分原生实现与 polyfill 注入（native=true 为宿主自带），
+    // 供裁剪 polyfill 时有真机依据；只报类型，不报值
+    const hostGlobals = {};
+    for (const name of ['URL', 'URLSearchParams', 'TextEncoder', 'TextDecoder', 'Headers', 'Response', 'Request', 'AbortController', 'AbortSignal', 'Blob', 'File', 'FormData', 'Buffer', 'btoa', 'atob', 'structuredClone', 'queueMicrotask', 'crypto', 'fetch', 'process']) {
+      const value = globalThis[name];
+      hostGlobals[name] = value === undefined
+        ? 'undefined'
+        : `${typeof value}${typeof value === 'function' && /\[native code\]/.test(Function.prototype.toString.call(value)) ? '/native' : ''}`;
+    }
     doneJson(200, {
       success: true,
+      hostGlobals,
       current: { http: getHttpLogRing(), sources: getSourceEvents() },
       previous: readPersistedHttpDiagnostics(),
     });
     return;
   }
 
-  // search/match 总预算：慢源舍弃提前交卷，见 budget.js / source-deadline.js
+  // search/match 总预算：慢源舍弃提前交卷，见 budget.js
   const pathText = parsed.pathname;
   const budgetKind = /\/(match|fongmi\/danmaku|danmaku)(\/|$)/.test(pathText)
     ? 'match'
