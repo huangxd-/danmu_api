@@ -4,8 +4,7 @@
 // 慢源/重试在长驻进程里只是慢，在 Loon 60s 脚本上限内会整请求超时。
 // 这里给 search/match 类请求设总预算：文末的单源软截止按预算给单源
 // search/handleAnimes 设截止，http-util 把单次请求 timeout 压到剩余预算，
-// 预算耗尽后新请求快速失败而不是继续排队。配置项见 envs.js 的 LOON_*。
-import { globals } from '../danmu_api/configs/globals.js';
+// 预算耗尽后新请求快速失败而不是继续排队。预算为固定值，不提供配置项。
 import { log } from '../danmu_api/utils/log-util.js';
 import { readJson, writeJson } from './storage.js';
 
@@ -16,22 +15,15 @@ let activeBudget = null; // { label, startedAt, deadlineAt }
 const httpLogRing = [];
 const sourceEvents = [];
 
-function configMs(accessor, envKey, fallback, min, max) {
-  const raw = globals[accessor] ?? globals.env?.[envKey]
-    ?? (typeof process !== 'undefined' ? process.env?.[envKey] : undefined);
-  const value = Number(raw);
-  if (!Number.isFinite(value) || value <= 0) return fallback;
-  return Math.max(min, Math.min(max, Math.round(value)));
-}
-
-export function loonBudgetConfig() {
-  return {
-    searchBudgetMs: configMs('loonSearchBudgetMs', 'LOON_SEARCH_BUDGET_MS', 15000, 3000, 50000),
-    matchBudgetMs: configMs('loonMatchBudgetMs', 'LOON_MATCH_BUDGET_MS', 20000, 3000, 50000),
-    sourceSearchTimeoutMs: configMs('loonSourceSearchTimeoutMs', 'LOON_SOURCE_SEARCH_TIMEOUT_MS', 8000, 1000, 30000),
-    sourceHandleTimeoutMs: configMs('loonSourceHandleTimeoutMs', 'LOON_SOURCE_HANDLE_TIMEOUT_MS', 7000, 1000, 30000),
-  };
-}
+// 固定预算（真机验证值）：search 总预算 15s、match 20s、
+// 单源 search 软截止 8s、单源分集处理软截止 7s。不做成配置项，
+// 避免与 Docker 不存在的变量混在环境表里；要调只能改这里重新构建。
+const BUDGET = Object.freeze({
+  searchBudgetMs: 15000,
+  matchBudgetMs: 20000,
+  sourceSearchTimeoutMs: 8000,
+  sourceHandleTimeoutMs: 7000,
+});
 
 // kind: 'search' | 'match' | null。返回预算信息供日志。
 export function beginRequestBudget(kind) {
@@ -39,8 +31,7 @@ export function beginRequestBudget(kind) {
     activeBudget = null;
     return null;
   }
-  const config = loonBudgetConfig();
-  const budgetMs = kind === 'match' ? config.matchBudgetMs : config.searchBudgetMs;
+  const budgetMs = kind === 'match' ? BUDGET.matchBudgetMs : BUDGET.searchBudgetMs;
   activeBudget = { label: kind, startedAt: Date.now(), deadlineAt: Date.now() + budgetMs, budgetMs };
   return activeBudget;
 }
@@ -173,13 +164,12 @@ export function installSourceDeadlines(sourceMetas) {
     if (typeof instance.search === 'function') {
       const originalSearch = instance.search.bind(instance);
       instance.search = async (...args) => {
-        const config = loonBudgetConfig();
         const remaining = budgetRemainingMs();
         // 给 handleAnimes 与响应拼装留一半预算：search 最多占单源上限，
         // 且不超过剩余预算的 60%（无预算上下文时只用单源上限）
         const cap = remaining === null
-          ? config.sourceSearchTimeoutMs
-          : Math.min(config.sourceSearchTimeoutMs, Math.max(0, Math.floor(remaining * 0.6)));
+          ? BUDGET.sourceSearchTimeoutMs
+          : Math.min(BUDGET.sourceSearchTimeoutMs, Math.max(0, Math.floor(remaining * 0.6)));
         const startedAt = Date.now();
         let timedOut = false;
         let result;
@@ -210,11 +200,10 @@ export function installSourceDeadlines(sourceMetas) {
     if (typeof instance.handleAnimes === 'function') {
       const originalHandle = instance.handleAnimes.bind(instance);
       instance.handleAnimes = async (...args) => {
-        const config = loonBudgetConfig();
         const remaining = budgetRemainingMs();
         const cap = remaining === null
-          ? config.sourceHandleTimeoutMs
-          : Math.min(config.sourceHandleTimeoutMs, Math.max(0, remaining - 500));
+          ? BUDGET.sourceHandleTimeoutMs
+          : Math.min(BUDGET.sourceHandleTimeoutMs, Math.max(0, remaining - 500));
         const startedAt = Date.now();
         let timedOut = false;
         // 超时/出错都 resolve 而非 reject：executeSourceHandlers 在 handle

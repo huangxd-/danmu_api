@@ -237,18 +237,8 @@ async function main() {
       doneJson(401, { success: false, errorCode: 401, errorMessage: 'Unauthorized' });
       return;
     }
-    // 宿主全局探针：区分原生实现与 polyfill 注入（native=true 为宿主自带），
-    // 供裁剪 polyfill 时有真机依据；只报类型，不报值
-    const hostGlobals = {};
-    for (const name of ['URL', 'URLSearchParams', 'TextEncoder', 'TextDecoder', 'Headers', 'Response', 'Request', 'AbortController', 'AbortSignal', 'Blob', 'File', 'FormData', 'Buffer', 'btoa', 'atob', 'structuredClone', 'queueMicrotask', 'crypto', 'fetch', 'process']) {
-      const value = globalThis[name];
-      hostGlobals[name] = value === undefined
-        ? 'undefined'
-        : `${typeof value}${typeof value === 'function' && /\[native code\]/.test(Function.prototype.toString.call(value)) ? '/native' : ''}`;
-    }
     doneJson(200, {
       success: true,
-      hostGlobals,
       current: { http: getHttpLogRing(), sources: getSourceEvents() },
       previous: readPersistedHttpDiagnostics(),
     });

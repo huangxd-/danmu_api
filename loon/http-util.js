@@ -1,5 +1,6 @@
 // Loon 版 http-util：构建时替换 danmu_api/utils/http-util.js。
-// 导出面与原实现完全对齐（worker/各源按原名 import），底层改走 Loon $httpClient。
+// worker/各源实际 import 的导出与原实现同名同义，底层改走 Loon $httpClient；
+// 仅服务端代理/测试用的导出（重定向常量、createPinnedLookup 等）不保留。
 //
 // 与服务端实现的差异（降级，均在此注明）：
 // - 无 DNS 解析与连接固定，SSRF 只做主机字符串校验（isPublicHttpUrl），
@@ -29,14 +30,14 @@ export const sourceLogContext = new AsyncLocalStorage();
 export const httpFailureContext = new AsyncLocalStorage();
 export const httpCacheContext = new AsyncLocalStorage();
 
-export function recordHttpFailure(error) {
+function recordHttpFailure(error) {
   const state = httpFailureContext.getStore();
   if (!state) return;
   state.failures++;
   if (!state.lastError) state.lastError = error;
 }
 
-export function recordHttpSuccess() {
+function recordHttpSuccess() {
   const state = httpFailureContext.getStore();
   if (state) state.hadSuccess = true;
 }
@@ -45,38 +46,13 @@ export function runWithHttpCache(fn) {
   return httpCacheContext.run(new Map(), fn);
 }
 
-// ---------- 重定向/SSRF 辅助（与原实现同名同义，Loon 侧仅保留纯函数部分） ----------
-export const MAX_REDIRECT_HOPS = 20;
-export const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
-export const CROSS_ORIGIN_REDIRECT_STRIPPED_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization']);
-export const REDIRECT_DROPPED_BODY_HEADERS = new Set(['content-type', 'content-length', 'content-language', 'content-location', 'content-encoding', 'transfer-encoding']);
-
-export function shouldSwitchRedirectToGet(statusCode, method) {
-  if (statusCode === 303) return method !== 'GET' && method !== 'HEAD';
-  return (statusCode === 301 || statusCode === 302) && method === 'POST';
-}
-
-export function createPinnedLookup(addresses) {
-  const records = (addresses || []).map(address => ({ address, family: String(address).includes(':') ? 6 : 4 }));
-  return (hostname, options, callback) => {
-    if (!records.length) { callback(new Error(`No validated public address for host: ${hostname}`)); return; }
-    if (options?.all) callback(null, records);
-    else callback(null, records[0].address, records[0].family);
-  };
-}
-
 function getRuntimeEnv() {
   const procEnv = typeof process !== 'undefined' && process.env ? process.env : {};
   const cfgEnv = globals.env && typeof globals.env === 'object' ? globals.env : null;
   return cfgEnv ? { ...procEnv, ...cfgEnv } : procEnv;
 }
 
-// Loon 出口由规则/节点决定，env 代理不生效。
-export function resolveEnvProxyUrl() {
-  return null;
-}
-
-export function getActiveSsrfPolicy(overrides = {}) {
+function getActiveSsrfPolicy(overrides = {}) {
   const env = overrides.env ?? getRuntimeEnv();
   const deployPlatform = overrides.deployPlatform ?? globals.deployPlatform ?? 'loon';
   const mode = overrides.mode ?? globals.ssrfCheckMode ?? env.SSRF_CHECK_MODE ?? 'auto';

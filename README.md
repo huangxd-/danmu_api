@@ -300,7 +300,7 @@ node build-loon-plugin.js --script-url <脚本托管地址>   # 插件壳子引�
 
 裁剪（Loon 脚本环境无文件系统与长驻进程）：Redis/Upstash/本地 Redis 与多实例共享、部署运维、Bangumi-Data 数据集、dan-any Full（WASM）与二进制导出格式（`bili.pb` 等，请求时明确报错不回退 JSON）、实时日志推送、代理服务、SSRF 的 DNS 解析与 IP 固定、服务端限流/IP 黑名单、gzip/zlib/brotli 压缩的本地弹幕文件解析。
 
-search/match 软截止（Loon 版专属，管理 UI 源配置里可改）：search 总预算 `LOON_SEARCH_BUDGET_MS` 默认 15000、match 总预算 `LOON_MATCH_BUDGET_MS` 默认 20000、单源 search 截止 `LOON_SOURCE_SEARCH_TIMEOUT_MS` 默认 8000、单源分集处理截止 `LOON_SOURCE_HANDLE_TIMEOUT_MS` 默认 7000。超预算的慢源被舍弃、快源结果先交卷（可能漏慢源同名结果，如 dandan/maiduidui 在部分网络下会被舍弃）；预算内 HTTP 不重试、单次超时压到剩余预算。搜索/弹幕缓存默认与 Docker 一致为 3 分钟（`SEARCH_CACHE_MINUTES`/`COMMENT_CACHE_MINUTES` 可改）并跨脚本调用落 `$persistentStore`，热搜直接命中；有源被舍弃时新缓存有效期最多压到约 5 分钟。单次调用可用 `?loon_sources=bilibili,tencent` 临时覆盖启用源（单源排查用）；`GET /<token>/api/debug/loon-http-log` 返回上一请求的脱敏 HTTP 诊断与单源截止事件。
+search/match 软截止（Loon 版专属，固定预算不可配置）：search 总预算 15 秒、match 总预算 20 秒、单源 search 截止 8 秒、单源分集处理截止 7 秒。超预算的慢源被舍弃、快源结果先交卷（可能漏慢源同名结果，如 dandan/maiduidui 在部分网络下会被舍弃）；预算内 HTTP 不重试、单次超时压到剩余预算。搜索/弹幕缓存默认与 Docker 一致为 3 分钟（`SEARCH_CACHE_MINUTES`/`COMMENT_CACHE_MINUTES` 可改）并跨脚本调用落 `$persistentStore`，热搜直接命中；有源被舍弃时新缓存有效期最多压到约 5 分钟。单次调用可用 `?loon_sources=bilibili,tencent` 临时覆盖启用源（单源排查用）；`GET /<token>/api/debug/loon-http-log` 返回上一请求的脱敏 HTTP 诊断与单源截止事件。
 
 降级与已知限制：
 
@@ -575,10 +575,6 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 | VOD_SERVERS      | 【可选】VOD服务器列表，默认为空；未配置时跳过VOD查询，不发送采集请求，即使`SOURCE_ORDER`包含`vod`也不会访问任何默认站点。支持多个服务器并发查询，格式：`名称@URL,名称@URL,...`。格式示例：`自定义源@https://example.com`（仅占位，不是可用采集服务）；使用时需填写自行确认有效的上游，并在`SOURCE_ORDER`中添加`vod`       |
 | VOD_RETURN_MODE      | 【可选】VOD返回模式，可选值：`all`（返回所有站点结果）、`fastest`（只返回最快的站点结果），默认为`fastest`。当配置多个VOD站点时，`all`模式会返回所有站点的结果（结果较多），`fastest`模式只返回首先响应成功的站点结果（结果较少，避免重复）       |
 | VOD_REQUEST_TIMEOUT      | 【可选】VOD服务器单个请求超时时间（毫秒），防止慢速或失效的采集站阻塞搜索，默认为`10000`（10秒），建议值：`5000-15000`。由于`fastest`模式只返回最快响应的站点，可以设置较大的超时时间给慢速站点更多机会       |
-| LOON_SEARCH_BUDGET_MS | 【可选】Loon 插件 search 总预算（毫秒），默认`15000`，超预算舍弃慢源提前交卷（仅 Loon 版生效） |
-| LOON_MATCH_BUDGET_MS | 【可选】Loon 插件 match 总预算（毫秒），默认`20000`，超预算舍弃慢源提前交卷（仅 Loon 版生效） |
-| LOON_SOURCE_SEARCH_TIMEOUT_MS | 【可选】Loon 插件单源 search 软截止（毫秒），默认`8000`（仅 Loon 版生效） |
-| LOON_SOURCE_HANDLE_TIMEOUT_MS | 【可选】Loon 插件单源分集处理软截止（毫秒），默认`7000`（仅 Loon 版生效） |
 | BILIBILI_COOKIE      | 【可选】b站cookie（填入后能抓取完整弹幕和启用港澳台App接口），如 `buvid3=E2BCA ... eao6; theme-avatar-tip-show=SHOWED`，请自行通过浏览器或抓包工具抓取，热心网友测试后，弹幕获取实际最少只需取 `SESSDATA=xxxx` 字段，但如果需要使用港澳台区域稳定的App搜索接口还需要`bili_jct=xxxx`或`access_key=xxxx` 字段，不知道怎么获取cookie的，可以从工具 [cookie-butler](https://cookie-butler.do-u.me) 获取    |
 | DOUBAN_COOKIE      | 【可选】豆瓣cookie，用于豆瓣相关接口请求，配置后可降低豆瓣接口风控影响，提升搜索/详情获取的稳定性。填写浏览器中已登录豆瓣后的完整 Cookie 字符串即可，格式示例：`bid=xxxx; ll="118282"; ...`。如遇到豆瓣搜索不稳定、返回异常或频繁验证，建议优先补充该变量       |
 | YOUKU_CONCURRENCY    | 【可选】youku弹幕请求并发数，用于加快youku弹幕请求速度，不填默认为`8`，最高`16`       |

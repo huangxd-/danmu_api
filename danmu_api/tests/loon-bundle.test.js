@@ -64,7 +64,7 @@ function makeHttpClient(requests, urls = []) {
 
 // 每次调用一个全新 vm context（模拟 Loon 脚本冷启动），
 // persistentStore 的 Map 可跨调用共享以验证落盘。
-async function runBundle(bundle, { request = null, argument = {}, store = new Map(), requests = [], urls = [] } = {}) {
+async function runBundle(bundle, { request = null, argument = {}, store = new Map(), requests = [], urls = [], timerScale = 1 } = {}) {
   let doneArg;
   let doneCount = 0;
   const context = vm.createContext({
@@ -73,7 +73,8 @@ async function runBundle(bundle, { request = null, argument = {}, store = new Ma
     AbortController, AbortSignal, Blob, File, FormData, Buffer, btoa, atob,
     structuredClone, queueMicrotask, crypto: globalThis.crypto,
     console: { log() {}, info() {}, warn() {}, error() {}, debug() {} },
-    setTimeout,
+    // timerScale>1 时宿主计时器加速，固定预算的软截止可在测试里快速触发
+    setTimeout: (fn, ms, ...args) => setTimeout(fn, Math.max(0, (ms || 0) / timerScale), ...args),
     clearTimeout,
     $argument: {
       token: 'testtoken',
@@ -201,20 +202,15 @@ test('Loon bundle: slow source soft deadline and hot search cache', async () => 
   const bundle = await fs.readFile(new URL('../../dist/danmu-loon.js', import.meta.url), 'utf8');
   const store = new Map();
   const requests = [];
-  const argument = {
-    sources: 'custom,bilibili',
-    LOON_SEARCH_BUDGET_MS: '4000',
-    LOON_SOURCE_SEARCH_TIMEOUT_MS: '1000',
-    LOON_SOURCE_HANDLE_TIMEOUT_MS: '1000',
-  };
+  const argument = { sources: 'custom,bilibili' };
   const url = `http://danmu.loon/testtoken/api/v2/search/anime?keyword=${encodeURIComponent('插件构建测试')}`;
 
   const startedAt = Date.now();
-  const search = await runBundle(bundle, { request: get(url), store, requests, argument });
+  const search = await runBundle(bundle, { request: get(url), store, requests, argument, timerScale: 10 });
   const coldMs = Date.now() - startedAt;
   assert.strictEqual(search.response.status, 200, search.response.body);
   assert.ok(JSON.parse(search.response.body).animes.length >= 1, '快源结果应保留');
-  assert.ok(coldMs < 6000, `慢源不应拖过预算，实际 ${coldMs}ms`);
+  assert.ok(coldMs < 4000, `慢源不应拖过预算（计时缩放 10 倍），实际 ${coldMs}ms`);
 
   const debug = await runBundle(bundle, {
     request: get('http://danmu.loon/testtoken/api/debug/loon-http-log'),
@@ -223,9 +219,10 @@ test('Loon bundle: slow source soft deadline and hot search cache', async () => 
   assert.strictEqual(debug.response.status, 200, debug.response.body);
   const diagnostics = JSON.parse(debug.response.body).previous;
   assert.ok(
-    diagnostics.sources.some(item => item.source === 'bilibili' && item.stage === 'search' && item.timedOut),
-    '诊断应记录 bilibili search 软截止',
+    diagnostics.sources.some(item => item.source === 'bilibili' && item.stage === 'search' && item.timedOut && item.capMs === 8000),
+    '诊断应记录 bilibili search 软截止且单源截止为固定 8000ms',
   );
+  assert.strictEqual(diagnostics.budget?.budgetMs, 15000, 'search 总预算应为固定 15000ms');
 
   const upstreamSearches = requests.filter(path => path === '/api/v2/search/anime').length;
   const hotStartedAt = Date.now();
@@ -246,7 +243,7 @@ test('Loon bundle: search cache is scoped to source set, fresh-install defaults 
   const requests = [];
   const keyword = encodeURIComponent('插件构建测试');
   const base = `http://danmu.loon/testtoken/api/v2/search/anime?keyword=${keyword}`;
-  const argument = { LOON_SOURCE_SEARCH_TIMEOUT_MS: '1000', LOON_SOURCE_HANDLE_TIMEOUT_MS: '1000' };
+  const argument = {};
 
   const first = await runBundle(bundle, { request: get(base), store, requests, argument });
   assert.strictEqual(first.response.status, 200, first.response.body);
@@ -261,7 +258,7 @@ test('Loon bundle: search cache is scoped to source set, fresh-install defaults 
   // 换源集合（loon_sources 隔离）不得命中旧源集合的缓存冒充结果，必须重新上游搜索
   const isolated = await runBundle(bundle, {
     request: get(`${base}&loon_sources=custom,bilibili,custom`),
-    store, requests, argument,
+    store, requests, argument, timerScale: 10,
   });
   assert.strictEqual(isolated.response.status, 200, isolated.response.body);
   assert.ok(
@@ -285,6 +282,8 @@ test('Loon bundle: search cache is scoped to source set, fresh-install defaults 
   assert.strictEqual(Number(unwrap(freshEnvs.SEARCH_CACHE_MINUTES)), 3);
   assert.strictEqual(Number(unwrap(freshEnvs.COMMENT_CACHE_MINUTES)), 3);
   assert.strictEqual(Number(unwrap(freshEnvs.VOD_REQUEST_TIMEOUT)), 10000);
+  assert.ok(!Object.keys(freshEnvs).some(key => key.startsWith('LOON_')),
+    '软截止预算已写死，配置里不应再有 LOON_* 预算项');
 
   // 已保存配置仍优先于默认：插件参数 sources 覆盖默认源集合
   const paramConfig = await runBundle(bundle, {

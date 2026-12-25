@@ -120,6 +120,9 @@ const inputs = Object.keys(result.metafile.inputs);
 const allowedLiteEntry = /\/dist\/(?:lite\.js|exports\/lite\/|exports\/adapters\/catalog\/|api-[^/]+\.js|lite-[^/]+\.js|script-convert-[^/]+\.js|watermark-[^/]+\.js|runtime-[^/]+\.js|ready-[^/]+\.js)/;
 const forbidden = inputs.filter(input =>
   input === 'danmu_api/utils/http-util.js'
+  || input === 'danmu_api/utils/local-redis-util.js'
+  || input === 'danmu_api/utils/bangumi-data-util.js'
+  || (input.startsWith('danmu_api/configs/handlers/') && input !== 'danmu_api/configs/handlers/base-handler.js')
   || /node_modules\/(?:pako|redis|@redis|@upstash|undici|node-fetch|@ani-uni\/dan-any|@bufbuild\/protobuf)\//.test(input)
   || (/@dan-uni\/dan-any\//.test(input) && !allowedLiteEntry.test(input)));
 const externalImports = Object.values(result.metafile.outputs)

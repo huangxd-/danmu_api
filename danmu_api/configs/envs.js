@@ -726,10 +726,6 @@ export class Envs {
       'VOD_SERVERS': { category: 'source', type: 'text', description: 'VOD站点配置，格式：名称@URL,名称@URL，默认为空；未配置时跳过 VOD，不发送请求', accessor: 'vodServers' , sensitive: true },
       'VOD_RETURN_MODE': { category: 'source', type: 'select', options: ['all', 'fastest'], description: 'VOD返回模式：all（所有站点）或 fastest（最快的站点），默认fastest', accessor: 'vodReturnMode' },
       'VOD_REQUEST_TIMEOUT': { category: 'source', type: 'number', description: 'VOD请求超时时间，默认10000', min: 5000, max: 30000, accessor: 'vodRequestTimeout' },
-      'LOON_SEARCH_BUDGET_MS': { category: 'source', type: 'number', description: 'Loon 插件 search 总预算毫秒，默认15000，超预算舍弃慢源提前交卷（仅 Loon 版生效）', min: 3000, max: 50000, accessor: 'loonSearchBudgetMs' },
-      'LOON_MATCH_BUDGET_MS': { category: 'source', type: 'number', description: 'Loon 插件 match 总预算毫秒，默认20000，超预算舍弃慢源提前交卷（仅 Loon 版生效）', min: 3000, max: 50000, accessor: 'loonMatchBudgetMs' },
-      'LOON_SOURCE_SEARCH_TIMEOUT_MS': { category: 'source', type: 'number', description: 'Loon 插件单源 search 软截止毫秒，默认8000（仅 Loon 版生效）', min: 1000, max: 30000, accessor: 'loonSourceSearchTimeoutMs' },
-      'LOON_SOURCE_HANDLE_TIMEOUT_MS': { category: 'source', type: 'number', description: 'Loon 插件单源分集处理软截止毫秒，默认7000（仅 Loon 版生效）', min: 1000, max: 30000, accessor: 'loonSourceHandleTimeoutMs' },
       'BILIBILI_COOKIE': { category: 'source', type: 'text', description: 'B站Cookie', accessor: 'bilibliCookie' , sensitive: true },
       'DOUBAN_COOKIE': { category: 'source', type: 'text', description: '豆瓣Cookie', accessor: 'doubanCookie' , sensitive: true },
       'YOUKU_CONCURRENCY': { category: 'source', type: 'number', description: '优酷并发配置，默认8', min: 1, max: 16, accessor: 'youkuConcurrency' },
@@ -838,10 +834,6 @@ export class Envs {
       vodServers: this.resolveVodServers(), // vod站点配置，格式：名称@URL,名称@URL
       vodReturnMode: this.get('VOD_RETURN_MODE', 'fastest', 'string').toLowerCase(), // vod返回模式：all（所有站点）或 fastest（最快的站点）
       vodRequestTimeout: this.get('VOD_REQUEST_TIMEOUT', '10000', 'string'), // vod超时时间（默认10秒）
-      loonSearchBudgetMs: this.get('LOON_SEARCH_BUDGET_MS', 15000, 'number'), // Loon 版 search 总预算（仅 Loon 生效）
-      loonMatchBudgetMs: this.get('LOON_MATCH_BUDGET_MS', 20000, 'number'), // Loon 版 match 总预算（仅 Loon 生效）
-      loonSourceSearchTimeoutMs: this.get('LOON_SOURCE_SEARCH_TIMEOUT_MS', 8000, 'number'), // Loon 版单源 search 软截止（仅 Loon 生效）
-      loonSourceHandleTimeoutMs: this.get('LOON_SOURCE_HANDLE_TIMEOUT_MS', 7000, 'number'), // Loon 版单源分集处理软截止（仅 Loon 生效）
       bilibliCookie: this.get('BILIBILI_COOKIE', '', 'string', true), // b站cookie
       doubanCookie: this.get('DOUBAN_COOKIE', '', 'string', true), // 豆瓣cookie
       youkuConcurrency: Math.min(this.get('YOUKU_CONCURRENCY', 8, 'number'), 16), // 优酷并发配置
