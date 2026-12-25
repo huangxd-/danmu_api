@@ -182,14 +182,9 @@ test('hongguo keeps first-page search results when a later page fails', async (t
     }],
   };
   globalThis.Widget = {http: {
-    get: async () => {
-      if (++calls === 1) return {status: 200, data: JSON.stringify(firstPage)};
-      return {status: 200, data: '', headers: {'content-type': 'application/json'}};
-    },
-    post: async (url, body, options) => {
+    get: async (url, options) => {
       assert.match(url, /\/reading\/bookapi\/search\/tab\/v\?/);
       assert.match(url, /tab_type=11/);
-      assert.equal(body, '{}');
       if (++calls === 1) return {status: 200, data: JSON.stringify(firstPage)};
       return {status: 200, data: '', headers: {'content-type': 'application/json'}};
     },
@@ -1906,8 +1901,8 @@ test('hongguo search registers device and sends install_id/ttreq cookie with lig
     if (target.includes('/reading/bookapi/search/tab/v')) return mockJsonResponse({ search_tabs: [] }, target);
     throw new Error(`unexpected fetch: ${target}`);
   };
-  await withMockFetch(fetchImpl, () => source.request('POST', '/reading/bookapi/search/tab/v', {
-    body: {}, extraQuery: { query: '测试' },
+  await withMockFetch(fetchImpl, () => source.request('GET', '/reading/bookapi/search/tab/v', {
+    extraQuery: { query: '测试' },
   }));
   const registerCall = calls.find(call => call.url.includes('/service/2/device_register/'));
   assert.ok(registerCall);

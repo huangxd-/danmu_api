@@ -20,6 +20,7 @@ import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { getDeviceIdentity, deviceIdentityReady, rotateDeviceIdentity, saveDeviceIdentity } from "../utils/device-identity-util.js";
 import { generateValidStartDate } from "../utils/time-util.js";
 import { getDanAnyDualTrackSession, importSourceDanAny } from "../utils/dan-any.js";
+import { signHongguoPortableRequest } from "../utils/hongguo-portable-sign.js";
 import { titleMatches, normalizeTitleForMatch } from "../utils/common-util.js";
 import { SegmentListResponse } from "../models/dandan-model.js";
 
@@ -1465,7 +1466,8 @@ export default class HongguoSource extends BaseSource {
   async request(method, path, { body = null, extraQuery = {}, comment = false } = {}) {
     getHongguoIdentity();
     await deviceIdentityReady("hongguo");
-    let activeReadingIdentity = String(path || "").startsWith("/reading/bookapi/search/")
+    const isSearchPath = String(path || "").startsWith("/reading/bookapi/search/");
+    let activeReadingIdentity = isSearchPath
       ? await ensureHongguoRegistered()
       : null;
     let activeReadingCookie = hongguoReadingCookie(activeReadingIdentity);
@@ -1477,9 +1479,12 @@ export default class HongguoSource extends BaseSource {
     let rotated = false;
     // 跨主机总预算：换身份重试也计入同一预算，避免 5 主机 × 单主机超时串行叠加
     const deadline = Date.now() + HONGGUO_API_TOTAL_TIMEOUT_MS;
+    const hosts = isSearchPath
+      ? ["api5-normal-sinfonlinec.fqnovel.com", ...this.getApiHosts().filter(host => host !== "api5-normal-sinfonlinec.fqnovel.com")]
+      : this.getApiHosts();
     while (true) {
       let rotateAndRetry = false;
-      for (const apiHost of this.getApiHosts()) {
+      for (const apiHost of hosts) {
         if (Date.now() >= deadline) break;
         try {
           const headers = {};
@@ -1500,14 +1505,37 @@ export default class HongguoSource extends BaseSource {
             // 先节流再生成 URL/签名，避免排队等待让 _rticket 与 X-Khronos 滞后于真实发送时间
             if (comment) await this.throttle(COMMENT_THROTTLE_MS, COMMENT_THROTTLE_JITTER_MS);
             else await this.throttle();
-            const url = this.buildUrl(path, extraQuery, apiHost);
-            Object.assign(headers, signHongguoRequest(url, { headers }));
-            if (activeReadingCookie) {
-              headers.cookie = activeReadingCookie;
-              headers["x-reading-request"] = hongguoReadingNonce();
-              headers["x-ss-req-ticket"] = String(Date.now());
-              headers["x-vc-bdturing-sdk-version"] = "4.0.3.cn";
-              headers.lc = activeReadingIdentity.lc || "cn-sh";
+            let url;
+            if (isSearchPath) {
+              const identity = getHongguoIdentity();
+              const pairs = Object.entries({
+                ...CLIENT_CONFIG.baseQuery,
+                ...extraQuery,
+                device_id: identity.deviceId,
+                iid: identity.iid,
+                cdid: identity.cdid,
+                openudid: identity.openudid,
+                os: "android",
+                dpi: "460",
+                resolution: "1080*2400",
+                host_abi: "arm64-v8a",
+              });
+              const portable = signHongguoPortableRequest(
+                path, pairs, Date.now(), identity.deviceId,
+                CLIENT_CONFIG.baseQuery.version_name, method === "GET" ? null : payload
+              );
+              url = `https://${apiHost}${path}?${portable.query}`;
+              Object.assign(headers, portable.headers);
+              headers["x-ss-dp"] = "8662";
+              if (activeReadingCookie) {
+                headers.cookie = activeReadingCookie;
+                headers["x-reading-request"] = hongguoReadingNonce();
+                headers["x-vc-bdturing-sdk-version"] = "4.0.3.cn";
+                headers.lc = activeReadingIdentity.lc || "cn-sh";
+              }
+            } else {
+              url = this.buildUrl(path, extraQuery, apiHost);
+              Object.assign(headers, signHongguoRequest(url, { headers }));
             }
             response = await hongguoTransportRequest(method, url, {
               headers,
@@ -1538,7 +1566,7 @@ export default class HongguoSource extends BaseSource {
               const oldId = maskHongguoDeviceId(getHongguoIdentity().deviceId);
               rotateDeviceIdentity("hongguo");
               await deviceIdentityReady("hongguo");
-              if (String(path || "").startsWith("/reading/bookapi/search/")) {
+              if (isSearchPath) {
                 activeReadingIdentity = await ensureHongguoRegistered();
                 activeReadingCookie = hongguoReadingCookie(activeReadingIdentity);
               }
@@ -1628,7 +1656,7 @@ export default class HongguoSource extends BaseSource {
           };
           if (passback) params.passback = passback;
           if (searchId) params.search_id = searchId;
-          const payload = await this.request("POST", "/reading/bookapi/search/tab/v", { body: {}, extraQuery: params });
+          const payload = await this.request("GET", "/reading/bookapi/search/tab/v", { extraQuery: params });
           const tabs = payload.search_tabs || [];
           if (!tabs.length) break;
           const tab = tabs.find(item => String(item.tab_type) === "11") || tabs[0];
