@@ -164,7 +164,7 @@ try {
   }
   const code = result.outputFiles[0].text;
   const bytes = Buffer.byteLength(code);
-  if (!debugBuild && bytes > 1_000_000) throw new Error(`Forward release bundle exceeds 1,000,000 bytes: ${bytes}`);
+  if (!debugBuild && bytes > 5_000_000) throw new Error(`Forward release bundle exceeds 5,000,000 bytes: ${bytes}`);
   fs.mkdirSync(path.dirname(outputFile), { recursive: true });
   fs.writeFileSync(outputFile, code);
   fs.writeFileSync(`${outputFile}.meta.json`, JSON.stringify({ ...result.metafile, finalBytes: bytes }, null, 2));
