@@ -54,6 +54,15 @@ const optionalModules = {
       async getSegmentComments() { return []; }
     }
   `,
+  'danmu_api/sources/dongmanguo.js': `
+    export default class DongmanguoSource {
+      async search() { return []; }
+      async handleAnimes() { return []; }
+      async getEpisodes() { return []; }
+      async getComments() { return []; }
+      async getSegmentComments() { return []; }
+    }
+  `,
   'danmu_api/utils/local-danmu-store.js': `
     export async function findLocalDanmu() { return null; }
   `,

@@ -556,9 +556,9 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 | FAVORITE_REQUIRE_ADMIN | 【可选】收藏写入和管理接口是否必须使用 `ADMIN_TOKEN`，默认为 `false`。设为 `false` 时接受 `TOKEN` 或 `ADMIN_TOKEN`；自定义 `TOKEN` 必须在 URL 路径中显式携带，默认 `TOKEN=87654321` 时可省略。设为 `true` 时只接受已配置的 `ADMIN_TOKEN`。`GET /api/v2/favorite/list` 始终公开，无需 token。 |
 | LOCAL_DANMU_NOT_REQUIRE_ADMIN | 【可选】本地弹幕上传和删除是否无需 ADMIN 权限，默认为 `false`。普通 `TOKEN` 用户可查看已导入列表。设为 `false` 时仅 `ADMIN_TOKEN` 可上传和删除，非管理员点击“选择文件”或删除按钮会直接提示需要 ADMIN 权限；设为 `true` 时也允许普通 `TOKEN` 用户上传和删除。 |
 | RATE_LIMIT_MAX_REQUESTS    | 【可选】限流配置：1分钟内同一IP最大请求次数，默认为`3`，设置为`0`表示不限流       |
-| SOURCE_ORDER    | 【可选】源排序，用于按源对返回资源的排序（注意：先后顺序会影响自动匹配最终的返回），默认是`douban,360,renren,hanjutv`，表示douban数据排在最前，hanjutv数据排在最后，示例：`douban,renren`：只返回douban数据和renren数据，且douban数据靠前；当前可选择的源字段有 `360,vod,tmdb,douban,tencent,youku,iqiyi,imgo,bilibili,migu,sohu,leshi,xigua,maiduidui,aiyifan,hongguo,renren,hanjutv,dandan,bahamut,animeko,lanerc,5dm,custom,local`。`local` 表示已上传的本地弹幕，例如 `local,douban,360` 会将本地弹幕搜索结果排在前面。       |
+| SOURCE_ORDER    | 【可选】源排序，用于按源对返回资源的排序（注意：先后顺序会影响自动匹配最终的返回），默认是`douban,360,renren,hanjutv`，表示douban数据排在最前，hanjutv数据排在最后，示例：`douban,renren`：只返回douban数据和renren数据，且douban数据靠前；当前可选择的源字段有 `360,vod,tmdb,douban,tencent,youku,iqiyi,imgo,bilibili,migu,sohu,leshi,xigua,maiduidui,aiyifan,hongguo,dongmanguo,renren,hanjutv,dandan,bahamut,animeko,lanerc,5dm,custom,local`。`local` 表示已上传的本地弹幕，例如 `local,douban,360` 会将本地弹幕搜索结果排在前面。       |
 | SOURCE_CHANNELS    | 【可选】弹幕源请求通道与回退顺序，留空按各源默认顺序执行。格式：`源:通道1,通道2;源:通道1`，按顺序回退到首个返回有效结果的通道，示例：`bilibili:web,app,creator;youku:apk,cdn,web;iqiyi:br,z;tencent:json,pb;mango:web,opbarrage;aiyifan:app,web;xigua:main,backup;migu:web,app;renren:tv,mac,win,web`。其中 `bilibili:creator` 需 `BILIBILI_COOKIE` 含 `SESSDATA` 才会启用，`bilibili:app` 需 `BILIBILI_ACCESS_KEY`，`renren:legacy` 可作为旧网页域 `rrmj.plus` 的顺序回退项。设备身份默认自动生成并落盘，可用 `MAIDUIDUI_DEVICE_IDENTITY` / `HONGGUO_DEVICE_IDENTITY` 以 JSON 覆盖。 |
-| MERGE_SOURCE_PAIRS    | 【可选】源合并配置，配置后将对应源合并同时一起获取弹幕返回，默认为空，格式是`源字段&源字段&源字段`，示例：`dandan&bahamut&animeko,renren&hanjutv,renren`， 允许多组、允许同时存在、允许多源，允许填单源表示保留原结果，一组中第一个为主源其余为副源，副源往主源合并，主源如果没有结果会轮替下一个作为主源循环，目前允许合并的源字段有`tencent,youku,iqiyi,imgo,bilibili,migu,sohu,leshi,xigua,maiduidui,aiyifan,hongguo,renren,hanjutv,dandan,bahamut,animeko,lanerc,5dm` |
+| MERGE_SOURCE_PAIRS    | 【可选】源合并配置，配置后将对应源合并同时一起获取弹幕返回，默认为空，格式是`源字段&源字段&源字段`，示例：`dandan&bahamut&animeko,renren&hanjutv,renren`， 允许多组、允许同时存在、允许多源，允许填单源表示保留原结果，一组中第一个为主源其余为副源，副源往主源合并，主源如果没有结果会轮替下一个作为主源循环，目前允许合并的源字段有`tencent,youku,iqiyi,imgo,bilibili,migu,sohu,leshi,xigua,maiduidui,aiyifan,hongguo,dongmanguo,renren,hanjutv,dandan,bahamut,animeko,lanerc,5dm` |
 | CUSTOM_MERGE_RULES | 【可选】合并映射表，用于自定义源合并行为，默认为空。<br>格式 1 (合并)：`副源剧名/S季数@来源 -> 主源剧名/S季数@来源 \| E副源集数>E主源集数`<br>格式 2 (阻断)：`副源剧名/S季数@来源 × 主源剧名/S季数@来源`<br>说明：`[/S季数]` 与 `[\|路由规则]` 为可选项，留空则交由程序判断。多个规则用分号隔开，多段路由用逗号分隔。<br>示例：<br>1. 常规合并：`天气之子@bilibili -> 天气之子@dandan`<br>2. 多集路由：`我推的孩子/S01@bahamut -> 我推的孩子/S03@dandan \| E25~E35>E25~E35`<br>3. 阻断合并：`辉夜大小姐想让我告白？～天才们的恋爱头脑战～(2020)@bilibili × 辉夜大小姐想让我告白～天才们的恋爱头脑战～ OVA(2021)【OVA】@dandan` |
 | OTHER_SERVER   | 【可选】兜底第三方弹幕服务器，不填默认为`https://api.danmu.icu`，其他可选：`https://fc.lyz05.cn`，`https://dmku.hls.one`，`https://se.678.ooo`，`https://danmu.56uxi.com`，`https://dm.lxlad.com`       |
 | CUSTOM_SOURCE_API_URL   | 【可选】自定义弹幕源API地址，默认为空，配置后还需在SOURCE_ORDER添加custom源       |
@@ -576,7 +576,7 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 | HONGGUO_DEVICE_IDENTITY      | 【可选】红果短剧设备身份 JSON 覆盖（默认自动生成并落盘），格式：`{"deviceId":"...","iid":"...","cdid":"...","openudid":"..."}`       |
 | MAIDUIDUI_DEVICE_IDENTITY      | 【可选】埋堆堆设备身份 JSON 覆盖（默认自动生成并落盘），格式：`{"deviceNum":"..."}`       |
 | MAIDUIDUI_WEB_TOKEN      | 【可选】埋堆堆网页登录态 `webToken`（Cookie `wtkofmdd`，需真实登录获取，填写后按官方带 token 签名启用网页搜索通道，不可自动生成）       |
-| PLATFORM_ORDER    | 【可选】自动匹配优选平台，按顺序优先返回指定平台弹幕，默认为空，即返回第一个满足条件的平台，示例：`bilibili1,qq`，表示如果有b站的播放源，则优先返回b站的弹幕，否则就返回腾讯的弹幕，两者都没有，则返回第一个满足条件的平台，当配置合并平台的时候为指定期望的合并源；当前可选择的平台字段有 `qiyi, bilibili1, imgo, youku, qq, migu, sohu, leshi, xigua, maiduidui, aiyifan, hongguo, renren, hanjutv, dandan, bahamut, animeko, lanerc, 5dm, custom`  |
+| PLATFORM_ORDER    | 【可选】自动匹配优选平台，按顺序优先返回指定平台弹幕，默认为空，即返回第一个满足条件的平台，示例：`bilibili1,qq`，表示如果有b站的播放源，则优先返回b站的弹幕，否则就返回腾讯的弹幕，两者都没有，则返回第一个满足条件的平台，当配置合并平台的时候为指定期望的合并源；当前可选择的平台字段有 `qiyi, bilibili1, imgo, youku, qq, migu, sohu, leshi, xigua, maiduidui, aiyifan, hongguo, dongmanguo, renren, hanjutv, dandan, bahamut, animeko, lanerc, 5dm, custom`  |
 | TITLE_PLATFORM_MAP | 【可选】只为指定剧优选来源，适用于该剧各季。例如 `宝珠->imgo;航海王->dandan&bilibili1`：播放《宝珠》优先芒果；若芒果缺第 2 集、腾讯有第 2 集，播放第 2 集时选腾讯，不会用芒果第 3 集代替。未配置的剧保持原有匹配和返回顺序。按播放器请求的完整剧名识别；启用 `TITLE_TO_CHINESE` 时仍按翻译前的剧名配置。缩短的搜索词、映射目标和搜索结果不会触发另一部剧的规则。若播放器使用别名，需要为该别名单独配置。系统设置的「匹配配置」可选择平台或已配置的合并组合。`/api/v2/match` 中季集映射指定的平台、请求的 `@平台` 优先于本表，本表优先于 `PLATFORM_ORDER`。搜索、分集、详情和 FongMi 优先展示该剧的指定来源；电影按实际链接选择首选来源。不会启用新源或强制合并。 |
 | TITLE_NOISE_FILTER    | 【可选】剧名杂音清理规则，按正则表达式清理搜索与匹配阶段的剧名杂音词（如`百花杀（真彩）`→`百花杀`），默认值如下，设为空值可禁用      |
 | ANIME_TITLE_SIMPLIFIED    | 【可选】是否在搜索时将繁体剧名标题自动转换为简体，适用于繁体标题搜索，默认值：false（不转换），可选值：`true`、`false`       |
@@ -765,6 +765,7 @@ npm run watermark:verify -- --secret '你的密钥' --resource 'comment:10001' -
 | maiduidui| maiduidui |
 | aiyifan  | aiyifan |
 | hongguo  | hongguo |
+| dongmanguo  | dongmanguo |
 | renren   | renren |
 | hanjutv  | hanjutv |
 | bahamut  | bahamut |
@@ -842,6 +843,7 @@ npm run watermark:verify -- --secret '你的密钥' --resource 'comment:10001' -
 │   │   ├── douban.js           # 豆瓣源
 │   │   ├── hanjutv.js          # 韩剧TV源
 │   │   ├── hongguo.js          # 红果短剧源
+│   │   ├── dongmanguo.js       # 动漫共和国源
 │   │   ├── iqiyi.js            # 爱奇艺源
 │   │   ├── kan360.js           # 360看源
 │   │   ├── leshi.js            # 乐视视频源
