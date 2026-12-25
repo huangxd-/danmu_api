@@ -112,9 +112,8 @@ export function parseJcyDetailHtml(html) {
     const href = tag.match(/\bhref=["']([^"']+)["']/i)?.[1] || '';
     const pathMatch = href.match(/\/vod\/play\/id\/(\d+)\/sid\/(\d+)\/nid\/(\d+)\.html/i);
     if (!pathMatch) continue;
-    const key = `${pathMatch[2]}:${pathMatch[3]}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if (seen.has(pathMatch[3])) continue;
+    seen.add(pathMatch[3]);
     const label = stripTags(match[1]) || stripTags(tag.match(/\btitle=["']([^"']*)["']/i)?.[1]) || `第${pathMatch[3]}集`;
     episodes.push({ sid: pathMatch[2], nid: pathMatch[3], title: label });
   }

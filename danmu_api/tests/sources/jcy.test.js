@@ -178,7 +178,9 @@ test('jcy 搜索卡片与详情链接在属性顺序和内层 class 变化下仍
     { id: '12914', title: '斗罗大陆', year: 2018, type: '国漫' });
   assert.equal(results[0].imageUrl, 'https://img.test/12914.jpg');
 
-  const detail = parseJcyDetailHtml('<h1>斗罗大陆</h1><a class="module-play-list-link" href="/index.php/vod/play/id/12914/sid/1/nid/3.html"><span>第03集</span></a>');
+  const detail = parseJcyDetailHtml(`<h1>斗罗大陆</h1>
+    <a class="module-play-list-link" href="/index.php/vod/play/id/12914/sid/1/nid/3.html"><span>第03集</span></a>
+    <a class="module-play-list-link" href="/index.php/vod/play/id/12914/sid/2/nid/3.html"><span>第03集</span></a>`);
   assert.equal(detail.episodes.length, 1);
   assert.deepEqual(detail.episodes[0], { sid: '1', nid: '3', title: '第03集' });
 });
