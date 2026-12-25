@@ -3,7 +3,7 @@ import { log, recordProbeIncomplete } from "../utils/log-util.js";
 import { buildQueryString, httpGet} from "../utils/http-util.js";
 import { printFirst200Chars, titleMatches, normalizeTitleForMatch, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle, extractEpisodeNumberFromTitle, extractAnimeTitle, withDubVersionLabel, formatDubVersionTitle } from "../utils/common-util.js";
 import { md5, convertToAsciiSum, decodeHtmlEntities, base64ToBytes, decompressBrotli, utf8BytesToString } from "../utils/codec-util.js";
-import { importSourceDanAny, decompressDanAnyBytes, assertDanAnyChannelConformity } from "../utils/dan-any.js";
+import { importSourceDanAny, decompressDanAnyBytes } from "../utils/dan-any.js";
 import { generateValidStartDate } from "../utils/time-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { globals } from '../configs/globals.js';
@@ -1188,12 +1188,7 @@ export default class IqiyiSource extends BaseSource {
 
     const items = isXml ? this._parseIqiyiXmlDanmu(xmlText) : this._parseIqiyiProtoDanmu(payload);
     if (options.throwOnError && payload.length > 0 && items.length === 0 && (!isXml || xmlText.includes('<content>'))) {
-      await assertDanAnyChannelConformity(
-        isXml ? 'dan_any.adapter.iqiyi-xml' : 'dan_any.adapter.iqiyi-pb',
-        payload,
-        { label: '[iqiyi] 分片' }
-      );
-      throw new Error(`[iqiyi] 分片无符合项 (${isXml ? 'iqiyi-xml' : 'iqiyi-pb'})`);
+      throw new Error(`[iqiyi] 分片 dan-any 未发现符合项 (${isXml ? 'iqiyi-xml' : 'iqiyi-pb'})`);
     }
     return items;
   }
