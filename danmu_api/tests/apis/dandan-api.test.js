@@ -71,6 +71,23 @@ test('PARSE TitleSeasonEpisode', async () => {
     ({title, season, episode} = await extractTitleSeasonEpisode("进击的巨人 S0E02"));
     assert(title === "进击的巨人" && season === 0 && episode === 2, `Expected S0E02 special parsing`);
   });
+test('PARSE TitleSeasonEpisode accepts closing parentheses directly before SxxExx', async () => {
+    for (const [fileName, expected] of [
+      ['新聊斋(2026)S01E01', { title: '新聊斋', season: 1, episode: 1, year: 2026, legacyRequestTitle: '新聊斋(2026)' }],
+      ['新聊斋（2026）S01E01', { title: '新聊斋', season: 1, episode: 1, year: 2026, legacyRequestTitle: '新聊斋（2026）' }],
+      ['凡人修仙传(2020)S01E205', { title: '凡人修仙传', season: 1, episode: 205, year: 2020, legacyRequestTitle: '凡人修仙传(2020)' }],
+      ['Doctor X:白色黑手党时代(2026)S01E11', { title: 'Doctor X:白色黑手党时代', season: 1, episode: 11, year: 2026, legacyRequestTitle: 'Doctor X:白色黑手党时代(2026)' }],
+      ['Show(US)S01E01', { title: 'Show(US)', season: 1, episode: 1, year: undefined, legacyRequestTitle: undefined }]
+    ]) {
+      const parsed = await extractTitleSeasonEpisode(fileName);
+      assert.equal(parsed.title, expected.title, fileName);
+      assert.equal(parsed.requestTitle, expected.title, fileName);
+      assert.equal(parsed.season, expected.season, fileName);
+      assert.equal(parsed.episode, expected.episode, fileName);
+      assert.equal(parsed.year, expected.year, fileName);
+      assert.equal(parsed.legacyRequestTitle, expected.legacyRequestTitle, fileName);
+    }
+  });
 test('season matching unifies traditional and simplified titles', () => {
   const queryTitle = '无职转生 ～到了异世界就拿出真本事～';
 

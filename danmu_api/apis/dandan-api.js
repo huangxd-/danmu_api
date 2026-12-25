@@ -2856,7 +2856,7 @@ function cleanSeriesFileTitle(title, year) {
 export async function extractTitleSeasonEpisode(cleanFileName) {
   // Emby 可能传入完整路径；自动匹配只处理最后一级真实文件名。
   const fileName = String(cleanFileName || '').split(/[\\/]/).pop().trim();
-  const regex = /^(.+?)(?:[.\s_]+|(?<=\S)-)S(\d+)E(\d+)/i;
+  const regex = /^(.+?)(?:[.\s_]+|(?<=\S)-|(?<=[)）]))S(\d+)E(\d+)/i;
   const match = fileName.match(regex);
 
   let title, season, episode, year;
