@@ -70,7 +70,7 @@ export default class DandanSource extends BaseSource {
       const originalSearchPromise = (async () => {
         try {
           // 经 danmaku-anywhere 镜像弹弹play服务端搜索作品（镜像侧数据按 TTL 延迟更新）
-          const resp = await httpGet(globals.makeProxyUrl(`https://api.danmaku.weeblify.app/ddp/v1?path=/v2/search/anime?keyword=${keyword}`), {
+          const resp = await httpGet(globals.makeProxyUrl(`https://api.danmaku.weeblify.app/ddp/v1?path=/v2/search/anime?keyword=${encodeURIComponent(keyword)}`), {
             headers: {
               "Content-Type": "application/json",
               "User-Agent": DandanUserAgent,

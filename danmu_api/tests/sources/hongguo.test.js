@@ -181,10 +181,19 @@ test('hongguo keeps first-page search results when a later page fails', async (t
       search_id: 'fixture',
     }],
   };
-  globalThis.Widget = {http: {get: async () => {
-    if (++calls === 1) return {status: 200, data: JSON.stringify(firstPage)};
-    return {status: 200, data: '', headers: {'content-type': 'application/json'}};
-  }}};
+  globalThis.Widget = {http: {
+    get: async () => {
+      if (++calls === 1) return {status: 200, data: JSON.stringify(firstPage)};
+      return {status: 200, data: '', headers: {'content-type': 'application/json'}};
+    },
+    post: async (url, body, options) => {
+      assert.match(url, /\/reading\/bookapi\/search\/tab\/v\?/);
+      assert.match(url, /tab_type=11/);
+      assert.equal(body, '{}');
+      if (++calls === 1) return {status: 200, data: JSON.stringify(firstPage)};
+      return {status: 200, data: '', headers: {'content-type': 'application/json'}};
+    },
+  }};
   assert.deepEqual(await source.search('持械入宋：第二季'), [{
     seriesId: '7676706788724460568',
     name: '持械入宋：第二季',
@@ -1107,8 +1116,8 @@ test('hongguo suggest search fills candidates when app search returns no tabs', 
     calls.push({ path, extraQuery: options.extraQuery });
     if (path === '/reading/bookapi/search/tab/v') return { search_tabs: [] };
     if (path === '/reading/bookapi/search/suggest/v') {
-      if (options.extraQuery.query === '持械入宋第') return { data: { query_result_v2: [] } };
-      if (options.extraQuery.query === '持械入宋：第') return { data: { query_result_v2: [] } };
+      if (options.extraQuery.q === '持械入宋第') return { data: { query_result_v2: [] } };
+      if (options.extraQuery.q === '持械入宋：第') return { data: { query_result_v2: [] } };
       return {
         data: {
           query_result_v2: [{
@@ -1148,9 +1157,9 @@ test('hongguo suggest search fills candidates when app search returns no tabs', 
       '/reading/bookapi/search/suggest/v',
       '/reading/bookapi/search/suggest/v',
     ]);
-    assert.deepEqual(calls[1].extraQuery, { query: '持械入宋' });
-    assert.deepEqual(calls[2].extraQuery, { query: '持械入宋第' });
-    assert.deepEqual(calls[3].extraQuery, { query: '持械入宋：第' });
+    assert.deepEqual(calls[1].extraQuery.q, '持械入宋');
+    assert.deepEqual(calls[2].extraQuery.q, '持械入宋第');
+    assert.deepEqual(calls[3].extraQuery.q, '持械入宋：第');
     assert.equal(request.mock.callCount(), 4);
   } finally {
     globalThis.fetch = originalFetch;
@@ -1267,7 +1276,7 @@ test('hongguo suggest search expands missing seasons for a multi-season series',
   const queries = [];
   t.mock.method(source, 'request', async (_method, path, options = {}) => {
     if (path === '/reading/bookapi/search/tab/v') throw new Error('接口返回空响应 (HTTP 200)');
-    const query = options.extraQuery.query;
+    const query = options.extraQuery.q;
     queries.push(query);
     if (query === '持械入宋') {
       return {
@@ -1346,7 +1355,7 @@ test('hongguo suggest search skips season expansion when the query is not a seri
   const queries = [];
   t.mock.method(source, 'request', async (_method, path, options = {}) => {
     if (path === '/reading/bookapi/search/tab/v') return { search_tabs: [] };
-    queries.push(options.extraQuery.query);
+    queries.push(options.extraQuery.q);
     return {
       data: {
         query_result_v2: [{

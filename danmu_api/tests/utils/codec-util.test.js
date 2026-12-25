@@ -269,3 +269,11 @@ test('codec parseDanmakuBase64 补齐 proto3 默认值并使用 field 22 animati
   assert.equal(parsed[0].color, 0);
   assert.equal(parsed[0].animation, '{"from":1}');
 });
+
+test('codec parseDanmakuBase64 截断消息不产生幻影弹幕', () => {
+  const truncatedOuter = new Uint8Array([0x0a, 0x64, 0x08, 0x01]);
+  assert.deepEqual(parseDanmakuBase64(Buffer.from(truncatedOuter).toString('base64')), []);
+
+  const truncatedInner = new Uint8Array([0x0a, 0x03, 0x0a, 0x02, 0x41]);
+  assert.deepEqual(parseDanmakuBase64(Buffer.from(truncatedInner).toString('base64')), []);
+});

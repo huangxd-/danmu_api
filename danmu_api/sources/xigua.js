@@ -24,7 +24,7 @@ const XIGUA_HEADERS = Object.freeze({
 class XiguaSource extends BaseSource {
   async search(keyword) {
     try {
-      const searchUrl = `https://m.ixigua.com/s/${keyword}`;
+      const searchUrl = `https://m.ixigua.com/s/${encodeURIComponent(keyword)}`;
 
       const retryStatusCodes = [500, 502, 503, 504];
       let searchResp;
@@ -391,24 +391,18 @@ class XiguaSource extends BaseSource {
       /^(https?:\/\/)ib\.snssdk\.com(?=\/vapp\/danmaku\/list\/v1\/(?:[?#]|$))/i,
       '$1api.ixigua.com'
     );
-    const danmakuPathIndex = canonicalUrl.indexOf('/vapp/danmaku/list/v1/');
-    const urls = [];
-    if (danmakuPathIndex >= 0) {
-      const pathWithQuery = canonicalUrl.slice(danmakuPathIndex);
-      const channels = resolveSourceChannels('xigua').filter(channel => XIGUA_HOSTS[channel]);
-      const preferredHosts = channels.length ? channels.map(channel => XIGUA_HOSTS[channel]) : [XIGUA_HOSTS.main];
-      const primaryChannel = channels[0] || 'main';
-      if (primaryChannel !== 'main') {
-        const preferred = `${preferredHosts[0]}${pathWithQuery}`;
-        if (!urls.includes(preferred)) urls.push(preferred);
+    let urls = [canonicalUrl];
+    try {
+      const parsed = new URL(canonicalUrl);
+      const knownHost = /^(?:ib\.snssdk\.com|api\.ixigua\.com|api3-normal-c-hl\.ixigua\.com)$/i.test(parsed.hostname);
+      if (knownHost && parsed.pathname === '/vapp/danmaku/list/v1/') {
+        const pathWithQuery = canonicalUrl.slice(canonicalUrl.indexOf('/vapp/danmaku/list/v1/'));
+        const channels = resolveSourceChannels('xigua').filter(channel => XIGUA_HOSTS[channel]);
+        const mapped = [...new Set(channels.map(channel => `${parsed.protocol}//${XIGUA_HOSTS[channel].slice('https://'.length)}${pathWithQuery}`))];
+        if (mapped.length) urls = mapped;
       }
-      if (!urls.includes(canonicalUrl)) urls.push(canonicalUrl);
-      for (const host of [...new Set(preferredHosts)]) {
-        const candidate = `${host}${pathWithQuery}`;
-        if (!urls.includes(candidate) && !canonicalUrl.startsWith(candidate)) urls.push(candidate);
-      }
-    } else {
-      urls.push(canonicalUrl);
+    } catch {
+      // 非标准 URL 保留原地址
     }
 
     for (const url of urls) {
@@ -418,8 +412,8 @@ class XiguaSource extends BaseSource {
           retries: 1,
         });
         const parsedData = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
-        const danmakuList = parsedData?.data ?? [];
-        if (Array.isArray(danmakuList) && danmakuList.length > 0) return danmakuList;
+        const danmakuList = parsedData?.data;
+        if (Array.isArray(danmakuList)) return danmakuList;
       } catch (error) {
         log("error", "[xigua] 请求分片弹幕失败:", {
           message: error.message,

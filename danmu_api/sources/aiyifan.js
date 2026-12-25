@@ -225,7 +225,7 @@ export default class AiyifanSource extends BaseSource {
       size: 30000,
       uniqueKey
     }, '网页弹幕');
-    const danmuList = barrage?.data?.info || [];
+    const danmuList = Array.isArray(barrage?.data?.info) ? barrage.data.info : [];
     log("info", `[aiyifan] [网页弹幕] 获取到 ${danmuList.length} 条弹幕`);
     return danmuList;
   }
@@ -240,10 +240,11 @@ export default class AiyifanSource extends BaseSource {
           videoId: videoId,
           videoType: videoType
         }, "弹幕");
-        return data?.data?.list || [];
+        const list = data?.data?.list;
+        return Array.isArray(list) ? list : [];
       },
       web: () => this.fetchWebBarrage(episodeKey, videoId),
-    }, `mediaKey=${mediaKey}`);
+    }, { label: `mediaKey=${mediaKey}` });
 
     if (!result || result.length === 0) {
       log("error", "[aiyifan] [弹幕失败] 所有通道均未获取到弹幕");

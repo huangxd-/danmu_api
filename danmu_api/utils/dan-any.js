@@ -852,6 +852,7 @@ async function importSourceDanAnyLite(adapterId, input, options) {
       const normalized = await normalizeDanAnyLiteInput(input, options.filename || '', {
         binary,
         codecHint: options.codecHint || '',
+        forcedLite: true,
       });
       if (normalized === null && detectDanAnyCodecHint(input, options.filename || '', options.codecHint || '')) return [];
       importInput = typeof normalized === 'string'
@@ -1076,6 +1077,24 @@ function looksLikeUtf16(bytes, littleEndian) {
   return asciiText >= 4 && asciiText * 4 >= pairs && asciiText > lowNul * 2;
 }
 
+const MAX_DAN_ANY_DECOMPRESSED_BYTES = 64 * 1024 * 1024;
+
+function looksLikePlaintextDanmaku(bytes) {
+  const offset = bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF ? 3 : 0;
+  const limit = Math.min(bytes.length, offset + 512);
+  let leading = 0;
+  let printable = 0;
+  for (let i = offset; i < limit; i++) {
+    const b = bytes[i];
+    if (b === 0) return false;
+    if (b === 0x09 || b === 0x0A || b === 0x0D || (b >= 0x20 && b <= 0x7E) || b >= 0x80) printable++;
+    else return false;
+    if (!leading && b !== 0x20 && b !== 0x09 && b !== 0x0A && b !== 0x0D) leading = b;
+  }
+  return printable * 10 >= (limit - offset) * 9
+    && (leading === 0x3C || leading === 0x7B || leading === 0x5B || (leading >= 0x41 && leading <= 0x7A));
+}
+
 /** 低配设备、显式 Lite 或 dual-track 前台 Lite 会话用 node:zlib 直接解压，避免预热 Full/WASM。 */
 function shouldUseNodeZlib() {
   return getActiveDanAnyMode() === 'lite'
@@ -1089,17 +1108,19 @@ const asyncInflateRaw = promisify(inflateRaw);
 const asyncBrotliDecompress = promisify(brotliDecompress);
 
 async function decompressNodeZlib(bytes, codecHint) {
+  if (!codecHint || codecHint === 'NONE') return bytes;
   try {
+    const options = { maxOutputLength: MAX_DAN_ANY_DECOMPRESSED_BYTES };
     switch (codecHint) {
-      case 'GZIP': return await asyncGunzip(bytes);
-      case 'ZLIB': return await asyncInflate(bytes);
-      case 'DEFLATE': return await asyncInflateRaw(bytes);
-      case 'BROTLI': return await asyncBrotliDecompress(bytes);
+      case 'GZIP': return await asyncGunzip(bytes, options);
+      case 'ZLIB': return await asyncInflate(bytes, options);
+      case 'DEFLATE': return await asyncInflateRaw(bytes, options);
+      case 'BROTLI': return await asyncBrotliDecompress(bytes, options);
       default: return bytes;
     }
   } catch (error) {
     log('warn', `[system] [dan-any] node:zlib 弹幕流解压失败: ${error?.message || error}`);
-    return null;
+    return looksLikePlaintextDanmaku(bytes) ? bytes : null;
   }
 }
 
@@ -1142,12 +1163,12 @@ export async function decompressDanAnyBytes(input, { filename = '', codecHint = 
     return data instanceof Uint8Array && data.length > 0 ? data : null;
   } catch (error) {
     log('warn', `[system] [dan-any] 弹幕流解压失败: ${error?.message || error}`);
-    return null;
+    return looksLikePlaintextDanmaku(input) ? input : null;
   }
 }
 
-async function normalizeDanAnyLiteInput(input, filename = '', { binary = false, codecHint = '' } = {}) {
-  if (/\.(?:ass|ssa)$/i.test(filename.split(/[?#]/)[0])) return null;
+async function normalizeDanAnyLiteInput(input, filename = '', { binary = false, codecHint = '', forcedLite = false } = {}) {
+  if (!forcedLite && /\.(?:ass|ssa)$/i.test(filename.split(/[?#]/)[0])) return null;
   let bytes = input instanceof Uint8Array ? input : Buffer.from(String(input), 'utf8');
   if (input instanceof Uint8Array) {
     const hint = detectDanAnyCodecHint(bytes, filename, codecHint);
@@ -1182,6 +1203,7 @@ export async function parseDanAny(input, options = {}) {
   const liteInput = await normalizeDanAnyLiteInput(input, filename, {
     binary,
     codecHint: options.codecHint || '',
+    forcedLite,
   });
   if (liteInput !== null) {
     try {

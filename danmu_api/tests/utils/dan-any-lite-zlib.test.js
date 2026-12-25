@@ -6,6 +6,7 @@ import {
   decompressDanAnyBytes,
   getDanAnyBackend,
   importSourceDanAny,
+  parseDanAny,
   setDanAnyBackendForTest,
 } from '../../utils/dan-any.js';
 
@@ -66,4 +67,21 @@ test('Lite 模式二进制适配器跳过 UTF-16 文本扫描', async () => {
 
   const compressed = await decompressDanAnyBytes(gzipSync(XML), { filename: 'x.xml' });
   assert.equal(Buffer.from(compressed).toString('utf8'), XML.toString('utf8'));
+});
+
+test('Lite 模式带 .ass 文件名仍可解析 ASS/SSA 弹幕', async () => {
+  Globals.init({ DAN_ANY_MODE: 'lite' });
+  const ass = '[Script Info]\nScriptType: v4.00+\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,hello\n';
+  const parsed = await parseDanAny(Buffer.from(ass, 'utf8'), { filename: 'test.ass' });
+  assert.ok(parsed);
+  assert.deepEqual(parsed.comments, [{ p: '1.00,1,16777215', m: 'hello' }]);
+});
+
+test('Lite 解压失败时明文 .br 回退原文，解压超出上限返回 null', async () => {
+  Globals.init({ DAN_ANY_MODE: 'lite' });
+  const plain = Buffer.from('<?xml version="1.0"?><i><d p="0,1,25,16777215,,0,0,0,0">明文</d></i>', 'utf8');
+  assert.equal(Buffer.from(await decompressDanAnyBytes(plain, { filename: 'x.br' })).toString('utf8'), plain.toString('utf8'));
+
+  const bomb = gzipSync(Buffer.alloc(70 * 1024 * 1024));
+  assert.equal(await decompressDanAnyBytes(bomb, { filename: 'x.gz' }), null);
 });

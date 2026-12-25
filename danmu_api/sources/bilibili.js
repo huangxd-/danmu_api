@@ -23,50 +23,72 @@ const BILIBILI_CREATOR_API = 'https://api.bilibili.com/x/v2/dm/search';
 
 function readProtobufVarint(bytes, pos) {
   let value = 0;
-  let shift = 0;
-  while (pos < bytes.length && shift <= 63) {
+  let multiplier = 1;
+  let count = 0;
+  while (pos < bytes.length && count < 10) {
     const byte = bytes[pos++];
-    value |= (byte & 0x7f) << shift;
-    if (!(byte & 0x80)) return [value, pos];
-    shift += 7;
+    count++;
+    value += (byte & 0x7f) * multiplier;
+    if (!(byte & 0x80)) {
+      if (!Number.isSafeInteger(value)) return [null, pos];
+      return [value, pos];
+    }
+    multiplier *= 128;
   }
-  return [value, pos];
+  return [null, pos];
 }
 
 // 解析 DmWebViewReply.dmSge (field 4) → DmSegConfig{ pageSize(1, ms), total(2) }
-function parseDmSegConfig(bytes) {
+export function parseDmSegConfig(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) return null;
   let pos = 0;
   let config = null;
   while (pos < bytes.length) {
+    const before = pos;
     const [tag, next] = readProtobufVarint(bytes, pos);
+    if (tag === null || next <= before || next > bytes.length) break;
     pos = next;
     const field = tag >>> 3;
     const wire = tag & 7;
     if (wire === 0) {
-      [, pos] = readProtobufVarint(bytes, pos);
+      const [, valueNext] = readProtobufVarint(bytes, pos);
+      if (valueNext === null || valueNext > bytes.length) break;
+      pos = valueNext;
     } else if (wire === 2) {
       const [len, start] = readProtobufVarint(bytes, pos);
-      const end = start + len;
+      if (len === null || start > bytes.length) break;
+      const end = Math.min(start + len, bytes.length);
       if (field === 4) {
         let inner = start;
         let pageSize = 0;
         let total = 0;
         while (inner < end) {
+          const innerBefore = inner;
           const [innerTag, innerNext] = readProtobufVarint(bytes, inner);
+          if (innerTag === null || innerNext <= innerBefore || innerNext > end) break;
           inner = innerNext;
           const innerField = innerTag >>> 3;
           const innerWire = innerTag & 7;
           if (innerWire === 0) {
             const [value, valueNext] = readProtobufVarint(bytes, inner);
+            if (value === null || valueNext > end) break;
             inner = valueNext;
             if (innerField === 1) pageSize = value;
             else if (innerField === 2) total = value;
           } else if (innerWire === 2) {
             const [innerLen, innerStart] = readProtobufVarint(bytes, inner);
-            inner = innerStart + innerLen;
+            if (innerLen === null || innerStart > end) break;
+            inner = Math.min(innerStart + innerLen, end);
+          } else if (innerWire === 1) {
+            inner += 8;
+            if (inner > end) break;
+          } else if (innerWire === 5) {
+            inner += 4;
+            if (inner > end) break;
           } else {
             break;
           }
+          if (inner <= innerBefore) break;
         }
         config = { pageSize, total };
       }
@@ -74,6 +96,7 @@ function parseDmSegConfig(bytes) {
     } else if (wire === 5) pos += 4;
     else if (wire === 1) pos += 8;
     else break;
+    if (pos > bytes.length) break;
   }
   return config;
 }
@@ -280,13 +303,13 @@ export default class BilibiliSource extends BaseSource {
   _getWbiSignedParams(params, mixinKey) {
     const signedParams = { ...params };
     signedParams.wts = Math.floor(Date.now() / 1000);
+    for (const key of Object.keys(signedParams)) {
+      signedParams[key] = String(signedParams[key] ?? "").replace(/[!'()*]/g, "");
+    }
 
     // 按键名排序
     const sortedKeys = Object.keys(signedParams).sort();
-    const queryParts = sortedKeys.map(key => {
-      const value = signedParams[key] ?? "";
-      return `${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
-    });
+    const queryParts = sortedKeys.map(key => `${encodeURIComponent(key)}=${encodeURIComponent(signedParams[key])}`);
 
     const query = queryParts.join('&');
     const signedQuery = query + mixinKey;
@@ -1319,22 +1342,26 @@ export default class BilibiliSource extends BaseSource {
           segment_start: i * segmentSize,
           segment_end: duration > 0 ? Math.min(index * segmentSize, duration) : index * segmentSize,
           url: channel === "app"
-            ? `https://api.bilibili.com/x/v2/dm/list/seg.so?type=1&oid=${cid}${aid ? `&pid=${aid}` : ''}&segment_index=${index}&access_key=${accessKey}`
+            ? `https://api.bilibili.com/x/v2/dm/list/seg.so?type=1&oid=${cid}${aid ? `&pid=${aid}` : ''}&segment_index=${index}`
             : `https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=${cid}${aid ? `&pid=${aid}` : ''}&segment_index=${index}`,
         };
         bilibiliSegmentContext.set(segment, { cid, aid, index });
         segmentList.push(segment);
       }
-      return new SegmentListResponse({
+      const response = new SegmentListResponse({
         type: "bilibili1",
         duration: duration > 0 ? duration : 0,
         segmentList,
       });
+      response.segmentList.forEach((segment, index) => {
+        bilibiliSegmentContext.set(segment, { cid, aid, index: index + 1 })
+      });
+      return response;
     };
 
     const buildMetaSegments = async (channel) => {
       if (channel === "app" && !accessKey) {
-        return new SegmentListResponse({ type: "bilibili1", segmentList: [] });
+        channel = resolveSourceChannels('bilibili')[0] || 'web';
       }
       const view = await fetchDmViewConfig();
       const segmentSize = view?.segmentSize || 360;
@@ -1453,7 +1480,11 @@ export default class BilibiliSource extends BaseSource {
     const ctx = bilibiliSegmentContext.get(segment);
     if (!ctx) {
       const rawUrl = segment.url.split('#')[0];
-      const response = await httpGet(rawUrl, {
+      const appAccessKey = segment.channel === 'app' ? String(globals.bilibiliAccessKey || '').trim() : '';
+      const requestUrl = appAccessKey
+        ? `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}access_key=${encodeURIComponent(appAccessKey)}`
+        : rawUrl;
+      const response = await httpGet(requestUrl, {
         headers: {
           "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
           "Referer": BILIBILI_WEB_REFERER,
@@ -1467,11 +1498,11 @@ export default class BilibiliSource extends BaseSource {
 
     const accessKey = String(globals.bilibiliAccessKey || '').trim();
     const buildUrl = (channel) => channel === 'app'
-      ? `https://api.bilibili.com/x/v2/dm/list/seg.so?type=1&oid=${ctx.cid}${ctx.aid ? `&pid=${ctx.aid}` : ''}&segment_index=${ctx.index}&access_key=${accessKey}`
+      ? `https://api.bilibili.com/x/v2/dm/list/seg.so?type=1&oid=${ctx.cid}${ctx.aid ? `&pid=${ctx.aid}` : ''}&segment_index=${ctx.index}&access_key=${encodeURIComponent(accessKey)}`
       : `https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=${ctx.cid}${ctx.aid ? `&pid=${ctx.aid}` : ''}&segment_index=${ctx.index}`;
 
     const fetchChannel = (channel) => async () => {
-      if (channel === 'app' && !accessKey) return [];
+      if (channel === 'app' && !accessKey) throw new Error('缺少 BILIBILI_ACCESS_KEY');
       const response = await httpGet(buildUrl(channel), {
         headers: {
           "User-Agent": channel === 'app'

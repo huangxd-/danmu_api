@@ -228,8 +228,9 @@ class MaiduiduiSource extends BaseSource {
   async searchNative(keyword) {
     const urlSuffix = "/searchApi/search/getAllSearchResult4820.action";
     const data = await this.postApp(urlSuffix, { keyWord: keyword });
-    if (!data) return [];
-    if (!this.assertAppResponse(data, urlSuffix)) return [];
+    if (!data) return null;
+    if (!this.assertAppResponse(data, urlSuffix)) return null;
+    if (!Array.isArray(data.data) || data.data.length === 0) return null;
     const animes = [];
     for (const group of Array.isArray(data.data) ? data.data : []) {
       this.mapSearchItems(group?.vodList, animes);
@@ -239,18 +240,11 @@ class MaiduiduiSource extends BaseSource {
 
   async search(keyword) {
     try {
-      // 先走原生搜索（mob 域，风控强度远低于 www 网页搜索），空/失败再回退网页搜索
-      try {
-        const nativeResults = await this.searchNative(keyword);
-        if (nativeResults.length > 0) {
-          log("info", `[maiduidui] 原生搜索找到 ${nativeResults.length} 个有效结果`);
-          return nativeResults;
-        }
-        log("info", "[maiduidui] 原生搜索无结果，回退网页搜索");
-      } catch (error) {
-        log("warn", `[maiduidui] 原生搜索失败，回退网页搜索: ${error.message}`);
-      }
-      return await this.searchWeb(keyword);
+      const { result } = await runChannelFallback("maiduidui", {
+        app: () => this.searchNative(keyword),
+        web: () => this.searchWeb(keyword),
+      }, { label: `keyword=${keyword}`, throwOnError: true });
+      return result || [];
     } catch (error) {
       log("error", "[maiduidui] getMaiduiduiAnimes error:", {
         message: error.message,
@@ -307,6 +301,9 @@ class MaiduiduiSource extends BaseSource {
 
         data = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
         if (data?.msgType !== 0) {
+          if (Number(data?.msgType) === 1011) {
+            log("warn", "[maiduidui] 网页搜索签名已失效 (msgType=1011)，请更新 WEB_SEARCH_KEY 或改用 app 通道");
+          }
           throw new Error(`搜索失败 (msgType=${data?.msgType}): ${data?.msg || "未知错误"}`);
         }
         if (!Array.isArray(data?.data?.searchResultList)) {
@@ -622,7 +619,7 @@ class MaiduiduiSource extends BaseSource {
         if (!this.assertAppResponse(parsedData, urlSuffix)) return [];
         const danmakuList = Array.isArray(parsedData.data) ? parsedData.data : [];
         danmakuList.forEach(danmakuItem => {
-          contents.push(...danmakuItem.barrageList);
+          if (Array.isArray(danmakuItem?.barrageList)) contents.push(...danmakuItem.barrageList);
         });
       }
 
@@ -644,7 +641,7 @@ class MaiduiduiSource extends BaseSource {
   formatComments(comments) {
     return comments.map(c => ({
       cid: Number(c.uuid),
-      p: `${(c.times).toFixed(2)},1,${hexToInt(c.color.replace("#", ""))},[maiduidui]`,
+      p: `${(c.times).toFixed(2)},1,${hexToInt(String(c.color || '').replace("#", ""))},[maiduidui]`,
       m: c.content,
       t: c.times
     }));

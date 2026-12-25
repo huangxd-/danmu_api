@@ -214,8 +214,30 @@ test('bilibili app 弹幕通道使用 BILIBILI_ACCESS_KEY 而非从 Cookie 猜�
   );
   assert.equal(segments.segmentList.length, 1);
   assert.match(segments.segmentList[0].url, /\/x\/v2\/dm\/list\/seg\.so\?/);
-  assert.match(segments.segmentList[0].url, /access_key=access123/);
+  assert.doesNotMatch(segments.segmentList[0].url, /access_key=/);
   assert.doesNotMatch(segments.segmentList[0].url, /0123456789abcdef/);
+});
+
+test('bilibili app 通道仅在实际取数时拼接 access_key', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'bilibili:app', BILIBILI_ACCESS_KEY: 'access123' });
+  const source = new BilibiliSource();
+  source._extractVideoInfo = async () => ({ cid: '123', aid: '456', duration: 70 });
+  const calls = [];
+  const fetchImpl = async (url) => {
+    const target = String(url);
+    calls.push(target);
+    if (target.includes('/x/v2/dm/web/view')) return mockBinaryResponse(new Uint8Array(0));
+    if (target.includes('/x/v2/dm/list/seg.so')) return mockBinaryResponse(new Uint8Array(0));
+    throw new Error(`unexpected fetch: ${target}`);
+  };
+  const { segmentList } = await withMockFetch(fetchImpl, () =>
+    source.getEpisodeDanmuSegments('https://www.bilibili.com/video/BV1xx411c7mD')
+  );
+  assert.doesNotMatch(segmentList[0].url, /access_key=/);
+  const items = await withMockFetch(fetchImpl, () => source.getEpisodeSegmentDanmu(segmentList[0]));
+  assert.deepEqual(items, []);
+  assert.equal(calls.filter(target => target.includes('/x/v2/dm/list/seg.so')).length, 1);
+  assert.match(calls.at(-1), /access_key=access123/);
 });
 
 test('iqiyi .br 通道无数据时按整集回退重建 .z 分片，不混用 60s/300s 粒度', async () => {
@@ -256,4 +278,154 @@ test('iqiyi .br 通道无数据时按整集回退重建 .z 分片，不混用 60
   assert.ok(calls.some(target => target.endsWith('.br')));
   const zCalls = calls.filter(target => target.endsWith('.z'));
   assert.equal(zCalls.length, 2, '320 秒应只请求 2 个 300 秒 .z 分片');
+});
+
+test('xigua 仅配置 backup 时不请求主主机且空分片不触发备用主机', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'xigua:backup,main' });
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(String(url));
+    return mockJsonResponse({ data: [] }, String(url));
+  };
+  const items = await withMockFetch(fetchImpl, () => new XiguaSource().getEpisodeSegmentDanmu({
+    url: 'https://api.ixigua.com/vapp/danmaku/list/v1/?item_id=1',
+  }));
+  assert.deepEqual(items, []);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /^https:\/\/api3-normal-c-hl\.ixigua\.com\//);
+
+  Globals.init({ SOURCE_CHANNELS: 'xigua:backup' });
+  calls.length = 0;
+  await withMockFetch(fetchImpl, () => new XiguaSource().getEpisodeSegmentDanmu({
+    url: 'https://api.ixigua.com/vapp/danmaku/list/v1/?item_id=1',
+  }));
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /^https:\/\/api3-normal-c-hl\.ixigua\.com\//);
+});
+
+test('mango web ctl 失败时回退 opbarrage 且 opbarrage 主通道的 web 回退不重复 URL', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'mango:web,opbarrage' });
+  const calls = [];
+  const fetchImpl = async (url) => {
+    const target = String(url);
+    calls.push(target);
+    if (target.includes('pcweb.api.mgtv.com/video/info')) {
+      return mockResponse({ data: { info: { time: '00:01:30' } } });
+    }
+    if (target.includes('getctlbarrage')) throw new Error('ctl unavailable');
+    if (target.includes('/cdn/opbarrage')) {
+      return mockResponse({ data: { items: [{ timepoint: 1, content: 'OP弹幕' }] } });
+    }
+    if (target.includes('galaxy.bz.mgtv.com/rdbarrage')) {
+      return mockResponse({ data: { items: [{ timepoint: 2, content: 'WEB弹幕' }] } });
+    }
+    throw new Error(`unexpected fetch: ${target}`);
+  };
+  const source = new MangoSource();
+  const segments = await withMockFetch(fetchImpl, () =>
+    source.getEpisodeDanmuSegments('https://www.mgtv.com/b/1/2.html')
+  );
+  assert.equal(segments.segmentList[0].channel, 'opbarrage');
+  const items = await withMockFetch(fetchImpl, () => source.getEpisodeSegmentDanmu(segments.segmentList[0]));
+  assert.equal(items.length, 1);
+  assert.equal(items[0].content, 'WEB弹幕');
+
+  Globals.init({ SOURCE_CHANNELS: 'mango:opbarrage,web' });
+  calls.length = 0;
+  const opSegments = await withMockFetch(fetchImpl, () =>
+    source.getEpisodeDanmuSegments('https://www.mgtv.com/b/1/2.html')
+  );
+  const opUrl = opSegments.segmentList[0].url;
+  calls.length = 0;
+  const fetchWeb = async (url) => {
+    const target = String(url);
+    calls.push(target);
+    if (target.includes('rdbarrage')) return mockResponse({ data: { items: [] } });
+    if (target.includes('/cdn/opbarrage')) return { ok: true, status: 200, data: '', headers: new Headers() };
+    throw new Error(`unexpected fetch: ${target}`);
+  };
+  await withMockFetch(fetchWeb, () => source.getEpisodeSegmentDanmu(opSegments.segmentList[0]));
+  const distinct = [...new Set(calls)];
+  assert.equal(distinct.length, 2);
+  assert.equal(distinct[0], opUrl);
+  assert.match(distinct[1], /rdbarrage/);
+});
+
+test('bilibili 仅配置 app 但缺少 access_key 时回退 web 分段', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'bilibili:app' });
+  const source = new BilibiliSource();
+  source._extractVideoInfo = async () => ({ cid: '123', aid: '456', duration: 70 });
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(String(url));
+    return mockBinaryResponse(new Uint8Array(0));
+  };
+  const segments = await withMockFetch(fetchImpl, () =>
+    source.getEpisodeDanmuSegments('https://www.bilibili.com/video/BV1xx411c7mD')
+  );
+  assert.equal(segments.segmentList.length, 1);
+  assert.match(segments.segmentList[0].url, /\/x\/v2\/dm\/web\/seg\.so\?/);
+});
+
+test('youku cdn 令牌刷新失败时按配置回退 apk 且不逐分片重复刷新', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'youku:cdn,apk', YOUKU_CONCURRENCY: '2' });
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    const target = String(url);
+    calls.push({ target, body: String(init?.body || '') });
+    if (target.includes('openapi.youku.com/v2/videos/show.json')) return mockResponse({ title: '测试', duration: 70 });
+    if (target.includes('log.mmstat.com')) return mockResponse('', { etag: '"maQrIwQESUACASdE0z2p2AgV"' });
+    if (target.includes('mtop.com.youku.aplatform.weakget')) {
+      return mockResponse({}, { 'set-cookie': '_m_h5_tk=token123_456;Path=/;_m_h5_tk_enc=enc123;Path=/' });
+    }
+    if (target.includes('refreshAccessToken')) throw new Error('token refresh failed');
+    if (target.includes('mopen.youku.danmu.list')) {
+      return mockResponse({ data: { result: JSON.stringify({ code: '0', data: { result: [{ playat: 1000, content: 'APK弹幕' }] } }) } });
+    }
+    throw new Error(`unexpected fetch: ${target}`);
+  };
+  const contents = await withMockFetch(fetchImpl, () =>
+    new YoukuSource().getEpisodeDanmu('https://v.youku.com/v_show/id_XNjQ3ODMyNjU3Mg==.html')
+  );
+  assert.ok(contents.length > 0);
+  assert.equal(contents[0].content, 'APK弹幕');
+  const refreshCalls = calls.filter(call => call.target.includes('refreshAccessToken'));
+  assert.ok(refreshCalls.length >= 1 && refreshCalls.length <= 2, '令牌刷新失败后不再逐分片重复请求');
+  const mtopCalls = calls.filter(call => call.target.includes('mopen.youku.danmu.list'));
+  assert.ok(mtopCalls.length > 0);
+  for (const { target, body } of mtopCalls) {
+    const params = new URL(target).searchParams;
+    const dataParam = new URLSearchParams(body).get('data');
+    const expected = md5(['token123_456', params.get('t'), '24679788', dataParam].join('&')).toString().toLowerCase();
+    assert.equal(params.get('sign'), expected);
+  }
+});
+
+test('youku cdn 并发分片共享单次令牌刷新', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'youku:cdn,apk', YOUKU_CONCURRENCY: '4' });
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    const target = String(url);
+    calls.push({ target, body: String(init?.body || '') });
+    if (target.includes('openapi.youku.com/v2/videos/show.json')) return mockResponse({ title: '测试', duration: 180 });
+    if (target.includes('log.mmstat.com')) return mockResponse('', { etag: '"maQrIwQESUACASdE0z2p2AgV"' });
+    if (target.includes('mtop.com.youku.aplatform.weakget')) {
+      return mockResponse({}, { 'set-cookie': '_m_h5_tk=token123_456;Path=/;_m_h5_tk_enc=enc123;Path=/' });
+    }
+    if (target.includes('refreshAccessToken')) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+      return mockResponse({ data: { result: JSON.stringify({ listUrl: 'https://cdn.youku.test/danmu?token=x' }) } });
+    }
+    if (target.includes('cdn.youku.test/danmu')) {
+      return mockResponse({ code: 1, data: { list: [{ playat: 1000, content: 'CDN弹幕' }] } });
+    }
+    throw new Error(`unexpected fetch: ${target}`);
+  };
+  const source = new YoukuSource();
+  const segments = await withMockFetch(fetchImpl, () =>
+    source.getEpisodeDanmuSegments('https://v.youku.com/v_show/id_XNjQ3ODMyNjU3Mg==.html')
+  );
+  assert.equal(segments.segmentList.length, 3);
+  assert.equal(calls.filter(call => call.target.includes('refreshAccessToken')).length, 1);
+  assert.ok(segments.segmentList.every(segment => segment.url.includes('token=x')));
 });

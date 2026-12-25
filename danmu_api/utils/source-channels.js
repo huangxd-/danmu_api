@@ -3,7 +3,7 @@
 // 通过 SOURCE_CHANNELS 选择每个源启用的请求通道及其回退顺序，格式：
 //   bilibili:web,app,creator;youku:apk,cdn,web
 // 未配置的源按 DEFAULT_SOURCE_CHANNELS 执行；通道名不区分大小写。
-// 需要真实登录态的通道（如 bilibili creator）仅在对应 Cookie 已配置时启用。
+// 需要真实登录态或密钥的通道仅在对应凭据已配置时启用。
 
 import { globals } from '../configs/globals.js';
 import { log } from './log-util.js';
@@ -21,12 +21,34 @@ export const DEFAULT_SOURCE_CHANNELS = Object.freeze({
   maiduidui: ['app', 'web'],
 });
 
-export const LOGIN_GATED_CHANNELS = Object.freeze({
-  creator: cookie => /(?:^|;\s*)SESSDATA=[^;\s]+/i.test(String(cookie || '')),
+export const KNOWN_SOURCE_CHANNELS = Object.freeze(Object.fromEntries(
+  Object.entries(DEFAULT_SOURCE_CHANNELS).map(([key, channels]) => [
+    key,
+    new Set(key === 'renren' ? [...channels, 'legacy'] : channels),
+  ])
+));
+
+export const CHANNEL_GATES = Object.freeze({
+  'bilibili:creator': {
+    check: () => /(?:^|;\s*)SESSDATA=[^;\s]+/i.test(String(globals.bilibliCookie || '')),
+    reason: '需要有效登录态（SESSDATA）',
+  },
+  'bilibili:app': {
+    check: () => Boolean(String(globals.bilibiliAccessKey || '').trim()),
+    reason: '需要 BILIBILI_ACCESS_KEY',
+  },
 });
 
 // Forward/JSC 无 zlib 解压能力，不能消费 .z 分片
 const FORWARD_UNAVAILABLE_CHANNELS = Object.freeze({ iqiyi: new Set(['z']) });
+const warnedChannels = new Set();
+
+function warnOnce(key, message) {
+  const token = `${key}:${message}`;
+  if (warnedChannels.has(token)) return;
+  warnedChannels.add(token);
+  log('warn', message);
+}
 
 export function parseSourceChannels(text) {
   const result = {};
@@ -43,50 +65,74 @@ export function parseSourceChannels(text) {
   return result;
 }
 
-export function resolveSourceChannels(sourceKey) {
+function filterAvailableCandidates(sourceKey, candidates) {
   const key = String(sourceKey || '').toLowerCase();
-  const configured = parseSourceChannels(globals.sourceChannels)[key];
-  const candidates = configured || DEFAULT_SOURCE_CHANNELS[key] || [];
-  const loginChecks = LOGIN_GATED_CHANNELS;
+  const known = KNOWN_SOURCE_CHANNELS[key];
   const unavailable = globalThis.__FORWARD_WIDGET__ === true
     ? (FORWARD_UNAVAILABLE_CHANNELS[key] || new Set())
     : new Set();
-  return [...new Set(candidates)].filter(channel => {
+  const accepted = [];
+  for (const channel of [...new Set(candidates)]) {
+    if (known && !known.has(channel)) {
+      warnOnce(key, `[${sourceKey}] 未知通道 ${channel}，已忽略`);
+      continue;
+    }
     if (unavailable.has(channel)) {
-      log('info', `[${sourceKey}] 通道 ${channel} 在当前运行时不可用，已跳过`);
-      return false;
+      warnOnce(key, `[${sourceKey}] 通道 ${channel} 在当前运行时不可用，已跳过`);
+      continue;
     }
-    const check = loginChecks[channel];
-    if (check && !check(globals.bilibliCookie)) {
-      log('info', `[${sourceKey}] 通道 ${channel} 需要有效登录态（SESSDATA），已跳过`);
-      return false;
+    const gate = CHANNEL_GATES[`${key}:${channel}`];
+    if (gate && !gate.check()) {
+      warnOnce(key, `[${sourceKey}] 通道 ${channel} ${gate.reason}，已跳过`);
+      continue;
     }
-    return true;
-  });
+    accepted.push(channel);
+  }
+  return accepted;
+}
+
+export function resolveSourceChannels(sourceKey) {
+  const key = String(sourceKey || '').toLowerCase();
+  const configured = parseSourceChannels(globals.sourceChannels)[key];
+  if (configured && !KNOWN_SOURCE_CHANNELS[key]) {
+    warnOnce(key, `[${sourceKey}] 未知源名，已忽略`);
+  }
+  const available = configured
+    ? filterAvailableCandidates(sourceKey, configured)
+    : filterAvailableCandidates(sourceKey, DEFAULT_SOURCE_CHANNELS[key] || []);
+  if (available.length === 0 && configured && DEFAULT_SOURCE_CHANNELS[key]?.length) {
+    warnOnce(key, `[${sourceKey}] 配置的通道均不可用，回退默认通道`);
+    return filterAvailableCandidates(sourceKey, DEFAULT_SOURCE_CHANNELS[key]);
+  }
+  return available;
 }
 
 export function isChannelResultValid(result) {
-  if (result === null || result === undefined || result === false) return false;
-  if (Array.isArray(result)) return result.length > 0;
-  if (Array.isArray(result.segmentList)) return result.segmentList.length > 0;
-  return true;
+  return result !== null && result !== undefined && result !== false;
 }
 
 /**
- * 按用户配置的通道顺序依次尝试，首个产生有效结果的通道胜出。
+ * 按用户配置的通道顺序依次尝试，首个产生有效响应的通道胜出。
+ * 空数组代表「成功但无弹幕」；上游失败/风控应抛错以触发下一通道。
  * handlers 的键为通道名，值为 () => Promise<result>。
  */
-export async function runChannelFallback(sourceKey, handlers, { label = '', throwOnError = false } = {}) {
+export async function runChannelFallback(sourceKey, handlers, options = {}) {
+  const { label = '', throwOnError = false } = typeof options === 'string'
+    ? { label: options }
+    : options || {};
   const channels = resolveSourceChannels(sourceKey);
   const suffix = label ? ` ${label}` : '';
   let lastError = null;
   for (const channel of channels) {
     const handler = handlers[channel];
-    if (typeof handler !== 'function') continue;
+    if (typeof handler !== 'function') {
+      warnOnce(`${sourceKey}:${channel}`, `[${sourceKey}]${suffix} 通道 ${channel} 无对应处理器，已跳过`);
+      continue;
+    }
     try {
       const result = await handler();
       if (isChannelResultValid(result)) return { channel, result };
-      log('info', `[${sourceKey}]${suffix} 通道 ${channel} 无有效结果，尝试下一通道`);
+      log('info', `[${sourceKey}]${suffix} 通道 ${channel} 无响应，尝试下一通道`);
     } catch (error) {
       lastError = error;
       log('warn', `[${sourceKey}]${suffix} 通道 ${channel} 失败，尝试下一通道: ${error?.message || error}`);

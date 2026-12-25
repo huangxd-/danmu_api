@@ -1477,17 +1477,20 @@ export default class HongguoSource extends BaseSource {
           const params = {
             query: keyword,
             tab_name: "feed",
+            tab_type: "11",
             search_source: "1",
             offset: String(offset),
-            count: "10",
+            count: "20",
             use_correct: "true",
+            user_is_login: "0",
+            bookshelf_search_plan: "4",
           };
           if (passback) params.passback = passback;
           if (searchId) params.search_id = searchId;
-          const payload = await this.request("GET", "/reading/bookapi/search/tab/v", { extraQuery: params });
+          const payload = await this.request("POST", "/reading/bookapi/search/tab/v", { body: {}, extraQuery: params });
           const tabs = payload.search_tabs || [];
           if (!tabs.length) break;
-          const tab = tabs[0];
+          const tab = tabs.find(item => String(item.tab_type) === "11") || tabs[0];
           const data = tab.data || [];
           for (const cell of data) {
             for (const item of parseSearchCellItems(cell)) {
@@ -1516,15 +1519,25 @@ export default class HongguoSource extends BaseSource {
       // App 搜索接口返回空响应时联想接口通常仍可用，用剧集 ID 列表兜底，集数交给详情接口补全
       const results = [];
       const seen = new Set();
+      const suggestQuery = (keyword) => ({
+        q: keyword,
+        bookshelf_search_plan: "4",
+        bookstore_tab: "16",
+        count: "0",
+        need_personal_recommend: "1",
+        need_preload: "true",
+        search_source: "1",
+        tab_name: "feed",
+      });
       const payload = await this.request("GET", "/reading/bookapi/search/suggest/v", {
-        extraQuery: { query: keyword },
+        extraQuery: suggestQuery(keyword),
       });
       appendSuggestItems(results, seen, payload);
       if (results.length) {
         // 联想接口单次只给约 10 条，多季短剧会漏季；确认是同系列后再用「剧名第」补查
         const extraQueries = getSuggestSeasonSiblings(results, keyword);
         const extraPayloads = await Promise.allSettled(extraQueries.map((query) => this.request(
-          "GET", "/reading/bookapi/search/suggest/v", { extraQuery: { query } },
+          "GET", "/reading/bookapi/search/suggest/v", { extraQuery: suggestQuery(query) },
         )));
         for (const [index, extra] of extraPayloads.entries()) {
           if (extra.status === "rejected") {

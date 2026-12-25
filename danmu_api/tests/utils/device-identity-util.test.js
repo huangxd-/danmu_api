@@ -82,3 +82,20 @@ test('device identity valueEnvVar overrides generated identity with valid JSON o
   assert.match(regenerated.deviceNum, /^ID\d+0+$/);
   resetDeviceIdentity('test-env-override-2');
 });
+
+test('env-provided device identity is not overwritten by rotation', t => {
+  const value = 'ID999'.padEnd(32, '0');
+  process.env.TEST_DEVICE_VALUE = JSON.stringify({ deviceNum: value });
+  t.after(() => {
+    delete process.env.TEST_DEVICE_VALUE;
+    resetDeviceIdentity('test-env-rotation');
+  });
+
+  resetDeviceIdentity('test-env-rotation');
+  const identity = getDeviceIdentity('test-env-rotation', factory, {
+    valueEnvVar: 'TEST_DEVICE_VALUE',
+    validate,
+  });
+  assert.equal(rotateDeviceIdentity('test-env-rotation'), identity);
+  assert.equal(identity.deviceNum, value);
+});

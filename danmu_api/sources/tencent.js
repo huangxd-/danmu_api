@@ -934,9 +934,10 @@ export default class TencentSource extends BaseSource {
         },
         retries: 1,
       });
-      if (!response?.data) return [];
+      if (!response?.data) throw new Error('tencent json 分片响应为空');
       const data = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
-      return Array.isArray(data?.barrage_list) ? data.barrage_list : [];
+      const list = data?.barrage_list;
+      return Array.isArray(list) ? list : [];
     };
     const fetchPb = async () => {
       const response = await httpGet(`${api_danmaku_app_segment}${segKey}`, {
@@ -948,7 +949,7 @@ export default class TencentSource extends BaseSource {
         base64Data: true,
         retries: 1,
       });
-      if (!response?.data) return [];
+      if (!response?.data) throw new Error('tencent pb 分片响应为空');
       return await importSourceDanAny('dan_any.adapter.tencent-pb', base64ToBytes(response.data), {
         extractLikes: true,
         preserveGradient: true,

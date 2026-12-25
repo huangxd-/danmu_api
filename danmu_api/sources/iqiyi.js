@@ -194,10 +194,23 @@ export default class IqiyiSource extends BaseSource {
       return null;
     }
 
-    // 过滤外站付费播放
+    // 过滤外站付费播放与外站跳转
     if (album.btnText === '外站付费播放') {
       log("info", `[iqiyi] 过滤掉外站付费播放内容: ${album.title}`);
       return null;
+    }
+    if (album.pageUrl) {
+      try {
+        const pageUrl = new URL(album.pageUrl);
+        const host = pageUrl.hostname.toLowerCase();
+        if (!(host === 'iqiyi.com' || host.endsWith('.iqiyi.com')) || !pageUrl.pathname.startsWith('/v_')) {
+          log("info", `[iqiyi] 过滤掉外站跳转内容: ${album.title}`);
+          return null;
+        }
+      } catch {
+        log("info", `[iqiyi] 过滤掉非法跳转链接: ${album.title}`);
+        return null;
+      }
     }
 
     // 提取媒体类型
@@ -947,12 +960,12 @@ export default class IqiyiSource extends BaseSource {
       const segments = channel === primaryChannel
         ? segmentResult.segmentList
         : buildIqiyiSegments(segmentResult.tvid, segmentResult.bulletPath, segmentResult.duration, channel).segmentList;
-      const contents = await this.fetchIqiyiSegments(segments, concurrency);
-      if (contents.length > 0) {
+      const { contents, fulfilledCount } = await this.fetchIqiyiSegments(segments, concurrency);
+      if (fulfilledCount > 0) {
         printFirst200Chars(contents);
         return contents;
       }
-      log("info", `[iqiyi] 通道 ${channel} 无有效弹幕，尝试下一通道`);
+      log("info", `[iqiyi] 通道 ${channel} 无有效响应，尝试下一通道`);
     }
     return [];
   }
@@ -980,7 +993,7 @@ export default class IqiyiSource extends BaseSource {
       }
     }
     log("info", `[iqiyi] 分段下载完成: ${fulfilledCount}/${segmentList.length}` + (fulfilledCount < segmentList.length ? `，失败 ${segmentList.length - fulfilledCount} 段` : ""));
-    return contents;
+    return { contents, fulfilledCount };
   }
 
   async getEpisodeDanmuSegments(id) {
@@ -1105,13 +1118,21 @@ export default class IqiyiSource extends BaseSource {
         retries: 1,
       });
 
-      if (!response || response.status === 404 || !response.data) return [];
+      if (response?.status === 404) {
+        if (options.throwOnError) throw new Error(`iqiyi 分片 404: ${url}`);
+        return [];
+      }
+      if (!response || !response.data) {
+        if (options.throwOnError) throw new Error(`iqiyi 分片无响应: ${url}`);
+        return [];
+      }
 
       const compressed = base64ToBytes(response.data);
       let payload = await decompressDanAnyBytes(compressed, { filename: url });
       if (!payload) {
         if (globalThis.__FORWARD_WIDGET__ !== true || isZlib) {
           log("warn", `[iqiyi] 弹幕流解压失败 (${isZlib ? 'zlib' : 'brotli'}): ${url}`);
+          if (options.throwOnError) throw new Error(`iqiyi 分片解压失败: ${url}`);
           return [];
         }
         payload = await this._decompressBrotli(compressed);

@@ -361,14 +361,16 @@ export function parseDanmakuBase64(base64) {
     }
 
     const [msgBytes, nextOffset] = readLengthDelimited(bytes, offset);
+    if (nextOffset < 0) break;
     offset = nextOffset;
 
     let innerOffset = 0;
+    let innerComplete = true;
     const elem = { progress: 0, mode: 1, color: 0, content: "" };
 
     while (innerOffset < msgBytes.length) {
       const [tag, afterTag] = readVarint(msgBytes, innerOffset);
-      if (afterTag < 0) break;
+      if (afterTag < 0) { innerComplete = false; break; }
       const fieldNumber = tag >>> 3;
       const wireType = tag & 0x07;
       innerOffset = afterTag;
@@ -376,7 +378,7 @@ export function parseDanmakuBase64(base64) {
       if (wireType === 0) {
         // varint
         const [val, innerNext] = readVarint(msgBytes, innerOffset);
-        if (innerNext < 0) break;
+        if (innerNext < 0) { innerComplete = false; break; }
         innerOffset = innerNext;
         switch (fieldNumber) {
           case 2: elem.progress = val; break;
@@ -393,7 +395,7 @@ export function parseDanmakuBase64(base64) {
       } else if (wireType === 2) {
         // length-delimited
         const [valBytes, innerNext] = readLengthDelimited(msgBytes, innerOffset);
-        if (innerNext < 0) break;
+        if (innerNext < 0) { innerComplete = false; break; }
         innerOffset = innerNext;
         switch (fieldNumber) {
           case 6: elem.midHash = utf8BytesToString(valBytes); break;
@@ -405,12 +407,12 @@ export function parseDanmakuBase64(base64) {
       } else {
         // 定长字段（64 位 / 32 位）按对应长度跳过
         const skipped = skipField(msgBytes, innerOffset, wireType);
-        if (skipped <= innerOffset) break;
+        if (skipped <= innerOffset) { innerComplete = false; break; }
         innerOffset = skipped;
       }
     }
 
-    elems.push(elem);
+    if (innerComplete) elems.push(elem);
   }
 
   return elems;

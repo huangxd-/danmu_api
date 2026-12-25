@@ -46,16 +46,40 @@ test('runChannelFallback 按配置顺序回退到首个有效结果', async () =
   assert.deepEqual(result, ['opbarrage']);
 });
 
-test('runChannelFallback 跳过异常与空结果，全部失败时返回 null', async () => {
+test('runChannelFallback 空数组视为成功响应，异常或无响应才回退下一通道', async () => {
   Globals.init({ SOURCE_CHANNELS: 'iqiyi:br,z' });
   const tried = [];
   const { channel, result } = await runChannelFallback('iqiyi', {
-    br: () => { tried.push('br'); throw new Error('network error'); },
-    z: () => { tried.push('z'); return []; },
+    br: () => { tried.push('br'); return []; },
+    z: () => { tried.push('z'); return ['fallback']; },
   });
-  assert.deepEqual(tried, ['br', 'z']);
-  assert.equal(channel, null);
-  assert.equal(result, null);
+  assert.deepEqual(tried, ['br']);
+  assert.equal(channel, 'br');
+  assert.deepEqual(result, []);
+
+  const tried2 = [];
+  const failed = await runChannelFallback('iqiyi', {
+    br: () => { tried2.push('br'); throw new Error('network error'); },
+    z: () => { tried2.push('z'); return null; },
+  });
+  assert.deepEqual(tried2, ['br', 'z']);
+  assert.equal(failed.channel, null);
+  assert.equal(failed.result, null);
+});
+
+test('resolveSourceChannels 忽略未知通道且凭据门控失败时回退默认通道', () => {
+  Globals.init({ SOURCE_CHANNELS: 'aiyifan:weeb;bilibili:app' });
+  assert.deepEqual(resolveSourceChannels('aiyifan'), ['app', 'web']);
+  assert.deepEqual(resolveSourceChannels('bilibili'), ['web']);
+});
+
+test('runChannelFallback 兼容字符串 label 参数', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'mango:opbarrage,web' });
+  const { channel } = await runChannelFallback('mango', {
+    opbarrage: () => ['op'],
+    web: () => ['web'],
+  }, 'segment=0');
+  assert.equal(channel, 'opbarrage');
 });
 
 test('Forward 运行时跳过 iqiyi z 通道（无 zlib 解压能力）', () => {

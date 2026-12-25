@@ -360,3 +360,33 @@ test('maiduidui 分片结果按 uuid 去重，消除 60 秒桶的 4 秒重叠', 
   const comments = await source.getEpisodeDanmu('https://www.mddcloud.com.cn/video/abc.html?uuid=def');
   assert.deepEqual(comments.map(item => item.uuid), [1, 2, 3]);
 });
+
+test('maiduidui SOURCE_CHANNELS restricts search to configured channel', async () => {
+  const source = new MaiduiduiSource();
+  const calls = [];
+  const nativeResponse = { msgType: 0, data: [{ vodList: [
+    { name: '寻秦记', uuid: 'series', vodType: 0, yearName: '2001' },
+  ] }] };
+  const webResponse = { msgType: 0, status: true, data: { searchResultList: [
+    { resultData: [{ name: '网页结果', uuid: 'web-series', vodType: 0 }] },
+  ] } };
+  const fetchImpl = async (url) => {
+    calls.push(String(url));
+    return String(url) === nativeSearchUrl
+      ? mockJsonResponse(nativeResponse, url)
+      : mockJsonResponse(webResponse, url);
+  };
+
+  Globals.init({ SOURCE_CHANNELS: 'maiduidui:app' });
+  const appResults = await withMockFetch(fetchImpl, () => source.search('寻秦记'));
+  assert.equal(appResults.length, 1);
+  assert.equal(appResults[0].name, '寻秦记');
+  assert.deepEqual(calls, [nativeSearchUrl]);
+
+  calls.length = 0;
+  Globals.init({ SOURCE_CHANNELS: 'maiduidui:web' });
+  const webResults = await withMockFetch(fetchImpl, () => source.search('寻秦记'));
+  assert.equal(webResults.length, 1);
+  assert.equal(webResults[0].name, '网页结果');
+  assert.deepEqual(calls, [searchUrl]);
+});

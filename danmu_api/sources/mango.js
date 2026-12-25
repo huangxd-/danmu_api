@@ -11,6 +11,8 @@ import { SegmentListResponse } from '../models/dandan-model.js';
 import { resolveSourceChannels, runChannelFallback } from '../utils/source-channels.js';
 
 const mangoSegmentContext = new WeakMap();
+const api_ctl_barrage = "https://galaxy.bz.mgtv.com/getctlbarrage";
+const api_rd_barrage = "https://galaxy.bz.mgtv.com/rdbarrage";
 
 // =====================
 // 获取芒果TV弹幕
@@ -118,45 +120,39 @@ export default class MangoSource extends BaseSource {
 
       // 处理搜索结果
       const results = [];
+      const seen = new Set();
+      const appendMedia = (item, { includeDetails = true } = {}) => {
+        if (!item?.clipId) return;
+        const mediaId = String(item.clipId);
+        if (seen.has(mediaId)) return;
+        seen.add(mediaId);
+
+        const cleanedTitle = item.title ? item.title.replace(/<[^>]+>/g, '').replace(/:/g, '：') : '';
+        const descText = Array.isArray(item.desc) ? (item.desc[0] || '') : (item.desc || '');
+        const yearMatch = descText.match(/[12][890][0-9][0-9]/);
+        const year = yearMatch ? parseInt(yearMatch[0]) : null;
+        const typeMatch = descText.split('/')[0].replace("类型:", "").trim();
+
+        results.push({
+          provider: "imgo",
+          mediaId,
+          title: cleanedTitle,
+          type: includeDetails ? this._extractMediaType(typeMatch) : '',
+          year: includeDetails ? year : null,
+          imageUrl: item.img || null,
+          episodeCount: includeDetails ? (item.videoCount || null) : null
+        });
+      };
       for (const content of data.data.contents) {
-        if (content.type !== "mediaRebirthV2") {
-          continue;
-        }
-
-        for (const item of content.data) {
-          // 只处理芒果TV自有内容 (新版API中source为空或'imgo')
-          if (item.source && item.source !== "imgo") {
-            continue;
+        if (content.type === "mediaRebirthV2" || content.type === "mediaRebirthV3") {
+          for (const item of Array.isArray(content.data) ? content.data : []) {
+            if (item.source && item.source !== "imgo") continue;
+            appendMedia(item);
           }
-
-          // 新版API使用clipId作为媒体ID
-          if (!item.clipId) {
-            continue;
+        } else if (content.type === "clipMerge") {
+          for (const item of Array.isArray(content.data?.dataList) ? content.data.dataList : []) {
+            appendMedia(item, { includeDetails: false });
           }
-
-          const mediaId = String(item.clipId);
-
-          // 清理标题 (移除HTML标签)
-          const cleanedTitle = item.title ? item.title.replace(/<[^>]+>/g, '').replace(/:/g, '：') : '';
-
-          // 提取年份 (desc始终为数组)
-          const descText = Array.isArray(item.desc) ? (item.desc[0] || '') : (item.desc || '');
-          const yearMatch = descText.match(/[12][890][0-9][0-9]/);
-          const year = yearMatch ? parseInt(yearMatch[0]) : null;
-
-          // 提取媒体类型
-          const typeMatch = descText.split('/')[0].replace("类型:", "").trim();
-          const mediaType = this._extractMediaType(typeMatch);
-
-          results.push({
-            provider: "imgo",
-            mediaId: mediaId,
-            title: cleanedTitle,
-            type: mediaType,
-            year: year,
-            imageUrl: item.img || null,
-            episodeCount: item.videoCount || null
-          });
         }
       }
 
@@ -578,8 +574,6 @@ export default class MangoSource extends BaseSource {
 
     // 弹幕和视频信息 API 基础地址
     const api_video_info = "https://pcweb.api.mgtv.com/video/info";
-    const api_ctl_barrage = "https://galaxy.bz.mgtv.com/getctlbarrage";
-    const api_rd_barrage = "https://galaxy.bz.mgtv.com/rdbarrage";
 
     // 解析 URL 获取 cid 和 vid
     const regex = /^(https?:\/\/[^\/]+)(\/[^?#]*)/;
@@ -628,37 +622,24 @@ export default class MangoSource extends BaseSource {
     const time = data.data.info.time;
 
     const totalSeconds = time_to_second(time);
-    const primaryChannel = resolveSourceChannels("mango")[0] || "web";
     const segmentList = [];
     const ctx = { vid, cid, totalSeconds, cdnBase: "" };
-
-    if (primaryChannel === "opbarrage") {
-      for (let i = 0; i < Math.ceil(totalSeconds / 60); i++) {
-        const segment = {
-          type: "imgo",
-          channel: "opbarrage",
-          segment_start: i * 60,
-          segment_end: Math.min((i + 1) * 60, totalSeconds),
-          url: `https://galaxy.bz.mgtv.com/cdn/opbarrage?vid=${vid}&pid=&cid=${cid}&ticket=&time=${i * 60000}&allowedRC=1`,
-        };
-        mangoSegmentContext.set(segment, ctx);
-        segmentList.push(segment);
-      }
-      return new SegmentListResponse({ type: "imgo", segmentList });
-    }
-
-    try {
-      // 官方 PC 播放器先取控制配置，再用 CDN 分片
+    const buildWebSegments = async () => {
       const ctlBarrageUrl = `${api_ctl_barrage}?version=8.1.39&abroad=0&uuid=&os=10.15.7&platform=0&mac=&vid=${vid}&pid=&cid=${cid}&ticket=`;
-      const res = await httpGet(ctlBarrageUrl, {
-        headers: {
-          "Content-Type": "application/json",
-          "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
-        },
-      });
-      const ctlBarrage = typeof res.data === "string" ? JSON.parse(res.data) : res.data;
-
-      if (ctlBarrage.data?.cdn_list && ctlBarrage.data?.cdn_version) {
+      let res;
+      try {
+        res = await httpGet(ctlBarrageUrl, {
+          headers: {
+            "Content-Type": "application/json",
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
+          },
+        });
+      } catch (error) {
+        throw new Error(`getctlbarrage 请求失败: ${error?.message || error}`);
+      }
+      const ctlBarrage = typeof res?.data === "string" ? JSON.parse(res.data) : res?.data;
+      const list = [];
+      if (ctlBarrage?.data?.cdn_list && ctlBarrage?.data?.cdn_version) {
         const cdnList = ctlBarrage.data.cdn_list.split(',')[0];
         ctx.cdnBase = `https://${cdnList}/${ctlBarrage.data.cdn_version}`;
         for (let i = 0; i < Math.ceil(totalSeconds / 60); i++) {
@@ -670,7 +651,7 @@ export default class MangoSource extends BaseSource {
             url: `${ctx.cdnBase}/${i}.json`,
           };
           mangoSegmentContext.set(segment, ctx);
-          segmentList.push(segment);
+          list.push(segment);
         }
       } else {
         log("warn", "[mango] 新API缺少必要字段，回退 rdbarrage 分页");
@@ -683,14 +664,40 @@ export default class MangoSource extends BaseSource {
             url: `${api_rd_barrage}?vid=${vid}&cid=${cid}&time=${i * 1000}`,
           };
           mangoSegmentContext.set(segment, ctx);
-          segmentList.push(segment);
+          list.push(segment);
         }
       }
-      return new SegmentListResponse({ type: "imgo", segmentList });
-    } catch (error) {
-      log("error", "[mango] 请求弹幕分段数据失败:", error);
-      return new SegmentListResponse({ type: "imgo", segmentList: [] });
+      return list;
+    };
+    const buildOpbarrageSegments = () => {
+      const list = [];
+      for (let i = 0; i < Math.ceil(totalSeconds / 60); i++) {
+        const segment = {
+          type: "imgo",
+          channel: "opbarrage",
+          segment_start: i * 60,
+          segment_end: Math.min((i + 1) * 60, totalSeconds),
+          url: `https://galaxy.bz.mgtv.com/cdn/opbarrage?vid=${vid}&pid=&cid=${cid}&ticket=&time=${i * 60000}&allowedRC=1`,
+        };
+        mangoSegmentContext.set(segment, ctx);
+        list.push(segment);
+      }
+      return list;
+    };
+    for (const channel of resolveSourceChannels("mango")) {
+      try {
+        const list = channel === "web" ? await buildWebSegments() : channel === "opbarrage" ? buildOpbarrageSegments() : [];
+        if (list.length > 0) {
+          segmentList.push(...list);
+          break;
+        }
+      } catch (error) {
+        log("warn", `[mango] ${channel} 通道分片构造失败，尝试下一通道: ${error?.message || error}`);
+      }
     }
+    const response = new SegmentListResponse({ type: "imgo", segmentList });
+    response.segmentList.forEach(segment => mangoSegmentContext.set(segment, ctx));
+    return response;
   }
 
   async getEpisodeSegmentDanmu(segment) {
@@ -704,9 +711,10 @@ export default class MangoSource extends BaseSource {
         },
         retries: 1,
       });
-      if (!response?.data) return [];
+      if (!response?.data) throw new Error('mango 分片响应为空');
       const parsedData = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
-      return parsedData?.data?.items || [];
+      const items = parsedData?.data?.items;
+      return Array.isArray(items) ? items : [];
     };
 
     if (!ctx) {
@@ -719,14 +727,16 @@ export default class MangoSource extends BaseSource {
     }
 
     const startSec = Number(segment.segment_start) || 0;
-    const webUrl = ctx.cdnBase && segment.channel === "web"
+    const webUrl = ctx.cdnBase
       ? `${ctx.cdnBase}/${Math.floor(startSec / 60)}.json`
-      : segment.url;
+      : segment.channel === "web"
+        ? segment.url
+        : `${api_rd_barrage}?vid=${ctx.vid}&cid=${ctx.cid}&time=${startSec * 1000}`;
     const opUrl = `https://galaxy.bz.mgtv.com/cdn/opbarrage?vid=${ctx.vid}&pid=&cid=${ctx.cid}&ticket=&time=${startSec * 1000}&allowedRC=1`;
     const { result } = await runChannelFallback("mango", {
       web: () => fetchByUrl(webUrl),
       opbarrage: () => fetchByUrl(opUrl),
-    }, `segment=${startSec}`);
+    }, { label: `segment=${startSec}` });
     return result || [];
   }
 
