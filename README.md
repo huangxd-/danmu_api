@@ -211,6 +211,7 @@ LogVar 弹幕 API 服务器
 
    > Forward 构建使用专用 Widget HTTP 适配器，共享 URL、查询参数和响应工具，不再带入服务端 HTTP 实现及 `pako`。GET/POST 原样透传宿主选项（包括编码、Base64/zlib 和重定向）；B 站搜索前缀检查在 Widget 完整下载后执行，不依赖 Node 流。所有现有源、OpenCC 简繁转换词典和爱奇艺 Brotli 解压均保留。
    > 默认 `npm run build-forward-widget` 输出 UTF-8 压缩发布版，保留全局入口、元数据和业务日志，但会压缩代码并移除 `console` / `debugger`，不保留函数名和类名；`npm run build-forward-widget:debug` 输出可读且带脱敏回传的 debug 版。两版使用相同依赖裁剪，安装时仍只需对应的单个 `.js` 文件。构建打印最终字节数，并生成旁置 `.js.meta.json`（依赖图及 `finalBytes`，无需安装）；发布版超过 1,000,000 字节或包含外部模块导入时构建失败。此次基准由 1,503,801 字节缩至约 95 万字节（本次构建 946,989 字节），后续以实际构建输出为准。
+   > 发布版由 GitHub Actions 在 `main` 更新后自动构建并上传到分发 Gist，Forward 中直接用此地址安装/更新：`https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/logvar-danmu.js`
 
    > 运行结束后，`SUMMARY` 计数下方会分别列出成功源（PASS）、失败源（FAIL）和跳过源（SKIP），各组保持源选择顺序；空组显示“无”，无需回翻并行日志查找结果。
 
@@ -291,6 +292,8 @@ npm run build-loon-plugin:no-ui      # 不含管理 UI，体积更小，API 不�
 npm run build-loon-plugin:debug      # 未压缩版，便于排查
 node build-loon-plugin.js --script-url <脚本托管地址>   # 插件壳子引用远程脚本（自动更新）
 ```
+
+发布版由 GitHub Actions 在 `main` 更新后自动构建并上传到分发 Gist，Loon 中直接用此地址添加插件（壳子内引用同 Gist 的脚本，更新后自动拉取新版）：`https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/danmu-loon.plugin`
 
 插件参数：`token`（API 路径 token，强烈建议改掉默认值）、`adminToken`（管理 UI 与配置写入所需，留空则管理功能不可用）、`sources`（启用源，留空与 Docker 一致、默认 `douban,360,renren,hanjutv` 4 源；想多开在参数或管理 UI 里加，vod/custom/tmdb 还需另行配置上游或密钥）。管理 UI 在 `http://danmu.loon/<adminToken>/admin`（根路径亦可）；健康检查 `GET /ping`。收藏定时刷新由插件内每 6 小时的 cron 脚本执行到期项。
 
