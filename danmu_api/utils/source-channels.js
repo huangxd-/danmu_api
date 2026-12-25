@@ -133,13 +133,21 @@ export function isChannelResultValid(result) {
 
 export function parseChannelJson(response, label = '') {
   if (!response?.data) throw new Error(`${label} 上游响应为空`);
-  const payload = typeof response.data === 'string' ? JSON.parse(response.data) : response.data;
+  let payload = response.data;
+  if (typeof payload === 'string') {
+    try {
+      payload = JSON.parse(payload);
+    } catch {
+      throw new Error(`${label} 上游响应非 JSON`);
+    }
+  }
   if (!payload || typeof payload !== 'object') throw new Error(`${label} 上游响应非对象`);
   return payload;
 }
 
 export function assertChannelSuccess(payload, { label = '', allowedCodes = [0, '0'] } = {}) {
-  const code = payload.code ?? payload.ret;
+  const rawCode = payload.code ?? (Array.isArray(payload.ret) ? payload.ret[0] : payload.ret) ?? payload.status;
+  const code = typeof rawCode === 'string' ? rawCode.split('::')[0] : rawCode;
   if (code !== undefined && !allowedCodes.includes(code)) {
     throw new Error(`${label} 上游返回非预期 code=${code}${payload.msg ? ` msg=${payload.msg}` : ''}`);
   }

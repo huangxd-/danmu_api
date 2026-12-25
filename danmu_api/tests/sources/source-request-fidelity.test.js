@@ -467,10 +467,10 @@ test('mango 上游非预期 code/msg 与畸形响应均回退到 opbarrage 通�
     const target = String(url);
     calls.push(target);
     if (target.includes('pcweb.api.mgtv.com/video/info')) return mockResponse({ data: { info: { time: '00:01:30' } } });
-    if (target.includes('getctlbarrage')) return mockResponse({ code: 5000, msg: 'ctl unavailable' });
+    if (target.includes('getctlbarrage')) return mockResponse({ status: 5000, msg: 'ctl unavailable' });
     if (target.includes('galaxy.bz.mgtv.com/rdbarrage')) {
       rdbarrageCalls += 1;
-      return mockResponse(rdbarrageCalls === 1 ? { code: 5000, msg: 'rate limited' } : { status: 0, foo: 'bar' });
+      return mockResponse(rdbarrageCalls === 1 ? { status: 5000, msg: 'rate limited' } : { status: 0, foo: 'bar' });
     }
     if (target.includes('/cdn/opbarrage')) {
       return mockResponse({ data: { items: [{ timepoint: 1, content: 'OP弹幕' }] } });
@@ -489,19 +489,50 @@ test('mango 上游非预期 code/msg 与畸形响应均回退到 opbarrage 通�
   assert.ok(calls.filter(target => target.includes('rdbarrage')).length >= 2);
 });
 
-test('bilibili 创作中心分页按首屏 total 并发请求并保持顺序', async () => {
+async function waitUntil(predicate) {
+  for (let i = 0; i < 100; i += 1) {
+    if (predicate()) return;
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  throw new Error('waitUntil timed out');
+}
+
+test('bilibili 创作中心分页并发请求并在 total 缺失时按短页收尾', async () => {
   Globals.init({ SOURCE_CHANNELS: 'bilibili:creator', BILIBILI_COOKIE: 'SESSDATA=abc' });
   const calls = [];
-  let active = 0;
-  let maxActive = 0;
+  const release = [];
   const fetchImpl = async (url) => {
     const pn = Number(new URL(url).searchParams.get('pn'));
     calls.push(pn);
-    active += 1;
-    maxActive = Math.max(maxActive, active);
-    await new Promise(resolve => setTimeout(resolve, 5));
-    active -= 1;
-    if (pn === 3) return mockResponse({ code: -412, msg: 'risk control' });
+    if (pn <= 3) await new Promise(resolve => release.push(resolve));
+    return mockResponse({
+      code: 0,
+      data: {
+        page: { total: 0 },
+        result: pn < 3
+          ? Array.from({ length: 50 }, (_, i) => ({ id: pn * 100 + i, msg: `p${pn}-${i}`, progress: i }))
+          : [{ id: 301, msg: 'p3-0', progress: 0 }],
+      },
+    });
+  };
+  const promise = withMockFetch(fetchImpl, () => new BilibiliSource().fetchCreatorDanmu('12345'));
+  await waitUntil(() => calls.includes(1));
+  release[0]();
+  await waitUntil(() => calls.includes(3));
+  assert.ok(release.length >= 3, '第 2、3 页应同时发起');
+  release[1]();
+  release[2]();
+  const items = await promise;
+  assert.equal(items.length, 101);
+  assert.equal(items[0].content, 'p1-0');
+  assert.equal(items[100].content, 'p3-0');
+});
+
+test('bilibili 创作中心后续分页业务错误触发通道异常，网络错误仅跳过该页', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'bilibili:creator', BILIBILI_COOKIE: 'SESSDATA=abc' });
+  const makeFetch = (page3) => async (url) => {
+    const pn = Number(new URL(url).searchParams.get('pn'));
+    if (pn === 3) return await page3(pn);
     return mockResponse({
       code: 0,
       data: {
@@ -510,20 +541,25 @@ test('bilibili 创作中心分页按首屏 total 并发请求并保持顺序', a
       },
     });
   };
-  const items = await withMockFetch(fetchImpl, () => new BilibiliSource().fetchCreatorDanmu('12345'));
-  assert.ok(maxActive >= 2, '分页应并发发起');
-  assert.equal(calls.length, 4);
+  await assert.rejects(
+    () => withMockFetch(makeFetch(async () => mockResponse({ code: -412, msg: 'risk control' })), () =>
+      new BilibiliSource().fetchCreatorDanmu('12345')),
+    /非预期 code=-412/
+  );
+  const items = await withMockFetch(makeFetch(async () => { throw new Error('ECONNRESET'); }), () =>
+    new BilibiliSource().fetchCreatorDanmu('12345'));
   assert.equal(items.length, 150);
-  assert.equal(items[0].content, 'p1-0');
-  assert.equal(items[49].content, 'p1-49');
-  assert.equal(items[50].content, 'p2-0');
-  assert.equal(items[100].content, 'p4-0');
+  assert.ok(!items.some(item => item.content.startsWith('p3-')));
 });
 
 test('youku CDN 令牌失效语义仅覆盖鉴权错误与缺失 listUrl', () => {
   assert.equal(isYoukuCdnTokenError(new Error('HTTP error! status: 401')), true);
   assert.equal(isYoukuCdnTokenError(new Error('HTTP error! status: 403')), true);
   assert.equal(isYoukuCdnTokenError(new Error('refreshAccessToken 未返回 listUrl')), true);
+  const businessError = new Error('[youku] refreshAccessToken 上游返回非预期 code=-1');
+  businessError.isYoukuCdnTokenFailure = true;
+  assert.equal(isYoukuCdnTokenError(businessError), true);
+  assert.equal(isYoukuCdnTokenError(Object.assign(new Error('auth'), { statusCode: 401 })), true);
   assert.equal(isYoukuCdnTokenError(new Error('HTTP error! status: 503')), false);
   assert.equal(isYoukuCdnTokenError(new Error('ECONNRESET')), false);
 });

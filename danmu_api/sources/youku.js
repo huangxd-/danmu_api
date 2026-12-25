@@ -115,11 +115,16 @@ function youkuBuildMtopRequest(ctx, mat, channel) {
   return { url: `${ctx.api_danmaku}?${buildQueryString(params)}`, data };
 }
 
-export function isYoukuCdnTokenError(error) {
-  const status = error?.status ?? error?.response?.status;
+export function isYoukuCdnAuthError(error) {
+  const status = error?.status ?? error?.statusCode ?? error?.response?.status;
   const message = String(error?.message || error || '');
   return status === 401 || status === 403
-    || /HTTP error! status: (401|403)\b/.test(message)
+    || /HTTP error! status: (401|403)\b/.test(message);
+}
+
+export function isYoukuCdnTokenError(error) {
+  const message = String(error?.message || error || '');
+  return isYoukuCdnAuthError(error) || error?.isYoukuCdnTokenFailure === true
     || /未返回 listUrl|token.*expired|invalid.*token/i.test(message);
 }
 
@@ -152,8 +157,14 @@ async function youkuFetchCdnListUrl(ctx) {
         allow_redirects: false,
         retries: 1,
       });
-      const payload = parseChannelJson(res, '[youku] refreshAccessToken');
-      assertChannelSuccess(payload, { label: '[youku] refreshAccessToken' });
+      let payload;
+      try {
+        payload = parseChannelJson(res, '[youku] refreshAccessToken');
+        assertChannelSuccess(payload, { label: '[youku] refreshAccessToken' });
+      } catch (error) {
+        error.isYoukuCdnTokenFailure = true;
+        throw error;
+      }
       const rawResult = payload.data?.result;
       const result = typeof rawResult === "string" ? JSON.parse(rawResult) : rawResult;
       const listUrl = result?.listUrl || result?.data?.listUrl;
@@ -162,7 +173,11 @@ async function youkuFetchCdnListUrl(ctx) {
       return listUrl;
     })().catch(error => {
       if (isYoukuCdnTokenError(error)) ctx.cdnUnavailable = true;
-      else ctx.cdnRetryAfter = Date.now() + 5_000;
+      else {
+        const failures = ctx.cdnRetryFailures || 0;
+        ctx.cdnRetryFailures = failures + 1;
+        ctx.cdnRetryAfter = Date.now() + Math.min(5_000 * 2 ** failures, 30_000);
+      }
       throw error;
     }).finally(() => { ctx.listUrlPromise = null; });
   }
@@ -222,7 +237,15 @@ async function youkuRequestCdnMat(ctx, mat) {
     retries: 1,
   });
   let listUrl = await youkuFetchCdnListUrl(ctx);
-  let response = await request(listUrl);
+  let response;
+  try {
+    response = await request(listUrl);
+  } catch (error) {
+    if (!isYoukuCdnAuthError(error)) throw error;
+    ctx.listUrl = '';
+    listUrl = await youkuFetchCdnListUrl(ctx);
+    response = await request(listUrl);
+  }
   if (response?.status === 401 || response?.status === 403 || /token.*expired|invalid.*token/i.test(JSON.stringify(response?.data || ''))) {
     ctx.listUrl = '';
     listUrl = await youkuFetchCdnListUrl(ctx);

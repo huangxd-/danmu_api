@@ -6,6 +6,8 @@ import {
   parseSourceChannels,
   resolveSourceChannels,
   runChannelFallback,
+  parseChannelJson,
+  assertChannelSuccess,
 } from '../../utils/source-channels.js';
 
 test('parseSourceChannels 解析多源通道并忽略空项', () => {
@@ -92,4 +94,22 @@ test('Forward 运行时跳过 iqiyi z 通道（无 zlib 解压能力）', () => 
     if (previous === undefined) delete globalThis.__FORWARD_WIDGET__;
     else globalThis.__FORWARD_WIDGET__ = previous;
   }
+});
+
+test('parseChannelJson 解析字符串 JSON 并为畸形响应保留通道标签', () => {
+  assert.deepEqual(parseChannelJson({ data: '{"code":0,"data":[]}' }, '[test]'), { code: 0, data: [] });
+  assert.throws(() => parseChannelJson({ data: '' }, '[test]'), /\[test\] 上游响应为空/);
+  assert.throws(() => parseChannelJson({ data: '{bad' }, '[test]'), /\[test\] 上游响应非 JSON/);
+  assert.throws(() => parseChannelJson({ data: 123 }, '[test]'), /\[test\] 上游响应非对象/);
+});
+
+test('assertChannelSuccess 识别 code、mtop ret 数组与 mango status', () => {
+  assert.doesNotThrow(() => assertChannelSuccess({ code: 0, data: { items: [] } }, { label: '[test]' }));
+  assert.doesNotThrow(() => assertChannelSuccess({ ret: ['0'], data: {} }, { label: '[test]' }));
+  assert.doesNotThrow(() => assertChannelSuccess({ ret: ['0::success'], data: {} }, { label: '[test]' }));
+  assert.doesNotThrow(() => assertChannelSuccess({ status: 0, data: { items: [] } }, { label: '[test]' }));
+  assert.doesNotThrow(() => assertChannelSuccess({ code: 1, data: { list: [] } }, { label: '[test]', allowedCodes: [1] }));
+  assert.throws(() => assertChannelSuccess({ ret: ['-1'], msg: 'fail' }, { label: '[test]' }), /非预期 code=-1 msg=fail/);
+  assert.throws(() => assertChannelSuccess({ status: 5000, msg: 'rate limited', data: { items: [] } }, { label: '[test]' }), /非预期 code=5000/);
+  assert.throws(() => assertChannelSuccess({ msg: 'service unavailable' }, { label: '[test]' }), /非预期 msg=service unavailable/);
 });

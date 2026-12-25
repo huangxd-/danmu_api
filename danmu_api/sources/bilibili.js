@@ -1391,7 +1391,7 @@ export default class BilibiliSource extends BaseSource {
   async fetchCreatorDanmu(cid) {
     const pageSize = 50;
     const maxPages = 200;
-    const concurrency = 4;
+    const concurrency = 2;
     const fetchPage = async (pn) => {
       const params = new URLSearchParams({
         oid: String(cid),
@@ -1403,37 +1403,56 @@ export default class BilibiliSource extends BaseSource {
         ps: String(pageSize),
         cp_filter: 'false',
       });
-      const res = await httpGet(`${BILIBILI_CREATOR_API}?${params}`, {
-        headers: {
-          "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
-          "Origin": BILIBILI_CREATOR_ORIGIN,
-          "Referer": `${BILIBILI_CREATOR_ORIGIN}/`,
-          "Cookie": globals.bilibliCookie || "",
-        },
-        retries: 1,
-      });
-      const payload = parseChannelJson(res, '[bilibili] creator');
-      assertChannelSuccess(payload, { label: '[bilibili] creator' });
-      if (!Array.isArray(payload?.data?.result)) {
-        throw new Error(`[bilibili] creator 分页 ${pn} 响应不符合结构`);
+      let res;
+      try {
+        res = await httpGet(`${BILIBILI_CREATOR_API}?${params}`, {
+          headers: {
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
+            "Origin": BILIBILI_CREATOR_ORIGIN,
+            "Referer": `${BILIBILI_CREATOR_ORIGIN}/`,
+            "Cookie": globals.bilibliCookie || "",
+          },
+          retries: 1,
+        });
+        const payload = parseChannelJson(res, '[bilibili] creator');
+        assertChannelSuccess(payload, { label: '[bilibili] creator' });
+        if (!Array.isArray(payload?.data?.result)) {
+          throw new Error(`[bilibili] creator 分页 ${pn} 响应不符合结构`);
+        }
+        return { pn, payload };
+      } catch (error) {
+        const message = String(error?.message || error);
+        if (/HTTP error! status: (401|403)\b/.test(message) || /非预期 code=|响应不符合结构|上游响应/.test(message)) {
+          error.isCreatorBusinessError = true;
+        }
+        throw error;
       }
-      return { pn, payload };
     };
 
     const first = await fetchPage(1);
+    const firstCount = first.payload.data.result.length;
     const total = Number(first.payload.data?.page?.total) || 0;
-    const totalPages = first.payload.data.result.length < pageSize
+    const totalPages = firstCount < pageSize
       ? 1
-      : Math.min(maxPages, Math.max(1, Math.ceil(total / pageSize)));
+      : total > firstCount
+        ? Math.min(maxPages, Math.ceil(total / pageSize))
+        : maxPages;
     const pages = [first];
     for (let start = 2; start <= totalPages; start += concurrency) {
       const batch = [];
       for (let pn = start; pn < Math.min(start + concurrency, totalPages + 1); pn += 1) batch.push(pn);
       const settled = await Promise.allSettled(batch.map(fetchPage));
+      let shortPage = false;
       for (const entry of settled) {
-        if (entry.status === 'fulfilled') pages.push(entry.value);
-        else log('warn', `[bilibili] creator 分页失败: ${entry.reason?.message || entry.reason}`);
+        if (entry.status === 'rejected') {
+          if (entry.reason?.isCreatorBusinessError) throw entry.reason;
+          log('warn', `[bilibili] creator 分页失败: ${entry.reason?.message || entry.reason}`);
+          continue;
+        }
+        pages.push(entry.value);
+        if (entry.value.payload.data.result.length < pageSize) shortPage = true;
       }
+      if (shortPage) break;
     }
     pages.sort((a, b) => a.pn - b.pn);
     const result = [];

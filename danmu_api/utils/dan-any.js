@@ -247,6 +247,7 @@ function estimateDanAnyCommentCount(input, options = {}) {
   if (Number.isFinite(explicitCount) && explicitCount >= 0) return Math.trunc(explicitCount);
   if (Array.isArray(input)) return input.length;
   if (input === null || input === undefined) return 0;
+  if (input instanceof Uint8Array) return null;
   if (typeof input !== 'object' && typeof input !== 'string') return null;
 
   let maxArrayLength = 0;
@@ -909,7 +910,14 @@ async function importSourceDanAnyLite(adapterId, input, options) {
 
 export async function assertDanAnyChannelConformity(adapterId, payload, { label = '' } = {}) {
   if (payload === null || payload === undefined) return null;
-  const parsed = await importSourceDanAny(adapterId, payload, {});
+  let parsed;
+  try {
+    parsed = await withDanAnyDirectCaptureSuppressed(() =>
+      importSourceDanAny(adapterId, payload, { mode: 'lite' })
+    );
+  } catch (error) {
+    throw new Error(`${label || adapterId} dan-any 未发现符合项: ${error?.message || error}`, { cause: error });
+  }
   if (parsed === null) return null;
   if (!Array.isArray(parsed) || parsed.length === 0) {
     throw new Error(`${label || adapterId} dan-any 未发现符合项`);

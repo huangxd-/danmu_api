@@ -136,7 +136,7 @@ function extractHongguoRegisterCookie(headers) {
   };
 }
 
-async function registerHongguoDevice(identity) {
+async function registerHongguoDevice(identity, deadline = Infinity) {
   const genTime = Date.now();
   const reqId = randomUuid();
   const header = {
@@ -176,6 +176,7 @@ async function registerHongguoDevice(identity) {
   };
   const payload = JSON.stringify({ magic_tag: "ss_app_log", header, _gen_time: genTime });
   for (const host of HONGGUO_REGISTER_HOSTS) {
+    if (Date.now() >= deadline) break;
     try {
       const url = `https://${host}/service/2/device_register/?req_id=${reqId}&_rticket=${genTime}`;
       const res = await hongguoNodeHttp.post(url, payload, {
@@ -186,7 +187,7 @@ async function registerHongguoDevice(identity) {
           "x-vc-bdturing-sdk-version": "4.0.3.cn",
           "x-ss-stub": md5(stringToUtf8Bytes(payload)).toUpperCase(),
         },
-        timeout: 4000,
+        timeout: Math.max(1, Math.min(4000, deadline - Date.now())),
       });
       const data = typeof res?.data === "string" ? JSON.parse(res.data) : res?.data;
       const deviceId = String(data?.device_id_str || data?.device_id || "");
@@ -212,13 +213,18 @@ async function registerHongguoDevice(identity) {
 let hongguoRegisterCooldownUntil = 0;
 let hongguoRegisterFailures = 0;
 
-async function ensureHongguoRegistered() {
+export function resetHongguoRegisterCooldown() {
+  hongguoRegisterCooldownUntil = 0;
+  hongguoRegisterFailures = 0;
+}
+
+async function ensureHongguoRegistered(deadline = Infinity) {
   const identity = getHongguoIdentity();
   await deviceIdentityReady("hongguo");
   if (identity.registered && identity.ttreq) return identity;
-  if (Date.now() < hongguoRegisterCooldownUntil) return null;
+  if (Date.now() < hongguoRegisterCooldownUntil || Date.now() >= deadline) return null;
   if (!hongguoRegisterPromise) {
-    hongguoRegisterPromise = registerHongguoDevice(identity)
+    hongguoRegisterPromise = registerHongguoDevice(identity, deadline)
       .then(result => {
         if (result) {
           hongguoRegisterFailures = 0;
@@ -1487,7 +1493,7 @@ export default class HongguoSource extends BaseSource {
     // 跨主机总预算：注册、换身份重试都计入同一预算，避免串行叠加超时
     const deadline = Date.now() + HONGGUO_API_TOTAL_TIMEOUT_MS;
     let activeReadingIdentity = isSearchPath
-      ? await ensureHongguoRegistered()
+      ? await ensureHongguoRegistered(deadline)
       : null;
     let activeReadingCookie = hongguoReadingCookie(activeReadingIdentity);
     const payload = body == null ? null : JSON.stringify(body);
@@ -1554,6 +1560,7 @@ export default class HongguoSource extends BaseSource {
               url = this.buildUrl(path, extraQuery, apiHost);
               Object.assign(headers, signHongguoRequest(url, { headers }));
             }
+            if (Date.now() >= deadline) break;
             response = await hongguoTransportRequest(method, url, {
               headers,
               body: method === "GET" ? null : payload,
@@ -1577,6 +1584,10 @@ export default class HongguoSource extends BaseSource {
             throw error;
           }
           if (error && error.rotateDevice) {
+            if (isSearchPath && Date.now() < hongguoRegisterCooldownUntil) {
+              noteHongguoRiskControl();
+              throw error;
+            }
             if (!rotated) {
               rotated = true;
               rotateAndRetry = true;
@@ -1584,7 +1595,7 @@ export default class HongguoSource extends BaseSource {
               rotateDeviceIdentity("hongguo");
               await deviceIdentityReady("hongguo");
               if (isSearchPath) {
-                activeReadingIdentity = await ensureHongguoRegistered();
+                activeReadingIdentity = await ensureHongguoRegistered(deadline);
                 activeReadingCookie = hongguoReadingCookie(activeReadingIdentity);
               }
               log("warn", `[Hongguo] 设备身份 ${oldId} 不可用，已换新身份重试一次: ${message}`);
@@ -1603,6 +1614,11 @@ export default class HongguoSource extends BaseSource {
       }
       if (rotateAndRetry) continue;
       break;
+    }
+    if (failures.length === 0 && Date.now() >= deadline) {
+      const timeoutError = new Error(`红果请求超时，总预算 ${HONGGUO_API_TOTAL_TIMEOUT_MS}ms 已用尽`);
+      timeoutError.name = "HongguoTimeoutError";
+      throw timeoutError;
     }
     const details = failures.map(({ host, message }) => `${host}: ${message}`).join(" | ");
     const requestError = new Error(`红果请求失败，${failures.length} 条线路均不可用: ${details}`);

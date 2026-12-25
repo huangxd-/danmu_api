@@ -1869,6 +1869,7 @@ test('hongguo signed API requests use an 8s per-host timeout within a 20s total 
 
 test('hongguo search registers device and sends install_id/ttreq cookie with light-sign headers', async t => {
   const { resetDeviceIdentity } = await import('../../utils/device-identity-util.js');
+  const { resetHongguoRegisterCooldown } = await import('../../sources/hongguo.js');
   const { mockPublicDns, withMockFetch, mockJsonResponse } = await import('../helpers/context.js');
   mockPublicDns(t);
   const { mkdtempSync, rmSync } = await import('node:fs');
@@ -1877,9 +1878,11 @@ test('hongguo search registers device and sends install_id/ttreq cookie with lig
   const dir = mkdtempSync(join(tmpdir(), 'hongguo-identity-'));
   process.env.HONGGUO_DEVICE_FILE = join(dir, 'identity.json');
   resetDeviceIdentity('hongguo');
+  resetHongguoRegisterCooldown();
   t.after(() => {
     delete process.env.HONGGUO_DEVICE_FILE;
     resetDeviceIdentity('hongguo');
+    resetHongguoRegisterCooldown();
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -1916,6 +1919,7 @@ test('hongguo search registers device and sends install_id/ttreq cookie with lig
 
 test('hongguo device registration failure enters cooldown instead of repeating on every request', async t => {
   const { resetDeviceIdentity } = await import('../../utils/device-identity-util.js');
+  const { resetHongguoRegisterCooldown } = await import('../../sources/hongguo.js');
   const { mockPublicDns, withMockFetch, mockJsonResponse } = await import('../helpers/context.js');
   mockPublicDns(t);
   const { mkdtempSync, rmSync } = await import('node:fs');
@@ -1924,9 +1928,11 @@ test('hongguo device registration failure enters cooldown instead of repeating o
   const dir = mkdtempSync(join(tmpdir(), 'hongguo-identity-'));
   process.env.HONGGUO_DEVICE_FILE = join(dir, 'identity.json');
   resetDeviceIdentity('hongguo');
+  resetHongguoRegisterCooldown();
   t.after(() => {
     delete process.env.HONGGUO_DEVICE_FILE;
     resetDeviceIdentity('hongguo');
+    resetHongguoRegisterCooldown();
     rmSync(dir, { recursive: true, force: true });
   });
 
