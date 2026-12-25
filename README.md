@@ -281,6 +281,35 @@ GET http://127.0.0.1:9321/87654321/api/logs
 
 服务端不会保存 trace session，也不提供回放接口。正式 bundle 不包含日志回传代码；Cookie、token 和 API key 会在上传前脱敏。日志回传失败不会影响弹幕主流程。
 
+## Loon 插件（iOS）
+
+与 Forward 相同路线：`build-loon-plugin.js` 用 esbuild 直接打包原代码，构建期把 HTTP、持久化、handler 等模块替换为 `loon/` 下的 Loon 版实现，生成可在 Loon 中运行的插件。假域名 `danmu.loon` 的请求被脚本拦截，调用方把代理指向 iPhone 的 Loon 代理（需开启网络共享与 MITM 选项）后访问 `http://danmu.loon/<token>/` 即可，SenPlayer 等播放器同理。
+
+```bash
+npm run build-loon-plugin            # dist/danmu-loon.js + dist/danmu-loon.plugin
+npm run build-loon-plugin:no-ui      # 不含管理 UI，体积更小，API 不受影响
+npm run build-loon-plugin:debug      # 未压缩版，便于排查
+node build-loon-plugin.js --script-url <脚本托管地址>   # 插件壳子引用远程脚本（自动更新）
+```
+
+插件参数：`token`（API 路径 token，强烈建议改掉默认值）、`adminToken`（管理 UI 与配置写入所需，留空则管理功能不可用）、`sources`（启用源，留空与 Docker 一致、默认 `douban,360,renren,hanjutv` 4 源；想多开在参数或管理 UI 里加，vod/custom/tmdb 还需另行配置上游或密钥）。管理 UI 在 `http://danmu.loon/<adminToken>/admin`（根路径亦可）；健康检查 `GET /ping`。收藏定时刷新由插件内每 6 小时的 cron 脚本执行到期项。
+
+使用方式：Loon 侧需开启 MITM（插件已声明 hostname `danmu.loon`）与脚本开关。本机播放器 API 地址填 `http://danmu.loon/<token>`（http 非 https，假域名无证书）。其他设备（局域网或 Tailscale）需先在 Loon 开启网络共享及共享里的 MITM 选项，设备把 HTTP 代理指向 iPhone 的局域网/Tailscale IP:7222 后访问同一地址；建议用 PAC 只把 `danmu.loon` 导向手机、其余直连，避免全部流量绕手机。手机需在线且 Loon 运行，锁屏久了脚本可能被系统回收、偶发几秒无响应。
+
+保留：全部源、search/match/bangumi/comment/segmentcomment/fongmi/extcomment、ASS/XML/JSON 及 dan-any Lite 文本格式、多源合并与合并规则、简繁转换、偏移、标题映射、Cookie 配置与 B 站扫码、收藏与定时刷新、本地弹幕（上传/列表/删除）、AI 验证、管理 UI 改配置（落 `$persistentStore` 即时生效，无需部署）、请求记录与接口追踪（容量内）。
+
+裁剪（Loon 脚本环境无文件系统与长驻进程）：Redis/Upstash/本地 Redis 与多实例共享、部署运维、Bangumi-Data 数据集、dan-any Full（WASM）与二进制导出格式（`bili.pb` 等，请求时明确报错不回退 JSON）、实时日志推送、代理服务、SSRF 的 DNS 解析与 IP 固定、服务端限流/IP 黑名单、gzip/zlib/brotli 压缩的本地弹幕文件解析。
+
+search/match 软截止（Loon 版专属，管理 UI 源配置里可改）：search 总预算 `LOON_SEARCH_BUDGET_MS` 默认 15000、match 总预算 `LOON_MATCH_BUDGET_MS` 默认 20000、单源 search 截止 `LOON_SOURCE_SEARCH_TIMEOUT_MS` 默认 8000、单源分集处理截止 `LOON_SOURCE_HANDLE_TIMEOUT_MS` 默认 7000。超预算的慢源被舍弃、快源结果先交卷（可能漏慢源同名结果，如 dandan/maiduidui 在部分网络下会被舍弃）；预算内 HTTP 不重试、单次超时压到剩余预算。搜索/弹幕缓存默认与 Docker 一致为 3 分钟（`SEARCH_CACHE_MINUTES`/`COMMENT_CACHE_MINUTES` 可改）并跨脚本调用落 `$persistentStore`，热搜直接命中；有源被舍弃时新缓存有效期最多压到约 5 分钟。单次调用可用 `?loon_sources=bilibili,tencent` 临时覆盖启用源（单源排查用）；`GET /<token>/api/debug/loon-http-log` 返回上一请求的脱敏 HTTP 诊断与单源截止事件。
+
+降级与已知限制：
+
+- 持久化全部走 `$persistentStore` 并设有容量上限（收藏、缓存、本地弹幕等），超限时裁剪最旧数据或明确报错；官方未公布总容量上限。
+- `$httpClient` 只回已解码文本：GBK 等编码无法还原（如搜狐标题可能出现替换字符）；二进制请求体（如上传 `.pb` 本地弹幕）可能被宿主解码损坏。
+- `allow_redirects=false` 依赖宿主的 `auto-redirect` 选项，截 Location 的源（优酷、B 站短链、NipaPlay）需真机验证；B 站扫码的 Set-Cookie 捕获同样依赖宿主回传的响应头。
+- 取消信号只能让等待方提前放弃，底层请求仍会跑完；后台任务（落盘、AI 验证）只做有界等待，超时部分可能随脚本结束丢失。
+- 带 UI 构建约 1.9MB、无 UI 约 1.3MB，真机解析耗时与内存需实测；大弹幕响应经代理/Tailscale 传输可能较慢。
+
 ## 使用 Docker 运行
 1. **构建 Docker 镜像**：
    ```bash
@@ -546,6 +575,10 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 | VOD_SERVERS      | 【可选】VOD服务器列表，默认为空；未配置时跳过VOD查询，不发送采集请求，即使`SOURCE_ORDER`包含`vod`也不会访问任何默认站点。支持多个服务器并发查询，格式：`名称@URL,名称@URL,...`。格式示例：`自定义源@https://example.com`（仅占位，不是可用采集服务）；使用时需填写自行确认有效的上游，并在`SOURCE_ORDER`中添加`vod`       |
 | VOD_RETURN_MODE      | 【可选】VOD返回模式，可选值：`all`（返回所有站点结果）、`fastest`（只返回最快的站点结果），默认为`fastest`。当配置多个VOD站点时，`all`模式会返回所有站点的结果（结果较多），`fastest`模式只返回首先响应成功的站点结果（结果较少，避免重复）       |
 | VOD_REQUEST_TIMEOUT      | 【可选】VOD服务器单个请求超时时间（毫秒），防止慢速或失效的采集站阻塞搜索，默认为`10000`（10秒），建议值：`5000-15000`。由于`fastest`模式只返回最快响应的站点，可以设置较大的超时时间给慢速站点更多机会       |
+| LOON_SEARCH_BUDGET_MS | 【可选】Loon 插件 search 总预算（毫秒），默认`15000`，超预算舍弃慢源提前交卷（仅 Loon 版生效） |
+| LOON_MATCH_BUDGET_MS | 【可选】Loon 插件 match 总预算（毫秒），默认`20000`，超预算舍弃慢源提前交卷（仅 Loon 版生效） |
+| LOON_SOURCE_SEARCH_TIMEOUT_MS | 【可选】Loon 插件单源 search 软截止（毫秒），默认`8000`（仅 Loon 版生效） |
+| LOON_SOURCE_HANDLE_TIMEOUT_MS | 【可选】Loon 插件单源分集处理软截止（毫秒），默认`7000`（仅 Loon 版生效） |
 | BILIBILI_COOKIE      | 【可选】b站cookie（填入后能抓取完整弹幕和启用港澳台App接口），如 `buvid3=E2BCA ... eao6; theme-avatar-tip-show=SHOWED`，请自行通过浏览器或抓包工具抓取，热心网友测试后，弹幕获取实际最少只需取 `SESSDATA=xxxx` 字段，但如果需要使用港澳台区域稳定的App搜索接口还需要`bili_jct=xxxx`或`access_key=xxxx` 字段，不知道怎么获取cookie的，可以从工具 [cookie-butler](https://cookie-butler.do-u.me) 获取    |
 | DOUBAN_COOKIE      | 【可选】豆瓣cookie，用于豆瓣相关接口请求，配置后可降低豆瓣接口风控影响，提升搜索/详情获取的稳定性。填写浏览器中已登录豆瓣后的完整 Cookie 字符串即可，格式示例：`bid=xxxx; ll="118282"; ...`。如遇到豆瓣搜索不稳定、返回异常或频繁验证，建议优先补充该变量       |
 | YOUKU_CONCURRENCY    | 【可选】youku弹幕请求并发数，用于加快youku弹幕请求速度，不填默认为`8`，最高`16`       |

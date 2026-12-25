@@ -54,11 +54,10 @@ export default class IqiyiSource extends BaseSource {
       };
 
       // 手动构建 URL（httpGet 不支持 params 选项）
-      const queryString = buildQueryString(params);
-      const url = `https://mesh.if.iqiyi.com/portal/lw/search/homePageV3?${queryString}`;
+      const buildUrl = deviceId => `https://mesh.if.iqiyi.com/portal/lw/search/homePageV3?${buildQueryString({ ...params, u: deviceId })}`;
 
-      const doSearch = async (bypassCache = false) => {
-        const resp = await httpGet(url, {
+      const doSearch = async (bypassCache = false, deviceId = params.u) => {
+        const resp = await httpGet(buildUrl(deviceId), {
           headers: {
             'accept': '*/*',
             'origin': 'https://www.iqiyi.com',
@@ -71,14 +70,38 @@ export default class IqiyiSource extends BaseSource {
         return typeof resp.data === "string" ? JSON.parse(resp.data) : resp.data;
       };
 
-      // 搜索接口风控时延迟重试，最多重试三次
+      // 搜索接口风控时延迟重试，最多重试三次。
+      // 软风控形态（真机实测）：code=-2「建议缩短搜索词」，或只回 t108
+      // 短视频推荐流、无剧集卡片（101/102/103/112）；同参数在其他出口正常，
+      // 疑与固定设备标识 u 被限流有关，降级时换随机 u 立即重试。
+      const hasAlbumCard = payload => Array.isArray(payload?.data?.templates)
+        && payload.data.templates.some(template => template
+          && [101, 102, 103, 112].includes(template.template)
+          && (template.albumInfo || template.intentAlbumInfos?.length));
+      // 只认实测过的推荐流形态：templates 全部为 t108 短视频卡且数量较多；
+      // 合法无结果/人物卡等其他无剧集卡形态不触发重试，避免无谓放大请求
+      const isDegraded = payload => payload?.code === "-2"
+        || (Array.isArray(payload?.data?.templates) && payload.data.templates.length >= 5
+          && payload.data.templates.every(template => template?.template === 108)
+          && !hasAlbumCard(payload));
+      const randomDeviceId = () => Array.from({ length: 32 },
+        () => '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('');
       const MAX_RETRIES = 3;
+      let degradedRetries = 0;
       let data = await doSearch();
-      for (let attempt = 0; attempt < MAX_RETRIES && (!data || data.code === "-1"); attempt++) {
+      for (let attempt = 0; attempt < MAX_RETRIES && (!data || data.code === "-1" || isDegraded(data)); attempt++) {
+        if (data && isDegraded(data)) {
+          // 软风控只换标识重试一次：仍降级说明与标识无关或确无结果，不再放大
+          if (degradedRetries >= 1) break;
+          degradedRetries++;
+          log("info", `[iqiyi] 搜索软风控降级 (code=${data.code ?? 'feed-only'})，换设备标识重试 (${attempt + 1}/${MAX_RETRIES})`);
+          data = await doSearch(true, randomDeviceId());
+          continue;
+        }
         const reason = !data ? "搜索响应为空" : `搜索接口风控 (code=${data.code})`;
         log("info", `[iqiyi] ${reason}，等待 3 秒后重试 (${attempt + 1}/${MAX_RETRIES})`);
         await new Promise(r => setTimeout(r, 3000));
-        data = await doSearch(true);
+        data = await doSearch(true, randomDeviceId());
       }
 
       if (!data) {
@@ -103,6 +126,7 @@ export default class IqiyiSource extends BaseSource {
       const templates = data.data.templates;
 
       for (const template of templates) {
+        if (!template) continue;
         let albumsToProcess = [];
 
         // 优先处理意图卡片 (template 112)
@@ -125,6 +149,18 @@ export default class IqiyiSource extends BaseSource {
       }
 
       log("info", `[iqiyi] 搜索找到 ${results.length} 个有效结果`);
+      if (results.length === 0) {
+        // 0 结果诊断：区分上游未返回卡片、卡片类型未覆盖、过滤丢弃三种情况
+        const summary = templates.slice(0, 10).map(template => {
+          if (!template) return 'tnull';
+          const albums = template.intentAlbumInfos || (template.albumInfo ? [template.albumInfo] : []);
+          const albumText = albums.slice(0, 3)
+            .map(album => `${album?.title || '?'}|${album?.channel || ''}|${album?.btnText || ''}`)
+            .join(';');
+          return `t${template.template}${albumText ? `(${albumText})` : ''}`;
+        }).join(' ');
+        log("info", `[iqiyi] 搜索0结果诊断 templates=${templates.length} ${summary}`);
+      }
       return results;
 
     } catch (error) {

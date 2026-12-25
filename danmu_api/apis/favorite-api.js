@@ -205,16 +205,17 @@ export function handleFavoriteList() {
     favoriteSupportMessage: favoriteSupported
       ? ''
       : '当前云部署未配置 Redis，收藏功能不可用。请配置 UPSTASH_REDIS_REST_URL 和 UPSTASH_REDIS_REST_TOKEN 后重新部署。',
-    scheduledRefreshSupported: globals.deployPlatform === 'node',
+    // Loon 插件由 cron 脚本跑到期刷新，与 Node 的进程内定时器等价
+    scheduledRefreshSupported: globals.deployPlatform === 'node' || globals.deployPlatform === 'loon',
     favorites
   });
 }
 
 export async function handleFavoriteSchedule(req) {
   const scheduleStartedAt = Date.now();
-  if (globals.deployPlatform !== 'node') {
-    traceStep('收藏·定时刷新', scheduleStartedAt, { status: 'skip', reason: '定时刷新仅支持 Node/Docker 部署' });
-    return jsonResponse({ success: false, message: '定时刷新仅支持 Node/Docker 部署' }, 501);
+  if (globals.deployPlatform !== 'node' && globals.deployPlatform !== 'loon') {
+    traceStep('收藏·定时刷新', scheduleStartedAt, { status: 'skip', reason: '定时刷新仅支持 Node/Docker 或 Loon 插件部署' });
+    return jsonResponse({ success: false, message: '定时刷新仅支持 Node/Docker 或 Loon 插件部署' }, 501);
   }
 
   try {

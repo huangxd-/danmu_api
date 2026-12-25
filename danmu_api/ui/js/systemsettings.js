@@ -440,13 +440,13 @@ function confirmDeploySystem() {
                 const deployPlatform = config.envs.deployPlatform || 'node';
                 addLog(\`检测到部署平台: \${deployPlatform}\`, 'info');
 
-                if (deployPlatform.toLowerCase() === 'node') {
-                    // Node部署不需要重新部署
+                if (['node', 'loon'].includes(deployPlatform.toLowerCase())) {
+                    // Node / Loon 部署不需要重新部署（配置已即时生效）
                     setTimeout(() => {
                         hideLoading();
                         addLog('===== 部署完成 =====', 'success');
-                        addLog('Node部署模式，环境变量已生效', 'info');
-                        addLog('✅ Node部署模式 - 在Node部署模式下，环境变量修改后会自动生效，无需重新部署。系统已更新配置', 'success');
+                        addLog(deployPlatform + '部署模式，环境变量已生效', 'info');
+                        addLog('✅ ' + deployPlatform + '部署模式 - 环境变量修改后会自动生效，无需重新部署。系统已更新配置', 'success');
                     }, 150);
                 } else {  
                     // 调用真实的部署API
@@ -678,9 +678,10 @@ async function checkDeployPlatformConfig() {
         const config = await response.json();
         const deployPlatform = config.envs.deployPlatform || 'node';
         
-        // 如果是node部署平台，只需要检查ADMIN_TOKEN
-        if (deployPlatform.toLowerCase() === 'node') {
-            return { success: true, message: 'Node部署平台，仅需配置ADMIN_TOKEN' };
+        // node / loon 均为本地持久化（loon 落 $persistentStore 即时生效），
+        // 不走云部署平台 API，只需要检查ADMIN_TOKEN
+        if (['node', 'loon'].includes(deployPlatform.toLowerCase())) {
+            return { success: true, message: deployPlatform + '部署平台，仅需配置ADMIN_TOKEN' };
         }
         
         // 对于其他部署平台，收集所有缺失的环境变量
