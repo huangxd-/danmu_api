@@ -33,6 +33,8 @@ LogVar 弹幕 API 服务器
 - [功能](#功能)
 - [前置条件](#前置条件)
 - [本地运行](#本地运行)
+- [Forward/Rex 真机调试](#forwardrex-真机调试)
+- [Loon 插件](#loon-插件)
 - [使用 Docker 运行](#使用-docker-运行)
 - [Docker 一键启动 【推荐】](#docker-一键启动-推荐)
 - [部署到 Vercel 【推荐】](#部署到-vercel-推荐)
