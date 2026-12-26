@@ -156,10 +156,16 @@ function doneJson(status, data) {
 // waitUntil 任务有界等待：后台落盘/AI 验证不拖死响应，超时直接返回
 async function settleTasks(tasks, timeoutMs = 1000) {
   if (!tasks.length) return;
-  await Promise.race([
-    Promise.allSettled(tasks),
-    new Promise(resolve => setTimeout(resolve, timeoutMs)),
-  ]);
+  let timer;
+  try {
+    await Promise.race([
+      Promise.allSettled(tasks),
+      new Promise(resolve => { timer = setTimeout(resolve, timeoutMs); }),
+    ]);
+  } finally {
+    // 任务先完成时清掉超时定时器，避免脚本上下文被无谓拖住满 timeoutMs
+    clearTimeout(timer);
+  }
 }
 
 async function handleCron(env) {

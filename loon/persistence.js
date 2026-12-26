@@ -50,8 +50,11 @@ function snapshotValue(key) {
       // 只落未过期的条目；details 可能很大，超预算由 fitBudget 按旧到新裁
       const minutes = Number(globals.searchCacheMinutes) || 3;
       const cutoff = Date.now() - minutes * 60_000;
+      // Map 更新已有 key 不挪位置，插入序不等于新旧序：先按 timestamp
+      // 升序排，后面的 slice(-60) 与 fitBudget 裁剪才真是淘汰最旧
       const entries = [...(globals.searchCache instanceof Map ? globals.searchCache.entries() : [])]
-        .filter(([, entry]) => entry && Number.isFinite(entry.timestamp) && entry.timestamp >= cutoff);
+        .filter(([, entry]) => entry && Number.isFinite(entry.timestamp) && entry.timestamp >= cutoff)
+        .sort((a, b) => a[1].timestamp - b[1].timestamp);
       // 本次有源被软截止舍弃时结果可能不完整：把新条目有效期压到约 5 分钟，
       // 避免残缺结果被热缓存钉满整个缓存期（默认 3 分钟时本就更短、不生效）
       const incomplete = getSourceEvents().some(event => event.timedOut);
@@ -69,11 +72,22 @@ function snapshotValue(key) {
 }
 
 // 超预算时裁剪：数组保留最新（尾部），对象按插入序删最旧，数字原样。
+// searchCache 是 {sourceOrder, entries} 包装对象，通用对象裁剪会先删
+// sourceOrder 指纹，必须单独按条目 timestamp 从旧到新淘汰。
 function fitBudget(key, value) {
   const budget = BUDGETS[key] ?? 100_000;
   let raw = JSON.stringify(value);
   if (raw === undefined) return null;
   if (raw.length <= budget) return raw;
+  if (key === 'searchCache' && value && typeof value === 'object' && value.entries) {
+    let entries = Object.entries(value.entries)
+      .sort((a, b) => (a[1]?.timestamp || 0) - (b[1]?.timestamp || 0));
+    while (entries.length > 0 && raw.length > budget) {
+      entries = entries.slice(Math.max(1, Math.ceil(entries.length / 4)));
+      raw = JSON.stringify({ sourceOrder: value.sourceOrder, entries: Object.fromEntries(entries) });
+    }
+    return raw.length <= budget ? raw : null;
+  }
   if (Array.isArray(value)) {
     let list = value.slice();
     while (list.length > 0 && raw.length > budget) {
@@ -92,6 +106,60 @@ function fitBudget(key, value) {
     return raw.length <= budget ? raw : null;
   }
   return null;
+}
+
+// redis-util 的 set(key, value) 按值更新：调用方传的可能是 Map/数组/
+// 对象原值，也可能是 runPipeline SET 的 JSON 字符串。解析并写回 globals
+// 后再落盘，避免只保存 globals 旧值静默丢弃传入值。形态不符或解析
+// 失败时保持旧值不炸（与旧行为一致，落盘仍照常进行）。
+export function applySnapshotValue(key, value) {
+  if (value === undefined) return;
+  let parsed = value;
+  if (typeof value === 'string') {
+    try { parsed = JSON.parse(value); } catch { return; }
+  }
+  const isPlainObject = parsed && typeof parsed === 'object' && !Array.isArray(parsed) && !(parsed instanceof Map);
+  switch (key) {
+    case 'lastSelectMap':
+      if (parsed instanceof Map) globals.lastSelectMap = parsed;
+      else if (isPlainObject) globals.lastSelectMap = new Map(Object.entries(parsed));
+      break;
+    case 'favoritesCache':
+      if (parsed instanceof Map) loadFavorites(Object.fromEntries(parsed));
+      else if (isPlainObject) loadFavorites(parsed);
+      break;
+    case 'searchCache':
+      if (parsed instanceof Map) globals.searchCache = parsed;
+      else if (isPlainObject) {
+        const entries = parsed.entries && typeof parsed.entries === 'object'
+          ? parsed.entries : parsed;
+        globals.searchCache = new Map(Object.entries(entries)
+          .filter(([, entry]) => entry && Array.isArray(entry.results) && Number.isFinite(entry.timestamp)));
+      }
+      break;
+    case 'pipelineTraces':
+      if (Array.isArray(parsed)) replaceTraceRecords(parsed);
+      break;
+    case 'animes':
+    case 'episodeIds':
+    case 'reqRecords':
+      if (Array.isArray(parsed)) globals[key] = parsed;
+      break;
+    case 'logBuffer':
+      if (Array.isArray(parsed)) globals.logBuffer = parsed.slice(-200);
+      break;
+    case 'episodeNum':
+      // ID 水位只进不退，避免传入的旧值让新 ID 与已有映射冲突
+      if (Number.isSafeInteger(parsed) && parsed > 0) {
+        globals.episodeNum = Math.max(globals.episodeNum || 10001, parsed);
+      }
+      break;
+    case 'todayReqNum':
+      if (Number.isSafeInteger(parsed) && parsed >= 0) globals.todayReqNum = parsed;
+      break;
+    default:
+      if (key in BUDGETS) globals[key] = parsed;
+  }
 }
 
 export function saveSnapshotKeys(keys) {

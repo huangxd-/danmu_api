@@ -145,10 +145,13 @@ export function setEphemeral(key, value, ttlSeconds) {
   }
   if (value.length > MAX_EPHEMERAL_TOTAL_CHARS) return false;
 
+  // 先留旧值：索引写失败时回滚旧值，不能新值删了、旧值也已被覆盖
+  const oldValue = readRaw(`eph:${key}`);
   if (!writeRaw(`eph:${key}`, value)) return false;
   index[key] = { exp: Date.now() + ttl * 1000, size: value.length, at: Date.now() };
   if (!writeEphemeralIndex(index)) {
-    removeRaw(`eph:${key}`);
+    if (oldValue === null) removeRaw(`eph:${key}`);
+    else writeRaw(`eph:${key}`, oldValue);
     return false;
   }
   return true;

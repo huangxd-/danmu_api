@@ -44,7 +44,6 @@ const replacements = {
   'danmu_api/utils/bangumi-data-util.js': 'loon/stubs.js',
   'danmu_api/utils/dan-any.js': 'loon/dan-any.js',
   'danmu_api/utils/device-identity-util.js': 'loon/stubs.js',
-  'danmu_api/utils/proxy-server-util.js': 'loon/stubs.js',
   'danmu_api/configs/handlers/handler-factory.js': 'loon/stubs.js',
   // Forward 的 lite process 注入到原路径后，其 ./dan-any-lite-mapping.js 相对引用成立
   'danmu_api/utils/dan-any-process.js': { contents: liteProcessContent },
@@ -60,6 +59,30 @@ const nodeShims = {
   'node:crypto': 'loon/stubs.js',
 };
 
+// 替换按解析后的绝对路径匹配：无扩展名 import、./ 与 ../ 等不同写法、
+// 以仓库根为基准的 alias 写法都归一到同一绝对路径，不会静默漏替换。
+// 构建前校验替换表两端文件都存在，构建后校验每条替换都确实命中过，
+// 未命中直接构建失败（多半是上游改了 import 路径、替换表过期）。
+const replacementByAbsPath = new Map(
+  Object.entries(replacements).map(([key, value]) => [path.resolve(key), { key, value }]));
+const replacementHits = new Set();
+for (const [key, value] of Object.entries(replacements)) {
+  if (!fs.existsSync(path.resolve(key))) {
+    console.error(`Loon 构建替换表过期：被替换文件不存在 ${key}`);
+    process.exit(1);
+  }
+  if (typeof value === 'string' && !fs.existsSync(path.resolve(value))) {
+    console.error(`Loon 构建替换表错误：替换目标不存在 ${value}（key: ${key}）`);
+    process.exit(1);
+  }
+}
+for (const [specifier, shim] of Object.entries(nodeShims)) {
+  if (!fs.existsSync(path.resolve(shim))) {
+    console.error(`Loon 构建替换表错误：Node shim 不存在 ${shim}（${specifier}）`);
+    process.exit(1);
+  }
+}
+
 function replacementPlugin() {
   return {
     name: 'loon-replacements',
@@ -71,17 +94,24 @@ function replacementPlugin() {
       });
       build.onResolve({ filter: /.*/ }, args => {
         if (!args.importer || args.kind === 'entry-point') return null;
-        const importerDir = path.relative(process.cwd(), path.dirname(args.importer));
-        const resolved = path.normalize(path.join(importerDir, args.path));
-        const replacement = replacements[resolved];
-        if (!replacement) return null;
-        if (typeof replacement === 'string') return { path: path.resolve(replacement) };
-        return { path: resolved, namespace: 'loon-inline' };
+        const specifier = args.path.split('?')[0];
+        const base = specifier.startsWith('.') || path.isAbsolute(specifier)
+          ? path.resolve(path.dirname(args.importer), specifier)
+          : path.resolve(specifier);
+        const candidates = [base, `${base}.js`, `${base}.mjs`, path.join(base, 'index.js')];
+        for (const candidate of candidates) {
+          const hit = replacementByAbsPath.get(candidate);
+          if (!hit) continue;
+          replacementHits.add(hit.key);
+          if (typeof hit.value === 'string') return { path: path.resolve(hit.value) };
+          return { path: candidate, namespace: 'loon-inline' };
+        }
+        return null;
       });
       build.onLoad({ filter: /.*/, namespace: 'loon-inline' }, args => ({
-        contents: replacements[args.path].contents,
+        contents: replacementByAbsPath.get(args.path).value.contents,
         loader: 'js',
-        resolveDir: path.resolve(path.dirname(args.path)),
+        resolveDir: path.dirname(args.path),
       }));
     },
   };
@@ -114,6 +144,12 @@ const result = await esbuild.build({
   logLevel: 'info',
 });
 
+const missedReplacements = Object.keys(replacements).filter(key => !replacementHits.has(key));
+if (missedReplacements.length) {
+  console.error(`Loon 构建替换未命中（上游 import 路径可能已变，替换表需更新）:\n${missedReplacements.join('\n')}`);
+  process.exit(1);
+}
+
 const inputs = Object.keys(result.metafile.inputs);
 // dan-any 只允许 lite/catalog 入口及其内部 chunk（与 Forward 同一白名单，
 // 另加 catalog 与 ready chunk）；Full/WASM 入口混入即失败
@@ -122,6 +158,7 @@ const forbidden = inputs.filter(input =>
   input === 'danmu_api/utils/http-util.js'
   || input === 'danmu_api/utils/local-redis-util.js'
   || input === 'danmu_api/utils/bangumi-data-util.js'
+  || input === 'danmu_api/utils/proxy-server-util.js'
   || (input.startsWith('danmu_api/configs/handlers/') && input !== 'danmu_api/configs/handlers/base-handler.js')
   || /node_modules\/(?:pako|redis|@redis|@upstash|undici|node-fetch|@ani-uni\/dan-any|@bufbuild\/protobuf)\//.test(input)
   || (/@dan-uni\/dan-any\//.test(input) && !allowedLiteEntry.test(input)));

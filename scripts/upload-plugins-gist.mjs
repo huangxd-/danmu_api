@@ -5,8 +5,9 @@
 //   GIST_ID     目标 Gist id（workflow env 写死）
 //   GIST_OWNER  Gist 所有者，用于生成 README 里的 raw 链接
 //
-// 逐文件 PATCH 替换内容（大文件分开请求，避免单请求过大）；
-// 任一文件失败立即以非零码退出，让 workflow job 失败而不是静默半更新。
+// 逐文件 PATCH 替换内容（大文件分开请求，避免单请求过大），顺序为
+// 脚本先于壳子：半更新时旧壳子仍指向可用的新脚本。每文件失败重试
+// 最多 3 次（间隔递增），仍失败才以非零码退出让 workflow job 失败。
 import fs from 'node:fs';
 
 const token = process.env.GIST_TOKEN || '';
@@ -60,8 +61,9 @@ const files = [
   ['README.md', () => readme],
 ];
 
-for (const [name, read] of files) {
-  const content = read();
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function patchFile(name, content) {
   const res = await fetch(`https://api.github.com/gists/${gistId}`, {
     method: 'PATCH',
     headers: {
@@ -74,7 +76,28 @@ for (const [name, read] of files) {
   });
   if (!res.ok) {
     const body = (await res.text()).slice(0, 500);
-    console.error(`上传 ${name} 失败：HTTP ${res.status} ${body}`);
+    throw new Error(`HTTP ${res.status} ${body}`);
+  }
+}
+
+for (const [name, read] of files) {
+  const content = read();
+  let lastError;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      await patchFile(name, content);
+      lastError = null;
+      break;
+    } catch (error) {
+      lastError = error;
+      if (attempt < 3) {
+        console.error(`上传 ${name} 第 ${attempt} 次失败：${error.message}，${attempt * 2} 秒后重试`);
+        await sleep(attempt * 2000);
+      }
+    }
+  }
+  if (lastError) {
+    console.error(`上传 ${name} 失败（已重试 3 次）：${lastError.message}`);
     process.exit(1);
   }
   console.log(`已上传 ${name}（${Buffer.byteLength(content)} bytes）`);

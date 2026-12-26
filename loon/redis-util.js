@@ -3,7 +3,7 @@
 // globals.redisValid=true 表示「持久化后端可用」——收藏开放、本地弹幕 UI
 // 存储就绪等判断都以它为准；实际读写全部落本地存储，不发 Redis 网络请求。
 import { globals } from '../danmu_api/configs/globals.js';
-import { restoreSnapshots, restoreFavorites, saveSnapshotKeys, saveAllSnapshots } from './persistence.js';
+import { restoreSnapshots, restoreFavorites, saveSnapshotKeys, saveAllSnapshots, applySnapshotValue } from './persistence.js';
 import { getEphemeral, setEphemeral, deleteEphemeralByPrefix, hasPersistentStore } from './storage.js';
 
 // 业务键（animes/episodeIds/lastSelectMap/favoritesCache 等）直接落快照，
@@ -24,8 +24,13 @@ function makeKeyApi(prefix, snapshotKeySet) {
       return snapshotKeySet.has(key) ? null : getEphemeral(`${prefix}:${key}`);
     },
     async set(key, value) {
-      // 调用方已把新值写进 globals（如 lastSelectMap），这里只负责落盘
-      if (snapshotKeySet.has(key)) return saveSnapshotKeys([normalizeSnapshotKey(key)]);
+      // 快照键按传入值更新 globals 再落盘（Map/对象原值或 pipeline 的
+      // JSON 字符串都认），不能只落 globals 旧值把传入值静默丢掉
+      if (snapshotKeySet.has(key)) {
+        const normalized = normalizeSnapshotKey(key);
+        applySnapshotValue(normalized, value);
+        return saveSnapshotKeys([normalized]);
+      }
       return setEphemeral(`${prefix}:${key}`, rawValue(value), 30 * 24 * 3600);
     },
     async setWithExpiry(key, value, expirySeconds) {
