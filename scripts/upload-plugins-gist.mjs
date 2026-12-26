@@ -33,7 +33,7 @@ const readme = `# danmu_api 插件（Forward / Loon）
 
 ${rawBase}/logvar-danmu.js
 
-**一键安装（Rex）：[点击安装](https://rexnow.tv/widget/?url=${rawBase}/logvar-danmu.js)**
+[![一键安装到 Rex](https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-Rex-000000?style=for-the-badge)](https://rexnow.tv/widget/?url=${rawBase}/logvar-danmu.js)
 
 ## Loon 插件
 
@@ -41,7 +41,7 @@ ${rawBase}/logvar-danmu.js
 
 ${rawBase}/danmu-loon.plugin
 
-**一键安装（Loon）：[点击安装](https://www.nsloon.com/openloon/import?plugin=${rawBase}/danmu-loon.plugin)**
+[![一键安装到 Loon](https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-Loon-0A84FF?style=for-the-badge)](https://www.nsloon.com/openloon/import?plugin=${rawBase}/danmu-loon.plugin)
 
 安装后请在插件参数里修改 \`token\` 默认值并设置 \`adminToken\`；使用方式（MITM、网络共享、播放器地址等）见 danmu_api 仓库 README 的 Loon 节。
 

@@ -18,7 +18,7 @@ LogVar 弹幕 API 服务器
 
 ---
 
-一个人人都能部署的基于 js 的弹幕 API 服务器，支持爱优腾芒哔咪人韩巴狐乐西埋帆红弹幕直接获取，兼容弹弹play的搜索、详情查询和弹幕获取接口规范，并提供日志记录，支持vercel/netlify/edgeone/cloudflare/docker/hf等部署方式，不用提前下载弹幕，没有nas或小鸡也能一键部署。
+一个人人都能部署的基于 js 的弹幕 API 服务器，支持爱优腾芒哔咪人韩巴狐乐西埋帆红弹幕直接获取，兼容弹弹play的搜索、详情查询和弹幕获取接口规范，并提供日志记录，支持vercel/netlify/edgeone/cloudflare/docker/hf/forward/rex/loon等部署方式，不用提前下载弹幕，没有nas或小鸡也能一键部署。
 
 本项目仅为个人学习爱好开发，代码开源。如有任何侵权行为，请联系本人删除。
 
@@ -99,7 +99,7 @@ LogVar 弹幕 API 服务器
   - Redis 分布式缓存支持，包括本地redis和upstash redis（可选）
   - 配置 Redis 可持久化原有查询信息和永久收藏；弹幕缓存可通过 `COMMENT_CACHE_PERSIST` 写入 Redis 或本地二级缓存，搜索结果仍只保存在实例内存中
   - 本地和Docker部署支持实时保存缓存到文件（挂载.cache目录即可）
-- **部署支持**：支持本地运行、Docker 容器化、Vercel 一键部署、Netlify 一键部署、EdgeOne Makers 一键部署、Cloudflare 一键部署、Hugging Face Spaces部署和 Docker 一键启动。
+- **部署支持**：支持本地运行、Docker 容器化、Vercel 一键部署、Netlify 一键部署、EdgeOne Makers 一键部署、Cloudflare 一键部署、Hugging Face Spaces部署、Docker 一键启动、Forward/Rex 插件一键安装和 Loon 插件一键安装。
 - **续季首播年份兼容**：`POST /api/v2/match` 默认兼容 Plex / Sonarr 等文件名沿用整部剧首播年份的情况，例如 `Classroom of the Elite (2017) - S03E01` 对应第三季 `(2024)`。仅在原匹配流程全部失败后尝试，要求剧名或别名一致、季号一致、目标集有明确集号，且候选年份晚于文件名年份。支持 `S03`、`Season 3`、`3rd Season`、`第三季`、Unicode 罗马数字等季号；主标题与别名的明确季号有冲突时拒绝补偿，普通别名中的数字不作为季号。分集本身标明其他季或多个冲突季号时也会排除，不把重复平台链接或综艺上中下期当作新集。类型或标题中的电影、剧场版、特别篇、外传等标记不能借基础别名绕过；请求本身是“电影少女”等完整剧名且候选一致时不按标题关键词误排除。英文名需要源提供对应别名或使用现有中文翻译功能。不增加搜索或 AI 调用，也不会替换已有命中结果。
   - 多个不同年份的合格候选仍返回未匹配，确认歧义后立即停止扫描；接口详情中的候选数是停止前确认的数量，不代表全部结果。同一年份的多个源按现有平台和手动优选规则选择。补偿仅对目标季集生效，不扩展跨季顺延，不作用于第一季、显式季集映射目标或当前季有手动集数偏移的请求。歧义场景可通过 `AUTO_MATCH_MAPPING_TABLE` 指定目标剧名、年份和季集；年份不是作品唯一标识，单个新版候选或同年同名的不同版本仍不能完全排除误匹配。
 - **媒体库剧集文件名**：`POST /api/v2/match` 在中文翻译和源搜索之前，清理 `Title (2019) - S01E01`、`Title（2019） S01E01`、`Title - S01E01` 的末尾年份和独立分隔符。年份仍作为匹配条件保留；`The Office (US)`、`Dr. Stone`、`Spider-Man`、`86` 等剧名内容不删除，多年份歧义不猜测，电影和原点号命名不改。翻译关闭或失败时同样用干净标题搜索；`TITLE_NOISE_FILTER` 仍在翻译后执行。
@@ -260,7 +260,7 @@ LogVar 弹幕 API 服务器
 
 ### Forward/Rex 真机调试
 
-**正式版一键安装（Rex）：[点击安装](https://rexnow.tv/widget/?url=https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/logvar-danmu.js)**
+[![一键安装到 Rex](https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-Rex-000000?style=for-the-badge)](https://rexnow.tv/widget/?url=https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/logvar-danmu.js)
 
 在电脑上启动实时日志接收服务：
 
@@ -286,7 +286,7 @@ GET http://127.0.0.1:9321/87654321/api/logs
 
 ## Loon 插件
 
-**一键安装（Loon）：[点击安装](https://www.nsloon.com/openloon/import?plugin=https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/danmu-loon.plugin)**
+[![一键安装到 Loon](https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-Loon-0A84FF?style=for-the-badge)](https://www.nsloon.com/openloon/import?plugin=https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/danmu-loon.plugin)
 
 与 Forward 相同路线：`build-loon-plugin.js` 用 esbuild 直接打包原代码，构建期把 HTTP、持久化、handler 等模块替换为 `loon/` 下的 Loon 版实现，生成可在 Loon 中运行的插件。假域名 `danmu.loon` 的请求被脚本拦截，调用方把代理指向 iPhone 的 Loon 代理（需开启网络共享与 MITM 选项）后访问 `http://danmu.loon/<token>/` 即可，SenPlayer 等播放器同理。
 
