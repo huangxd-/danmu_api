@@ -37,6 +37,7 @@ LogVar 弹幕 API 服务器
 - [Loon 插件](#loon-插件)
 - [使用 Docker 运行](#使用-docker-运行)
 - [Docker 一键启动 【推荐】](#docker-一键启动-推荐)
+- [安卓App](#安卓app)
 - [部署到 Vercel 【推荐】](#部署到-vercel-推荐)
 - [部署到 Netlify](#部署到-netlify)
 - [部署到 腾讯云 EdgeOne Makers](#部署到-腾讯云-edgeone-makers)
