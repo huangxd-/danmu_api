@@ -159,8 +159,8 @@ async function youkuFetchCdnListUrl(ctx) {
       });
       let payload;
       try {
-        payload = parseChannelJson(res, '[youku] refreshAccessToken');
-        assertChannelSuccess(payload, { label: '[youku] refreshAccessToken', allowedCodes: [0, '0', 'SUCCESS'] });
+        payload = parseChannelJson(res, '[youku] refreshAccessToken 外层');
+        assertChannelSuccess(payload, { label: '[youku] refreshAccessToken 外层', allowedCodes: [0, '0', 'SUCCESS'] });
       } catch (error) {
         error.isYoukuCdnTokenFailure = true;
         throw error;
@@ -172,12 +172,12 @@ async function youkuFetchCdnListUrl(ctx) {
       } catch {
         throw new Error('[youku] refreshAccessToken 内层 result 非合法 JSON');
       }
-      if (!result || typeof result !== 'object') throw new Error('refreshAccessToken 响应缺少 result');
+      if (!result || typeof result !== 'object') throw new Error('[youku] refreshAccessToken 内层响应缺少 result');
       if (result.code !== undefined && !['0', 0].includes(result.code)) {
-        throw new Error(`[youku] refreshAccessToken 上游返回非预期 code=${result.code}${result.message ? ` msg=${result.message}` : ''}`);
+        throw new Error(`[youku] refreshAccessToken 内层返回非预期 code=${result.code}${result.message ? ` msg=${result.message}` : ''}`);
       }
       const listUrl = result?.listUrl || result?.data?.listUrl;
-      if (!listUrl) throw new Error("refreshAccessToken 未返回 listUrl");
+      if (!listUrl) throw new Error('[youku] refreshAccessToken 内层未返回 listUrl');
       ctx.listUrl = listUrl;
       return listUrl;
     })().catch(error => {
@@ -220,12 +220,12 @@ async function youkuRequestMtopMat(ctx, mat, channel) {
     allow_redirects: false,
     retries: 1,
   });
-  const payload = parseChannelJson(response, '[youku] mtop');
-  assertChannelSuccess(payload, { label: '[youku] mtop', allowedCodes: [0, '0', 'SUCCESS'] });
+  const payload = parseChannelJson(response, '[youku] mtop 外层');
+  assertChannelSuccess(payload, { label: '[youku] mtop 外层', allowedCodes: [0, '0', 'SUCCESS'] });
   const raw = payload.data?.result;
   if (!raw) {
-    await assertDanAnyChannelConformity('dan_any.adapter.youku-json', payload, { label: '[youku] mtop' });
-    throw new Error('mtop 响应缺少 result');
+    await assertDanAnyChannelConformity('dan_any.adapter.youku-json', payload, { label: '[youku] mtop 内层' });
+    throw new Error('[youku] mtop 内层响应缺少 result');
   }
   let result;
   try {
@@ -234,14 +234,14 @@ async function youkuRequestMtopMat(ctx, mat, channel) {
     throw new Error('[youku] mtop 内层 result 非合法 JSON');
   }
   if (!result || typeof result !== 'object') throw new Error('[youku] mtop 内层 result 非对象');
-  if (String(result.code) === "-1") throw new Error(`mtop code=-1: ${result.message || ''}`);
-  if (result.code !== undefined && !['0', 0].includes(result.code)) {
-    throw new Error(`[youku] mtop 上游返回非预期 code=${result.code}${result.message ? ` msg=${result.message}` : ''}`);
+  if (String(result.code) === "-1") throw new Error(`[youku] mtop 内层 code=-1: ${result.message || ''}`);
+  if (result.code !== undefined && ![0, '0', 1, '1'].includes(String(result.code))) {
+    throw new Error(`[youku] mtop 内层返回非预期 code=${result.code}${result.message ? ` msg=${result.message}` : ''}`);
   }
   const items = result.data?.result;
   if (!Array.isArray(items)) {
-    await assertDanAnyChannelConformity('dan_any.adapter.youku-json', payload, { label: '[youku] mtop' });
-    throw new Error('[youku] mtop 响应不符合 youku-json 结构');
+    const listType = items === null ? 'null' : typeof items;
+    throw new Error(`[youku] mtop 内层返回不符合 youku-json 结构 (列表类型=${listType})`);
   }
   return items;
 }
