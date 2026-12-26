@@ -33,6 +33,8 @@ const readme = `# danmu_api 插件（Forward / Loon）
 
 ${rawBase}/logvar-danmu.js
 
+一键安装（Rex）：[点击安装](https://rexnow.tv/widget/?url=${rawBase}/logvar-danmu.js)
+
 ## Loon 插件
 
 在 Loon 中通过下面的地址添加插件（\`danmu-loon.plugin\`，壳子内引用同 Gist 的 \`danmu-loon.js\` 脚本，更新后自动拉取新版）：
