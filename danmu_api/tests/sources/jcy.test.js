@@ -83,6 +83,16 @@ function mockJsonResponse(data, url) {
   };
 }
 
+function mockTextResponse(text, url) {
+  return {
+    ok: true,
+    status: 200,
+    url,
+    headers: new Headers({ 'content-type': 'application/json' }),
+    text: async () => text,
+  };
+}
+
 function encryptEnvelope(data, key, nowSeconds, code = 200) {
   return esdkEncrypt(Buffer.from(key), Buffer.from(JSON.stringify({
     timestamp: Date.now(), code, success: code === 200, msg: '操作成功', requestId: 'req-1', data,
@@ -100,8 +110,8 @@ function decodeRequest(bodyBase64, key) {
 function buildResolveEnvelope(privateKey, { bases } = {}) {
   const unsigned = {
     schema: 'addressing/v1',
-    tenant_id: '3500710872285186',
-    app_id: JCY_ADDRESSING_APP_ID,
+    tenant_id: 3500710872285186n,
+    app_id: BigInt(JCY_ADDRESSING_APP_ID),
     config_version: '0.8.4',
     ttl: 604800,
     endpoints: {
@@ -116,6 +126,19 @@ function buildResolveEnvelope(privateKey, { bases } = {}) {
   return { code: 0, message: 'success', data };
 }
 
+function jsonWithBigInts(value) {
+  if (typeof value === 'bigint') return value.toString();
+  if (Array.isArray(value)) return `[${value.map(jsonWithBigInts).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.entries(value).map(([key, item]) => `${JSON.stringify(key)}:${jsonWithBigInts(item)}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function buildResolveJson(privateKey, { bases } = {}) {
+  return jsonWithBigInts(buildResolveEnvelope(privateKey, { bases }));
+}
+
 function buildFetchImpl({ privateKey, nowMs, onCall, bases } = {}) {
   const nowSeconds = Math.floor(nowMs / 1000);
   const bootstrapImage = buildStegoJpeg(BOOTSTRAP_CONFIG, nowSeconds);
@@ -124,7 +147,7 @@ function buildFetchImpl({ privateKey, nowMs, onCall, bases } = {}) {
     const headers = init?.headers || {};
     if (target.includes('/api/v1/resolve')) {
       assert.equal(new URL(target).searchParams.get('app_id'), JCY_ADDRESSING_APP_ID);
-      return mockJsonResponse(buildResolveEnvelope(privateKey, { bases }), target);
+      return mockTextResponse(buildResolveJson(privateKey, { bases }), target);
     }
     if (target.includes('/auth/bootstrap.jpg')) {
       const parsed = new URL(target);
@@ -342,7 +365,7 @@ test('jcy 业务返回 401 时刷新会话并重试一次', async () => {
   let searchCount = 0;
   const fetchImpl = async (url, init) => {
     const target = String(url);
-    if (target.includes('/api/v1/resolve')) return mockJsonResponse(buildResolveEnvelope(privateKey), target);
+    if (target.includes('/api/v1/resolve')) return mockTextResponse(buildResolveJson(privateKey), target);
     if (target.includes('/auth/bootstrap.jpg')) {
       return mockBinaryResponse(buildStegoJpeg(BOOTSTRAP_CONFIG, nowSeconds), { date: new Date(nowMs).toUTCString() });
     }
@@ -377,7 +400,7 @@ test('jcy bootstrap 节点失败时自动回退到下一个节点', async () => 
   let bootstrapCount = 0;
   const fetchImpl = async (url, init) => {
     const target = String(url);
-    if (target.includes('/api/v1/resolve')) return mockJsonResponse(buildResolveEnvelope(privateKey), target);
+    if (target.includes('/api/v1/resolve')) return mockTextResponse(buildResolveJson(privateKey), target);
     if (target.includes('/auth/bootstrap.jpg')) {
       bootstrapCount += 1;
       const image = bootstrapCount === 1

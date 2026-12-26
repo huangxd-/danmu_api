@@ -242,7 +242,7 @@ class MaiduiduiSource extends BaseSource {
     for (const group of Array.isArray(data.data) ? data.data : []) {
       this.mapSearchItems(group?.vodList, animes);
     }
-    return animes;
+    return animes.length > 0 ? animes : null;
   }
 
   async search(keyword) {
@@ -266,7 +266,7 @@ class MaiduiduiSource extends BaseSource {
     // 403 熔断期内直接返回空，不再请求网页搜索接口
     if (Date.now() < webSearchCooldownUntil) {
       log("info", `[maiduidui] 网页搜索处于 403 熔断期（剩余 ${Math.ceil((webSearchCooldownUntil - Date.now()) / 1000)}s），跳过请求`);
-      return [];
+      return null;
     }
     const searchUrl = "https://www.mddcloud.com.cn/oweApi/search/searchAllResultNew";
 
@@ -303,7 +303,7 @@ class MaiduiduiSource extends BaseSource {
 
         if (!response || !response.data) {
           log("info", "[maiduidui] 搜索响应为空");
-          return [];
+          return null;
         }
 
         data = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
@@ -326,8 +326,8 @@ class MaiduiduiSource extends BaseSource {
           // 把关键词长度与响应字节数一起打出来，便于下次失败时直接判断属于哪一种。
           const label = String(keyword ?? "");
           const nonAscii = Array.from(label).filter(ch => ch.codePointAt(0) > 0x7f).length;
-          log("info", `[maiduidui] 上游搜索连续 ${maxAttempts} 次返回空 searchResultList (HTTP ${status}, msgType=0, keyword ${label.length} 字/非 ASCII ${nonAscii} 字, ${response?.bytes ?? "?"} bytes)`);
-          return [];
+          log("info", `[maiduidui] 上游搜索连续 ${maxAttempts} 次返回空 searchResultList (HTTP ${status}, msgType=0, keyword ${label.length} 字/非 ASCII ${nonAscii} 字, ${response?.bytes ?? "?"} bytes)，按风控软降级返回无响应`);
+          return null;
         }
         log("info", `[maiduidui] 上游搜索返回空 searchResultList（第 ${attempt + 1}/${maxAttempts} 次），${SEARCH_EMPTY_RETRY_DELAYS_MS[attempt]}ms 后重试`);
       }
@@ -342,7 +342,7 @@ class MaiduiduiSource extends BaseSource {
 
     const retryNote = requestCount > 1 ? `（空结果重试 ${requestCount - 1} 次后恢复）` : "";
     log("info", `[maiduidui] 搜索找到 ${animes.length} 个有效结果${retryNote}`);
-    return animes;
+    return animes.length > 0 ? animes : null;
   }
 
   // 统一校验 App 接口返回：把上游风控/协议错误暴露成可读日志，避免静默当成「没数据」

@@ -582,10 +582,14 @@ async function httpGetBody(url, options = {}) {
       }
 
       let parsedData;
-      try {
-        parsedData = JSON.parse(data);  // 尝试将文本解析为 JSON
-      } catch (e) {
-        parsedData = data;  // 如果解析失败，保留原始文本
+      if (options.rawData) {
+        parsedData = data;
+      } else {
+        try {
+          parsedData = JSON.parse(data);  // 尝试将文本解析为 JSON
+        } catch (e) {
+          parsedData = data;  // 如果解析失败，保留原始文本
+        }
       }
 
       // 获取所有 headers，但特别处理 set-cookie

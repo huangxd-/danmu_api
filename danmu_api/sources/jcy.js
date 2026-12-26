@@ -31,6 +31,9 @@ import {
 
 const JCY_DANMAKU_RETRY_DELAYS_MS = [0, 500, 1000];
 const JCY_INIT_TIMEOUT_MS = 30_000;
+const JCY_SEARCH_MAX_PAGES = 3;
+const JCY_SEARCH_PAGE_SIZE = 10;
+const JCY_MAX_SEARCH_ITEMS = 32;
 
 export function buildJcyLink(videoId, playerCode = '', episodeNum = 1) {
   return `jcy:${videoId}:${playerCode || ''}:${episodeNum || 1}`;
@@ -49,7 +52,7 @@ export function parseJcyId(id) {
   };
 }
 
-function parseJsonPreservingBigInts(text) {
+function parseJsonPreservingBigInts(text, { asBigInt = false } = {}) {
   const source = String(text);
   let out = '';
   let i = 0;
@@ -86,7 +89,7 @@ function parseJsonPreservingBigInts(text) {
       }
       const token = source.slice(i, j);
       if (isIntegerToken && digitCount >= 16) {
-        out += `"${token}"`;
+        out += asBigInt ? `"__JCY_BIGINT__${token}"` : `"${token}"`;
       } else {
         out += token;
       }
@@ -96,7 +99,11 @@ function parseJsonPreservingBigInts(text) {
     out += ch;
     i += 1;
   }
-  return JSON.parse(out);
+  return JSON.parse(out, asBigInt
+    ? (key, value) => (typeof value === 'string' && value.startsWith('__JCY_BIGINT__')
+      ? BigInt(value.slice('__JCY_BIGINT__'.length))
+      : value)
+    : undefined);
 }
 
 function parseJcyColor(raw) {
@@ -169,14 +176,21 @@ export default class JcySource extends BaseSource {
     };
   }
 
-  async discoverBases() {
+  async discoverBases(deadline = Date.now() + JCY_INIT_TIMEOUT_MS) {
     let lastError;
     for (const seed of this.protocol.seeds.slice(0, 4)) {
       try {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
         const url = new URL('/api/v1/resolve', seed);
         url.searchParams.set('app_id', this.protocol.addressingAppId);
-        const res = await httpGet(url.href, { headers: { 'User-Agent': JCY_UA }, timeout: 8000, retries: 0 });
-        const envelope = parseJsonPreservingBigInts(typeof res.data === 'string' ? res.data : JSON.stringify(res.data));
+        const res = await httpGet(url.href, {
+          headers: { 'User-Agent': JCY_UA },
+          timeout: Math.min(8000, remaining),
+          retries: 0,
+          rawData: true,
+        });
+        const envelope = parseJsonPreservingBigInts(res.data, { asBigInt: true });
         return verifyJcyAddressing(envelope.data, this.protocol);
       } catch (error) {
         lastError = error;
@@ -187,7 +201,7 @@ export default class JcySource extends BaseSource {
 
   async initialize(excludedBases = new Set()) {
     const deadline = Date.now() + JCY_INIT_TIMEOUT_MS;
-    const { bases, ttl } = await this.discoverBases();
+    const { bases, ttl } = await this.discoverBases(deadline);
     let lastError;
     const bootstrapVersion = assembleJcyBootstrapVersion(this.protocol.payloadVersion);
     for (const base of bases) {
@@ -359,27 +373,40 @@ export default class JcySource extends BaseSource {
   async search(keyword) {
     log('info', `[jcy] 开始搜索: ${keyword}`);
     try {
-      const data = await this.call('/video/search', {
-        keyword: String(keyword),
-        pageIndex: 1,
-        pageSize: 10,
-        categoryId: '',
-        tags: '',
-        seriesMerge: 0,
-      });
-      const videos = Array.isArray(data.videos) ? data.videos : [];
-      return videos.filter(v => v && v.id).map(v => ({
-        provider: 'jcy',
-        mediaId: String(v.id),
-        title: String(v.title || ''),
-        year: v.year || v.publishYear || null,
-        imageUrl: v.coverUrl || v.posterUrl || v.pic || v.cover || '',
-        note: v.updateSchedule || v.customText || '',
-        type: v.categoryName || '动漫',
-        typeDescription: v.categoryName || '动漫',
-        episodeCount: Number(v.totalEpisodes) || 0,
-        player: Array.isArray(v.player) ? v.player : [],
-      }));
+      const results = [];
+      const seen = new Set();
+      for (let page = 1; page <= JCY_SEARCH_MAX_PAGES; page += 1) {
+        const data = await this.call('/video/search', {
+          keyword: String(keyword),
+          pageIndex: page,
+          pageSize: JCY_SEARCH_PAGE_SIZE,
+          categoryId: '',
+          tags: '',
+          seriesMerge: 0,
+        });
+        const videos = Array.isArray(data.videos) ? data.videos : [];
+        for (const v of videos) {
+          if (!v || !v.id) continue;
+          const mediaId = String(v.id);
+          if (seen.has(mediaId)) continue;
+          seen.add(mediaId);
+          results.push({
+            provider: 'jcy',
+            mediaId,
+            title: String(v.title || ''),
+            year: v.year || v.publishYear || null,
+            imageUrl: v.coverUrl || v.posterUrl || v.pic || v.cover || '',
+            note: v.updateSchedule || v.customText || '',
+            type: v.categoryName || '动漫',
+            typeDescription: v.categoryName || '动漫',
+            episodeCount: Number(v.totalEpisodes) || 0,
+            player: Array.isArray(v.player) ? v.player : [],
+          });
+          if (results.length >= JCY_MAX_SEARCH_ITEMS) return results;
+        }
+        if (videos.length < JCY_SEARCH_PAGE_SIZE) break;
+      }
+      return results;
     } catch (error) {
       log('warn', `[jcy] 搜索失败: ${error?.message || error}`);
       return [];

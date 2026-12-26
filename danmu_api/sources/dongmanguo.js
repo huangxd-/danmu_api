@@ -102,13 +102,15 @@ export default class DongmanguoSource extends BaseSource {
     if (!excludeHost && this.bootstrapPromise) return await this.bootstrapPromise;
     const gen = ++this.bootstrapGeneration;
     this.bootstrapPromise = (async () => {
-      const hosts = [
-        ...(this.bootstrapState?.host && this.bootstrapState.host !== excludeHost ? [this.bootstrapState.host] : []),
-        ...DONGMANGUO_API_HOSTS.filter(host => host !== excludeHost),
-      ];
+      const cachedHost = this.bootstrapState?.host;
+      const preferredHost = cachedHost && !cachedHost.startsWith('http://') && cachedHost !== excludeHost ? [cachedHost] : [];
+      const hosts = [...preferredHost, ...DONGMANGUO_API_HOSTS.filter(host => host !== excludeHost)];
       for (const candidate of [...new Set(hosts)]) {
-        const url = `${candidate}${DONGMANGUO_BASE_PATH}/auth/bootstrap.jpg?appId=${DONGMANGUO_APP_ID}&_t=${Date.now()}`;
         try {
+          if (candidate.startsWith('http://')) {
+            log('warn', `[dongmanguo] bootstrap 节点 ${candidate} 为明文 http，仅作兜底并校验隐写配置完整性`);
+          }
+          const url = `${candidate}${DONGMANGUO_BASE_PATH}/auth/bootstrap.jpg?appId=${DONGMANGUO_APP_ID}&_t=${Date.now()}`;
           const res = await httpGet(url, {
             headers: this.appHeaders(),
             base64Data: true,
@@ -117,7 +119,8 @@ export default class DongmanguoSource extends BaseSource {
           });
           const image = Buffer.from(base64ToBytes(res.data));
           const config = decodeBootstrapImage(image, deriveBootstrapCandidates());
-          if (!config?.masterSecret || !config?.signSecret) continue;
+          if (typeof config?.masterSecret !== 'string' || !config.masterSecret
+            || typeof config?.signSecret !== 'string' || !config.signSecret) continue;
           if (gen !== this.bootstrapGeneration) return this.bootstrapState;
           this.bootstrapState = {
             host: candidate,
