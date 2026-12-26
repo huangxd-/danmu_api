@@ -1,5 +1,5 @@
 // 数美设备指纹（Shumei SDK 3.16.1）boxId 生成与进程级缓存。
-// 囧次元等使用数美风控的源共享该工具，避免每个源各自抓取设备指纹。
+// 供使用数美风控的源共享该工具，避免每个源各自抓取设备指纹。
 
 import { httpPost } from './http-util.js';
 import { log } from './log-util.js';
