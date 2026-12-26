@@ -196,3 +196,25 @@ test('jcy 分段请求通过注册表分发并返回弹幕', async () => {
   const body = await response.json();
   assert.ok(body.comments.length >= 3);
 });
+
+test('jcy 标题尾部符号与 App 弹幕库不一致时回退去符号标题', async () => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  resetShumeiBoxIdCache();
+  resetJcyAuth();
+  const attempted = [];
+  const fetchImpl = async (url, init) => {
+    const target = String(url);
+    if (target.includes('fp-it.fengkongcloud.com/deviceprofile/v4')) return jsonResponse({ code: 1100, detail: { deviceId: 'd'.repeat(88) } });
+    if (target.endsWith('/api/login/new/login')) return jsonResponse({ code: 200, message: '操作成功', data: { token: 't'.repeat(36) } });
+    if (target.endsWith('/api/bullet/searchForBulletComments')) {
+      const body = JSON.parse(String(init?.body || '{}'));
+      attempted.push(body.searchKeyword);
+      return jsonResponse({ code: 200, message: '操作成功', data: body.searchKeyword === '葬送的芙莉莲' ? DANMAKU_GROUPS : [] });
+    }
+    throw new Error(`unexpected fetch: ${target}`);
+  };
+  const source = new JcySource();
+  const groups = await withMockFetch(fetchImpl, () => source.getEpisodeDanmu('jcy:1234:1:1:%E8%91%AC%E9%80%81%E7%9A%84%E8%8A%99%E8%8E%89%E8%8E%B2-'));
+  assert.equal(groups.length, 2);
+  assert.deepEqual(attempted, ['葬送的芙莉莲-', '葬送的芙莉莲']);
+});

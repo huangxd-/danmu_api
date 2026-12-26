@@ -367,12 +367,21 @@ export default class JcySource extends BaseSource {
     if (!parsed) throw new Error(`[jcy] 无法解析剧集 ID: ${id}`);
     const title = await this.resolveTitle(parsed);
     if (!title) throw new Error(`[jcy] 无法确定作品名: ${id}`);
-    const payload = await jcyApiPost('/api/bullet/searchForBulletComments', {
-      searchKeyword: title,
-      openTime: 0,
-      closeTime: JCY_DANMAKU_SPAN_SECONDS,
-    });
-    return Array.isArray(payload.data) ? payload.data : [];
+    // MacCMS 标题常带首尾符号（如「葬送的芙莉莲-」），App 弹幕库按精确标题挂载，需依次尝试去符号变体
+    const candidates = [...new Set([title, title.replace(/^[-_~\s]+|[-_~\s]+$/g, '').trim()].filter(Boolean))];
+    for (let i = 0; i < candidates.length; i += 1) {
+      const payload = await jcyApiPost('/api/bullet/searchForBulletComments', {
+        searchKeyword: candidates[i],
+        openTime: 0,
+        closeTime: JCY_DANMAKU_SPAN_SECONDS,
+      });
+      const groups = Array.isArray(payload.data) ? payload.data : [];
+      if (groups.length > 0) return groups;
+      if (i + 1 < candidates.length) {
+        log('info', `[jcy] 标题「${candidates[i]}」无弹幕，尝试去符号变体「${candidates[i + 1]}」`);
+      }
+    }
+    return [];
   }
 
   async getEpisodeDanmu(id) {
