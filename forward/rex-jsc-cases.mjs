@@ -29,6 +29,8 @@ export const liveCases = [
   { source: 'bahamut', scope: 'full-chain', title: '胆大党', platform: 'bahamut' },
   { source: 'other', scope: 'unsupported', skipReason: '按测试策略跳过第三方弹幕服务器；该源无搜索/详情入口，不适用全链路测试' },
   { source: 'local', scope: 'unsupported', skipReason: 'Forward bundle 不包含服务端本地弹幕存储；由默认离线测试覆盖' },
+  { source: 'dongmanguo', scope: 'unsupported', skipReason: 'Forward widget 不含 esdk-v3 加密传输与 node:crypto，动漫共和国源由服务端链路与离线测试覆盖' },
+  { source: 'jcy', scope: 'unsupported', skipReason: 'Forward widget 不含 esdk-v3 加密传输与 node:crypto，囧次元源由服务端链路与离线测试覆盖' },
 ];
 
 export function selectLiveCases(selection = 'all') {

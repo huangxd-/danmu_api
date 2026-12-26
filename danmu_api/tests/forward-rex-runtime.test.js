@@ -52,7 +52,7 @@ test('Rex release/debug 两源搜索保留 HTTP 状态、有限重试和埋堆�
     let requests = 0;
     context.Widget.http.get = async (url, options) => {
       requests++;
-      assert.equal(url, 'https://m.ixigua.com/s/大宋提刑官');
+      assert.equal(url, `https://m.ixigua.com/s/${encodeURIComponent('大宋提刑官')}`);
       assert.equal(options.bypassCache, requests > 1);
       return { statusCode: requests === 1 ? 500 : 200, data: requests === 1 ? 'Internal Server Error' : searchHTML };
     };

@@ -35,6 +35,8 @@ import XiguaSource from './xigua.js';
 import MaiduiduiSource from './maiduidui.js';
 import AiyifanSource from './aiyifan.js';
 import HongguoSource from './hongguo.js';
+import DongmanguoSource from './dongmanguo.js';
+import JcySource from './jcy.js';
 import AnimekoSource from './animeko.js';
 import LanercSource from './lanerc.js';
 import FiveDmSource from './5dm.js';
@@ -89,6 +91,8 @@ export const SOURCE_REGISTRY = [
   { key: 'maiduidui', logName: '',        factory: () => new MaiduiduiSource(), deps: [], displayName: '埋堆堆' },
   { key: 'aiyifan',   logName: '',        factory: () => new AiyifanSource(), deps: [], displayName: '爱壹帆' },
   { key: 'hongguo',   logName: '',        factory: () => new HongguoSource(), deps: [], displayName: '红果短剧' },
+  { key: 'dongmanguo', logName: '',       factory: () => new DongmanguoSource(), deps: [], displayName: '动漫共和国' },
+  { key: 'jcy',       logName: '',        factory: () => new JcySource(), deps: [], displayName: '囧次元' },
   { key: 'animeko',   logName: '',        factory: () => new AnimekoSource(), deps: [], displayName: 'Animeko' },
   { key: 'lanerc',    logName: '',        factory: () => new LanercSource(), deps: [], displayName: 'Lanerc' },
   { key: '5dm',       logName: '',        factory: () => new FiveDmSource(), deps: [], displayName: '5dm' },

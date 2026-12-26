@@ -86,7 +86,7 @@ test('封面加载失败时切换为内置占位图且有效地址不被改写',
 });
 
 test('ASS configuration is registered in docs, example env and existing preview group', async () => {
-  const keys = ['ASS_FONT_NAME', 'ASS_FONT_SIZE', 'ASS_BOLD', 'ASS_RESOLUTION', 'ASS_OUTLINE', 'ASS_LINE_GAP', 'ASS_SIDE_MARGIN', 'ASS_OPACITY', 'ASS_DISPLAY_AREA', 'ASS_SCROLL_DURATION', 'ASS_STATIC_DURATION'];
+  const keys = ['ASS_FONT_NAME', 'ASS_FONT_SIZE', 'ASS_BOLD', 'ASS_RESOLUTION', 'ASS_OUTLINE', 'ASS_LINE_GAP', 'ASS_SIDE_MARGIN', 'ASS_OPACITY', 'ASS_DISPLAY_AREA', 'ASS_TOP_AREA', 'ASS_BOTTOM_IGNORE_RESERVE', 'ASS_SCROLL_DURATION', 'ASS_STATIC_DURATION'];
   const readme = readFileSync(new URL('../../../README.md', import.meta.url), 'utf8');
   const example = readFileSync(new URL('../../../config/.env.example', import.meta.url), 'utf8');
   for (const source of [readme, example, previewJsContent]) {
@@ -113,6 +113,10 @@ test('ASS configuration is registered in docs, example env and existing preview 
   assert.equal(config.envVarConfig.ASS_SIDE_MARGIN.type, 'number');
   assert.equal(config.envVarConfig.ASS_SIDE_MARGIN.min, 0);
   assert.equal(config.envVarConfig.ASS_SIDE_MARGIN.max, 20);
+  assert.equal(config.envVarConfig.ASS_TOP_AREA.type, 'number');
+  assert.equal(config.envVarConfig.ASS_TOP_AREA.min, 0);
+  assert.equal(config.envVarConfig.ASS_TOP_AREA.max, 100);
+  assert.equal(config.envVarConfig.ASS_BOTTOM_IGNORE_RESERVE.type, 'boolean');
   const item = config.categorizedEnvVars.danmu.find(entry => entry.key === 'ASS_FONT_NAME');
   assert.equal(item.type, 'combo');
   assert.deepEqual(item.options, Envs.ASS_FONT_PRESETS);
@@ -289,8 +293,8 @@ test('系统设置页按声明顺序把环境变量归入分类', () => {
   const categorized = group(originalEnvVars, globals.envVarConfig);
 
   assert.deepStrictEqual(
-    categorized.source.map(item => item.key).slice(0, 3),
-    ['SOURCE_ORDER', 'MERGE_SOURCE_PAIRS', 'CUSTOM_MERGE_RULES'],
+    categorized.source.map(item => item.key).slice(0, 4),
+    ['SOURCE_ORDER', 'SOURCE_CHANNELS', 'MERGE_SOURCE_PAIRS', 'CUSTOM_MERGE_RULES'],
     '源配置按声明顺序排列'
   );
   const token = categorized.api.find(item => item.key === 'TOKEN');

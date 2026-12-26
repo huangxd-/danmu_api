@@ -9,6 +9,7 @@ import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { getDeviceIdentity, deviceIdentityReady, rotateDeviceIdentity } from "../utils/device-identity-util.js";
 import { printFirst200Chars, titleMatches, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle } from "../utils/common-util.js";
 import { SegmentListResponse } from '../models/dandan-model.js';
+import { runChannelFallback } from '../utils/source-channels.js';
 
 const WEB_SEARCH_KEY = "8a4af424bd714be5b2baacbe3cf5bbbe0131effeb92e99356ef1662884558f28";
 // 上游会按 User-Agent 过滤网页搜索：不带浏览器 UA 时仍返回 msgType=0，但 searchResultList 恒为空。
@@ -55,6 +56,7 @@ function generateDeviceNum() {
 function getDeviceIdentityEntry() {
   return getDeviceIdentity("maiduidui", () => ({ deviceNum: generateDeviceNum() }), {
     envVar: "MAIDUIDUI_DEVICE_FILE",
+    valueEnvVar: "MAIDUIDUI_DEVICE_IDENTITY",
     validate: (saved) => /^[0-9A-F]{32}$/.test(String(saved.deviceNum || "")),
   });
 }
@@ -149,16 +151,22 @@ class MaiduiduiSource extends BaseSource {
 
   getWebSearchPayload(keyword) {
     const time = Date.now();
+    const webToken = String(globals.maiduiduiWebToken || '').trim();
+    const raw = webToken
+      ? `webToken:${webToken}|time:${time}|privateKey:${WEB_SEARCH_KEY}|data:keyWord=${keyword}&`
+      : `time:${time}|privateKey:${WEB_SEARCH_KEY}|data:keyWord=${keyword}&`;
     return {
       time,
-      sign: md5(`time:${time}|privateKey:${WEB_SEARCH_KEY}|data:keyWord=${keyword}&`),
+      sign: md5(raw),
       data: { keyWord: keyword },
       reqEncrypt: 0,
       respEncrypt: 0,
+      ...(webToken ? { webToken } : {}),
     };
   }
 
   getWebSearchHeaders(keyword) {
+    const webToken = String(globals.maiduiduiWebToken || '').trim();
     return {
       "Accept": "application/json, text/plain, */*",
       "Accept-Language": "zh-CN,zh;q=0.9",
@@ -170,7 +178,8 @@ class MaiduiduiSource extends BaseSource {
       "sec-ch-ua": '"Not_A Brand";v="24", "Chromium";v="158", "Google Chrome";v="158"',
       "sec-ch-ua-mobile": "?0",
       "sec-ch-ua-platform": '"macOS"',
-      "User-Agent": WEB_SEARCH_USER_AGENT
+      "User-Agent": WEB_SEARCH_USER_AGENT,
+      ...(webToken ? { "Cookie": `wtkofmdd=${webToken}` } : {}),
     };
   }
 
@@ -226,29 +235,23 @@ class MaiduiduiSource extends BaseSource {
   async searchNative(keyword) {
     const urlSuffix = "/searchApi/search/getAllSearchResult4820.action";
     const data = await this.postApp(urlSuffix, { keyWord: keyword });
-    if (!data) return [];
-    if (!this.assertAppResponse(data, urlSuffix)) return [];
+    if (!data) return null;
+    if (!this.assertAppResponse(data, urlSuffix)) return null;
+    if (!Array.isArray(data.data) || data.data.length === 0) return null;
     const animes = [];
     for (const group of Array.isArray(data.data) ? data.data : []) {
       this.mapSearchItems(group?.vodList, animes);
     }
-    return animes;
+    return animes.length > 0 ? animes : null;
   }
 
   async search(keyword) {
     try {
-      // 先走原生搜索（mob 域，风控强度远低于 www 网页搜索），空/失败再回退网页搜索
-      try {
-        const nativeResults = await this.searchNative(keyword);
-        if (nativeResults.length > 0) {
-          log("info", `[maiduidui] 原生搜索找到 ${nativeResults.length} 个有效结果`);
-          return nativeResults;
-        }
-        log("info", "[maiduidui] 原生搜索无结果，回退网页搜索");
-      } catch (error) {
-        log("warn", `[maiduidui] 原生搜索失败，回退网页搜索: ${error.message}`);
-      }
-      return await this.searchWeb(keyword);
+      const { result } = await runChannelFallback("maiduidui", {
+        app: () => this.searchNative(keyword),
+        web: () => this.searchWeb(keyword),
+      }, { label: `keyword=${keyword}`, throwOnError: true });
+      return result || [];
     } catch (error) {
       log("error", "[maiduidui] getMaiduiduiAnimes error:", {
         message: error.message,
@@ -263,7 +266,7 @@ class MaiduiduiSource extends BaseSource {
     // 403 熔断期内直接返回空，不再请求网页搜索接口
     if (Date.now() < webSearchCooldownUntil) {
       log("info", `[maiduidui] 网页搜索处于 403 熔断期（剩余 ${Math.ceil((webSearchCooldownUntil - Date.now()) / 1000)}s），跳过请求`);
-      return [];
+      return null;
     }
     const searchUrl = "https://www.mddcloud.com.cn/oweApi/search/searchAllResultNew";
 
@@ -300,11 +303,14 @@ class MaiduiduiSource extends BaseSource {
 
         if (!response || !response.data) {
           log("info", "[maiduidui] 搜索响应为空");
-          return [];
+          return null;
         }
 
         data = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
         if (data?.msgType !== 0) {
+          if (Number(data?.msgType) === 1011) {
+            log("warn", "[maiduidui] 网页搜索签名已失效 (msgType=1011)，请更新 WEB_SEARCH_KEY 或改用 app 通道");
+          }
           throw new Error(`搜索失败 (msgType=${data?.msgType}): ${data?.msg || "未知错误"}`);
         }
         if (!Array.isArray(data?.data?.searchResultList)) {
@@ -320,8 +326,8 @@ class MaiduiduiSource extends BaseSource {
           // 把关键词长度与响应字节数一起打出来，便于下次失败时直接判断属于哪一种。
           const label = String(keyword ?? "");
           const nonAscii = Array.from(label).filter(ch => ch.codePointAt(0) > 0x7f).length;
-          log("info", `[maiduidui] 上游搜索连续 ${maxAttempts} 次返回空 searchResultList (HTTP ${status}, msgType=0, keyword ${label.length} 字/非 ASCII ${nonAscii} 字, ${response?.bytes ?? "?"} bytes)`);
-          return [];
+          log("info", `[maiduidui] 上游搜索连续 ${maxAttempts} 次返回空 searchResultList (HTTP ${status}, msgType=0, keyword ${label.length} 字/非 ASCII ${nonAscii} 字, ${response?.bytes ?? "?"} bytes)，按风控软降级返回无响应`);
+          return null;
         }
         log("info", `[maiduidui] 上游搜索返回空 searchResultList（第 ${attempt + 1}/${maxAttempts} 次），${SEARCH_EMPTY_RETRY_DELAYS_MS[attempt]}ms 后重试`);
       }
@@ -336,7 +342,7 @@ class MaiduiduiSource extends BaseSource {
 
     const retryNote = requestCount > 1 ? `（空结果重试 ${requestCount - 1} 次后恢复）` : "";
     log("info", `[maiduidui] 搜索找到 ${animes.length} 个有效结果${retryNote}`);
-    return animes;
+    return animes.length > 0 ? animes : null;
   }
 
   // 统一校验 App 接口返回：把上游风控/协议错误暴露成可读日志，避免静默当成「没数据」
@@ -554,9 +560,19 @@ class MaiduiduiSource extends BaseSource {
       return [];
     }
 
-    printFirst200Chars(allComments);
+    // 60 秒桶窗口 [times-4, times+55] 存在 4 秒重叠，按 uuid 去重
+    const seenUuid = new Set();
+    const deduped = allComments.filter(item => {
+      const key = item?.uuid;
+      if (key === undefined || key === null || key === "") return true;
+      if (seenUuid.has(key)) return false;
+      seenUuid.add(key);
+      return true;
+    });
 
-    return allComments;
+    printFirst200Chars(deduped);
+
+    return deduped;
   }
 
   async getEpisodeDanmuSegments(id) {
@@ -610,7 +626,7 @@ class MaiduiduiSource extends BaseSource {
         if (!this.assertAppResponse(parsedData, urlSuffix)) return [];
         const danmakuList = Array.isArray(parsedData.data) ? parsedData.data : [];
         danmakuList.forEach(danmakuItem => {
-          contents.push(...danmakuItem.barrageList);
+          if (Array.isArray(danmakuItem?.barrageList)) contents.push(...danmakuItem.barrageList);
         });
       }
 
@@ -632,7 +648,7 @@ class MaiduiduiSource extends BaseSource {
   formatComments(comments) {
     return comments.map(c => ({
       cid: Number(c.uuid),
-      p: `${(c.times).toFixed(2)},1,${hexToInt(c.color.replace("#", ""))},[maiduidui]`,
+      p: `${(c.times).toFixed(2)},1,${hexToInt(String(c.color || '').replace("#", ""))},[maiduidui]`,
       m: c.content,
       t: c.times
     }));

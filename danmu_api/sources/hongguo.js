@@ -17,9 +17,10 @@ import {
   utf8BytesToString,
 } from "../utils/codec-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
-import { getDeviceIdentity, deviceIdentityReady, rotateDeviceIdentity } from "../utils/device-identity-util.js";
+import { getDeviceIdentity, deviceIdentityReady, rotateDeviceIdentity, saveDeviceIdentity } from "../utils/device-identity-util.js";
 import { generateValidStartDate } from "../utils/time-util.js";
 import { getDanAnyDualTrackSession, importSourceDanAny } from "../utils/dan-any.js";
+import { signHongguoPortableRequest } from "../utils/hongguo-portable-sign.js";
 import { titleMatches, normalizeTitleForMatch } from "../utils/common-util.js";
 import { SegmentListResponse } from "../models/dandan-model.js";
 
@@ -96,11 +97,161 @@ function generateHongguoIdentity() {
 function getHongguoIdentity() {
   return getDeviceIdentity("hongguo", generateHongguoIdentity, {
     envVar: "HONGGUO_DEVICE_FILE",
+    valueEnvVar: "HONGGUO_DEVICE_IDENTITY",
     validate: (saved) => /^\d{16}$/.test(String(saved.deviceId || ""))
       && /^\d{16}$/.test(String(saved.iid || ""))
       && /^[0-9a-f-]{36}$/i.test(String(saved.cdid || ""))
       && /^[0-9a-f]{16}$/i.test(String(saved.openudid || "")),
   });
+}
+
+const HONGGUO_REGISTER_HOSTS = Object.freeze([
+  "log5-applog.fqnovel.com",
+  "log5-applog-lf.fqnovel.com",
+  "log5-applog-lq.fqnovel.com",
+]);
+const HONGGUO_REGISTER_UA = "com.phoenix.read/74932 (Linux; U; Android 14; zh_CN; 2211133C; Build/UKQ1.230804.001;tt-ok/3.12.13.20)";
+let hongguoRegisterPromise = null;
+
+function randomUuid() {
+  const bytes = new Uint8Array(16);
+  if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
+  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function extractHongguoRegisterCookie(headers) {
+  const values = typeof headers?.getSetCookie === "function"
+    ? headers.getSetCookie()
+    : [getHeader(headers, "set-cookie")];
+  const text = values.filter(Boolean).join("; ");
+  const installId = text.match(/(?:^|;\s*)install_id=([^;]+)/)?.[1];
+  const ttreq = text.match(/(?:^|;\s*)ttreq=([^;]+)/)?.[1];
+  return {
+    cookieInstallId: installId ? decodeURIComponent(installId) : "",
+    ttreq: ttreq ? decodeURIComponent(ttreq) : "",
+  };
+}
+
+async function registerHongguoDevice(identity, deadline = Infinity) {
+  const genTime = Date.now();
+  const reqId = randomUuid();
+  const header = {
+    display_name: "红果免费短剧",
+    aid: 8662,
+    app_version: "7.4.9.32",
+    version_code: 74932,
+    manifest_version_code: 74932,
+    update_version_code: 74932,
+    channel: "update_64",
+    package: "com.phoenix.read",
+    app_language: "zh",
+    os: "Android",
+    os_version: "14",
+    os_api: 34,
+    device_model: HONGGUO_DEVICE_MODEL,
+    device_brand: "Xiaomi",
+    device_manufacturer: "Xiaomi",
+    cpu_abi: "arm64-v8a",
+    density_dpi: 460,
+    resolution: "1080*2400",
+    language: "zh",
+    timezone: 8,
+    access: "wifi",
+    openudid: identity.openudid,
+    clientudid: identity.cdid,
+    cdid: identity.cdid,
+    region: "CN",
+    tz_name: "Asia/Shanghai",
+    tz_offset: 28800,
+    sim_region: "cn",
+    device_platform: "android",
+    not_request_sender: 0,
+    is_system_app: 0,
+    sdk_flavor: "cnInner",
+    sig_hash: "56a962410c494bbaf0b58dba20cae56f",
+  };
+  const payload = JSON.stringify({ magic_tag: "ss_app_log", header, _gen_time: genTime });
+  for (const host of HONGGUO_REGISTER_HOSTS) {
+    if (Date.now() >= deadline) break;
+    try {
+      const url = `https://${host}/service/2/device_register/?req_id=${reqId}&_rticket=${genTime}`;
+      const res = await hongguoNodeHttp.post(url, payload, {
+        headers: {
+          "user-agent": HONGGUO_REGISTER_UA,
+          "content-type": "application/json; charset=utf-8",
+          "x-ss-req-ticket": String(genTime),
+          "x-vc-bdturing-sdk-version": "4.0.3.cn",
+          "x-ss-stub": md5(stringToUtf8Bytes(payload)).toUpperCase(),
+        },
+        timeout: Math.max(1, Math.min(4000, deadline - Date.now())),
+      });
+      const data = typeof res?.data === "string" ? JSON.parse(res.data) : res?.data;
+      const deviceId = String(data?.device_id_str || data?.device_id || "");
+      const installId = String(data?.install_id_str || data?.install_id || "");
+      if (!deviceId || deviceId === "0" || !installId || installId === "0") continue;
+      const { cookieInstallId, ttreq } = extractHongguoRegisterCookie(res?.headers);
+      Object.assign(identity, {
+        deviceId,
+        iid: cookieInstallId || installId,
+        ttreq,
+        registered: true,
+        ...(data?.klink_egdi ? { klinkEgdi: String(data.klink_egdi) } : {}),
+      });
+      await saveDeviceIdentity("hongguo");
+      return identity;
+    } catch (error) {
+      log("info", `[Hongguo] 设备注册 ${host} 失败: ${error?.message || error}`);
+    }
+  }
+  return null;
+}
+
+let hongguoRegisterCooldownUntil = 0;
+let hongguoRegisterFailures = 0;
+
+export function resetHongguoRegisterCooldown() {
+  hongguoRegisterCooldownUntil = 0;
+  hongguoRegisterFailures = 0;
+}
+
+async function ensureHongguoRegistered(deadline = Infinity) {
+  const identity = getHongguoIdentity();
+  await deviceIdentityReady("hongguo");
+  if (identity.registered && identity.ttreq) return identity;
+  if (Date.now() < hongguoRegisterCooldownUntil || Date.now() >= deadline) return null;
+  if (!hongguoRegisterPromise) {
+    hongguoRegisterPromise = registerHongguoDevice(identity, deadline)
+      .then(result => {
+        if (result) {
+          hongguoRegisterFailures = 0;
+          hongguoRegisterCooldownUntil = 0;
+        } else {
+          hongguoRegisterFailures += 1;
+          const backoffMs = Math.min(30_000 * 2 ** (hongguoRegisterFailures - 1), 300_000);
+          hongguoRegisterCooldownUntil = Date.now() + backoffMs;
+          log("warn", `[Hongguo] 设备注册失败，冷却 ${Math.round(backoffMs / 1000)}s`);
+        }
+        return result;
+      })
+      .finally(() => { hongguoRegisterPromise = null; });
+  }
+  return await hongguoRegisterPromise;
+}
+
+function hongguoReadingCookie(identity) {
+  if (!identity?.registered || !identity.ttreq) return "";
+  return `install_id=${identity.iid}; ttreq=${identity.ttreq}`;
+}
+
+function hongguoReadingNonce() {
+  const bytes = new Uint8Array(4);
+  if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
+  else for (let i = 0; i < 4; i++) bytes[i] = Math.floor(Math.random() * 256);
+  return `${Date.now()}-${new Uint32Array(bytes.buffer)[0] % 2147483647}`;
 }
 
 // 风控熔断：收到空响应/设备拒绝/服务端冷却指令后进入全局冷却期，期内 search 直接
@@ -138,6 +289,7 @@ const WEB_ORIGIN = "https://hongguoduanju.com";
 const WEB_BROWSER_HEADERS = Object.freeze({
   "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
   referer: `${WEB_ORIGIN}/`,
+  "x-xs-from-web": "1",
   "accept-language": "zh-CN,zh;q=0.9",
 });
 
@@ -399,11 +551,15 @@ function looksLikeTextPayload(value) {
 
 function decodeWidgetPayloadBytes(bytes) {
   const text = utf8BytesToString(bytes);
-  if (looksLikeTextPayload(text)) return text;
+  try {
+    JSON.parse(text);
+    return text;
+  } catch { /* 可能是压缩数据，继续尝试解压 */ }
   try {
     const restored = utf8BytesToString(decompressBrotli(bytes));
-    if (looksLikeTextPayload(restored)) return restored;
-  } catch { /* 不是 Brotli 数据时保留 UTF-8 解码结果 */ }
+    JSON.parse(restored);
+    return restored;
+  } catch { /* 不是 Brotli 压缩的 JSON 时保留 UTF-8 解码结果 */ }
   return text;
 }
 
@@ -446,7 +602,7 @@ async function hongguoTransportRequest(method, url, { headers = {}, body = null,
     ? {
         ...headers,
         "accept-encoding": "identity",
-        ...(isFqnovelHost(url) ? { cookie: "" } : {}),
+        ...(isFqnovelHost(url) ? { cookie: headers.cookie || "" } : {}),
       }
     : headers;
   const send = (targetHeaders, sendTimeout) => method === "GET"
@@ -1333,17 +1489,25 @@ export default class HongguoSource extends BaseSource {
   async request(method, path, { body = null, extraQuery = {}, comment = false } = {}) {
     getHongguoIdentity();
     await deviceIdentityReady("hongguo");
+    const isSearchPath = String(path || "").startsWith("/reading/bookapi/search/");
+    // 跨主机总预算：注册、换身份重试都计入同一预算，避免串行叠加超时
+    const deadline = Date.now() + HONGGUO_API_TOTAL_TIMEOUT_MS;
+    let activeReadingIdentity = isSearchPath
+      ? await ensureHongguoRegistered(deadline)
+      : null;
+    let activeReadingCookie = hongguoReadingCookie(activeReadingIdentity);
     const payload = body == null ? null : JSON.stringify(body);
     const failures = [];
     // 单身份：被封（空响应/设备拒绝）时换新身份落盘并重试一次，再失败就熔断，
     // 不再像旧实现那样 3 设备 × 6 主机 × 3 次在封禁期内持续敲门。
     // 主机切换只对网络层错误；业务/风控错误换主机无意义（冷却与主机无关）。
     let rotated = false;
-    // 跨主机总预算：换身份重试也计入同一预算，避免 5 主机 × 单主机超时串行叠加
-    const deadline = Date.now() + HONGGUO_API_TOTAL_TIMEOUT_MS;
+    const hosts = isSearchPath
+      ? ["api5-normal-sinfonlinec.fqnovel.com", ...this.getApiHosts().filter(host => host !== "api5-normal-sinfonlinec.fqnovel.com")]
+      : this.getApiHosts();
     while (true) {
       let rotateAndRetry = false;
-      for (const apiHost of this.getApiHosts()) {
+      for (const apiHost of hosts) {
         if (Date.now() >= deadline) break;
         try {
           const headers = {};
@@ -1364,8 +1528,39 @@ export default class HongguoSource extends BaseSource {
             // 先节流再生成 URL/签名，避免排队等待让 _rticket 与 X-Khronos 滞后于真实发送时间
             if (comment) await this.throttle(COMMENT_THROTTLE_MS, COMMENT_THROTTLE_JITTER_MS);
             else await this.throttle();
-            const url = this.buildUrl(path, extraQuery, apiHost);
-            Object.assign(headers, signHongguoRequest(url, { headers }));
+            let url;
+            if (isSearchPath) {
+              const identity = getHongguoIdentity();
+              const pairs = Object.entries({
+                ...CLIENT_CONFIG.baseQuery,
+                ...extraQuery,
+                device_id: identity.deviceId,
+                iid: identity.iid,
+                cdid: identity.cdid,
+                openudid: identity.openudid,
+                os: "android",
+                dpi: "460",
+                resolution: "1080*2400",
+                host_abi: "arm64-v8a",
+              });
+              const portable = signHongguoPortableRequest(
+                path, pairs, Date.now(), identity.deviceId,
+                CLIENT_CONFIG.baseQuery.version_name, method === "GET" ? null : payload
+              );
+              url = `https://${apiHost}${path}?${portable.query}`;
+              Object.assign(headers, portable.headers);
+              headers["x-ss-dp"] = "8662";
+              if (activeReadingCookie) {
+                headers.cookie = activeReadingCookie;
+                headers["x-reading-request"] = hongguoReadingNonce();
+                headers["x-vc-bdturing-sdk-version"] = "4.0.3.cn";
+                headers.lc = activeReadingIdentity.lc || "cn-sh";
+              }
+            } else {
+              url = this.buildUrl(path, extraQuery, apiHost);
+              Object.assign(headers, signHongguoRequest(url, { headers }));
+            }
+            if (Date.now() >= deadline) break;
             response = await hongguoTransportRequest(method, url, {
               headers,
               body: method === "GET" ? null : payload,
@@ -1389,12 +1584,20 @@ export default class HongguoSource extends BaseSource {
             throw error;
           }
           if (error && error.rotateDevice) {
+            if (isSearchPath && Date.now() < hongguoRegisterCooldownUntil) {
+              noteHongguoRiskControl();
+              throw error;
+            }
             if (!rotated) {
               rotated = true;
               rotateAndRetry = true;
               const oldId = maskHongguoDeviceId(getHongguoIdentity().deviceId);
               rotateDeviceIdentity("hongguo");
               await deviceIdentityReady("hongguo");
+              if (isSearchPath) {
+                activeReadingIdentity = await ensureHongguoRegistered(deadline);
+                activeReadingCookie = hongguoReadingCookie(activeReadingIdentity);
+              }
               log("warn", `[Hongguo] 设备身份 ${oldId} 不可用，已换新身份重试一次: ${message}`);
             } else {
               noteHongguoRiskControl();
@@ -1411,6 +1614,11 @@ export default class HongguoSource extends BaseSource {
       }
       if (rotateAndRetry) continue;
       break;
+    }
+    if (failures.length === 0 && Date.now() >= deadline) {
+      const timeoutError = new Error(`红果请求超时，总预算 ${HONGGUO_API_TOTAL_TIMEOUT_MS}ms 已用尽`);
+      timeoutError.name = "HongguoTimeoutError";
+      throw timeoutError;
     }
     const details = failures.map(({ host, message }) => `${host}: ${message}`).join(" | ");
     const requestError = new Error(`红果请求失败，${failures.length} 条线路均不可用: ${details}`);
@@ -1471,17 +1679,20 @@ export default class HongguoSource extends BaseSource {
           const params = {
             query: keyword,
             tab_name: "feed",
+            tab_type: "11",
             search_source: "1",
             offset: String(offset),
-            count: "10",
+            count: "20",
             use_correct: "true",
+            user_is_login: "0",
+            bookshelf_search_plan: "4",
           };
           if (passback) params.passback = passback;
           if (searchId) params.search_id = searchId;
           const payload = await this.request("GET", "/reading/bookapi/search/tab/v", { extraQuery: params });
           const tabs = payload.search_tabs || [];
           if (!tabs.length) break;
-          const tab = tabs[0];
+          const tab = tabs.find(item => String(item.tab_type) === "11") || tabs[0];
           const data = tab.data || [];
           for (const cell of data) {
             for (const item of parseSearchCellItems(cell)) {
@@ -1510,15 +1721,25 @@ export default class HongguoSource extends BaseSource {
       // App 搜索接口返回空响应时联想接口通常仍可用，用剧集 ID 列表兜底，集数交给详情接口补全
       const results = [];
       const seen = new Set();
+      const suggestQuery = (keyword) => ({
+        q: keyword,
+        bookshelf_search_plan: "4",
+        bookstore_tab: "16",
+        count: "0",
+        need_personal_recommend: "1",
+        need_preload: "true",
+        search_source: "1",
+        tab_name: "feed",
+      });
       const payload = await this.request("GET", "/reading/bookapi/search/suggest/v", {
-        extraQuery: { query: keyword },
+        extraQuery: suggestQuery(keyword),
       });
       appendSuggestItems(results, seen, payload);
       if (results.length) {
         // 联想接口单次只给约 10 条，多季短剧会漏季；确认是同系列后再用「剧名第」补查
         const extraQueries = getSuggestSeasonSiblings(results, keyword);
         const extraPayloads = await Promise.allSettled(extraQueries.map((query) => this.request(
-          "GET", "/reading/bookapi/search/suggest/v", { extraQuery: { query } },
+          "GET", "/reading/bookapi/search/suggest/v", { extraQuery: suggestQuery(query) },
         )));
         for (const [index, extra] of extraPayloads.entries()) {
           if (extra.status === "rejected") {

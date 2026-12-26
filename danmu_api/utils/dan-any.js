@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createRequire } from 'node:module';
-import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
+import { promisify } from 'node:util';
+import { brotliDecompress, gunzip, inflate, inflateRaw } from 'node:zlib';
 import { adapterCatalog, FORMAT_ALIASES } from '@dan-uni/dan-any/adapters/catalog';
 import { detectLiteSync, importLiteSync } from '@dan-uni/dan-any/lite/adapters/all';
 import {
@@ -19,6 +20,9 @@ import { runWithTrace } from './pipeline-trace.js';
 const DDPLAY_ADAPTER_ID = 'dan_any.adapter.ddplay-json';
 const BILI_XML_ADAPTER_ID = 'dan_any.adapter.bili-xml';
 const ASS_ADAPTER_ID = 'dan_any.adapter.generic-ass';
+const BINARY_ADAPTER_IDS = new Set(
+  adapterCatalog.filter(entry => entry.payloadKind === 'binary').map(entry => entry.adapterId)
+);
 const TIMELINE_PLUGIN_ID = 'dan_any.plugin.timeline';
 const NATIVE_DOWNGRADE_PLUGIN_ID = 'dan_any.plugin.native-downgrade';
 const WEIGHT_FORMULA_PLUGIN_ID = 'dan_any.plugin.weight-formula';
@@ -243,6 +247,7 @@ function estimateDanAnyCommentCount(input, options = {}) {
   if (Number.isFinite(explicitCount) && explicitCount >= 0) return Math.trunc(explicitCount);
   if (Array.isArray(input)) return input.length;
   if (input === null || input === undefined) return 0;
+  if (input instanceof Uint8Array) return null;
   if (typeof input !== 'object' && typeof input !== 'string') return null;
 
   let maxArrayLength = 0;
@@ -842,7 +847,20 @@ async function importSourceDanAnyLite(adapterId, input, options) {
   if (isObjectInput) {
     records = lite.importObject(input, adapterId);
   } else {
-    records = lite.import(input, adapterId);
+    let importInput = input;
+    if (input instanceof Uint8Array) {
+      const binary = BINARY_ADAPTER_IDS.has(adapterId) || /\.(?:pb|binpb|sqlite|db)$/i.test(options.filename || '');
+      const normalized = await normalizeDanAnyLiteInput(input, options.filename || '', {
+        binary,
+        codecHint: options.codecHint || '',
+        forcedLite: true,
+      });
+      if (normalized === null && detectDanAnyCodecHint(input, options.filename || '', options.codecHint || '')) return [];
+      importInput = typeof normalized === 'string'
+        ? new TextEncoder().encode(normalized)
+        : normalized || input;
+    }
+    records = lite.import(importInput, adapterId);
   }
 
   const adOffset = Number.isFinite(adDurationMs) && adDurationMs > 0 ? Math.trunc(adDurationMs) : 0;
@@ -888,6 +906,23 @@ async function importSourceDanAnyLite(adapterId, input, options) {
   }
 
   return typeof postProcess === 'function' ? postProcess(results) : results;
+}
+
+export async function assertDanAnyChannelConformity(adapterId, payload, { label = '' } = {}) {
+  if (payload === null || payload === undefined) return null;
+  let parsed;
+  try {
+    parsed = await withDanAnyDirectCaptureSuppressed(() =>
+      importSourceDanAny(adapterId, payload, { mode: 'lite' })
+    );
+  } catch (error) {
+    throw new Error(`${label || adapterId} dan-any 未发现符合项: ${error?.message || error}`, { cause: error });
+  }
+  if (parsed === null) return null;
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    throw new Error(`${label || adapterId} dan-any 未发现符合项`);
+  }
+  return parsed;
 }
 
 export async function importSourceDanAny(adapterId, input, options = {}) {
@@ -939,14 +974,18 @@ export async function importSourceDanAny(adapterId, input, options = {}) {
   const payload = typeof input === 'string' || input instanceof Uint8Array
     ? input
     : JSON.stringify(input);
-  if (typeof payload === 'string' && !payload.trim()) return [];
-  if (payload instanceof Uint8Array && payload.length === 0) return [];
+  const importOpts = {};
+  if (options.filename) importOpts.filename = options.filename;
+  if (payload instanceof Uint8Array) {
+    const hint = detectDanAnyCodecHint(payload, options.filename || '', options.codecHint || '');
+    if (hint && hint !== 'NONE') importOpts.codecHint = hint.toLowerCase();
+  }
 
   const runtime = await getRuntime();
   const { pkg, client, timelinePb, weightFormulaPb } = runtime;
   await runtime.ensureAdapter(adapterId);
 
-  let bundleBytes = await client.importBytes(payload, adapterId);
+  let bundleBytes = await client.importBytes(payload, adapterId, importOpts);
   const steps = [];
   const downgradeStep = await buildNativeDowngradeStep(runtime, bundleBytes);
   if (downgradeStep) steps.push(downgradeStep);
@@ -1056,19 +1095,109 @@ function looksLikeUtf16(bytes, littleEndian) {
   return asciiText >= 4 && asciiText * 4 >= pairs && asciiText > lowNul * 2;
 }
 
-function normalizeDanAnyLiteInput(input, filename = '') {
-  let bytes = input instanceof Uint8Array ? input : Buffer.from(String(input), 'utf8');
-  try {
-    if (bytes.length >= 2 && bytes[0] === 0x1F && bytes[1] === 0x8B) {
-      bytes = gunzipSync(bytes);
-    } else if (bytes.length >= 2 && bytes[0] === 0x78 && [0x01, 0x5E, 0x9C, 0xDA].includes(bytes[1])) {
-      bytes = inflateSync(bytes);
-    } else if (filename.toLowerCase().endsWith('.br') || (bytes.length >= 1 && (bytes[0] & 0x0F) === 0x0B)) {
-      bytes = brotliDecompressSync(bytes);
-    }
-  } catch {
-    return null;
+const MAX_DAN_ANY_DECOMPRESSED_BYTES = 64 * 1024 * 1024;
+
+function looksLikePlaintextDanmaku(bytes) {
+  const offset = bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF ? 3 : 0;
+  const limit = Math.min(bytes.length, offset + 512);
+  let leading = 0;
+  let printable = 0;
+  for (let i = offset; i < limit; i++) {
+    const b = bytes[i];
+    if (b === 0) return false;
+    if (b === 0x09 || b === 0x0A || b === 0x0D || (b >= 0x20 && b <= 0x7E) || b >= 0x80) printable++;
+    else return false;
+    if (!leading && b !== 0x20 && b !== 0x09 && b !== 0x0A && b !== 0x0D) leading = b;
   }
+  return printable * 10 >= (limit - offset) * 9
+    && (leading === 0x3C || leading === 0x7B || leading === 0x5B || (leading >= 0x41 && leading <= 0x7A));
+}
+
+/** 低配设备、显式 Lite 或 dual-track 前台 Lite 会话用 node:zlib 直接解压，避免预热 Full/WASM。 */
+function shouldUseNodeZlib() {
+  return getActiveDanAnyMode() === 'lite'
+    || resolveEffectiveDanAnyMode() === 'lite'
+    || getHostResourceProfile()?.tier === 'constrained';
+}
+
+const asyncGunzip = promisify(gunzip);
+const asyncInflate = promisify(inflate);
+const asyncInflateRaw = promisify(inflateRaw);
+const asyncBrotliDecompress = promisify(brotliDecompress);
+
+const VALID_DAN_ANY_CODEC_HINTS = new Set(['GZIP', 'ZLIB', 'DEFLATE', 'BROTLI', 'NONE']);
+const ZLIB_DECOMPRESS_OPTIONS = { maxOutputLength: MAX_DAN_ANY_DECOMPRESSED_BYTES };
+
+async function decompressNodeZlib(bytes, codecHint) {
+  if (!codecHint || codecHint === 'NONE') return bytes;
+  try {
+    switch (codecHint) {
+      case 'GZIP': return await asyncGunzip(bytes, ZLIB_DECOMPRESS_OPTIONS);
+      case 'ZLIB': return await asyncInflate(bytes, ZLIB_DECOMPRESS_OPTIONS);
+      case 'DEFLATE': return await asyncInflateRaw(bytes, ZLIB_DECOMPRESS_OPTIONS);
+      case 'BROTLI': return await asyncBrotliDecompress(bytes, ZLIB_DECOMPRESS_OPTIONS);
+      default: return bytes;
+    }
+  } catch (error) {
+    log('warn', `[system] [dan-any] node:zlib 弹幕流解压失败: ${error?.message || error}`);
+    return looksLikePlaintextDanmaku(bytes) ? bytes : null;
+  }
+}
+
+function detectDanAnyCodecHint(bytes, filename = '', explicitHint = '') {
+  const normalized = typeof explicitHint === 'string' ? explicitHint.toUpperCase() : '';
+  if (VALID_DAN_ANY_CODEC_HINTS.has(normalized)) return normalized;
+  if (bytes.length >= 2 && bytes[0] === 0x1F && bytes[1] === 0x8B) return 'GZIP';
+  if (bytes.length >= 2 && bytes[0] === 0x78 && [0x01, 0x5E, 0x9C, 0xDA].includes(bytes[1])) return 'ZLIB';
+  if (filename.split(/[?#]/)[0].toLowerCase().endsWith('.br')) return 'BROTLI';
+  return '';
+}
+
+/** 解压弹幕流；brotli / raw deflate 需提供 filename 或 codecHint。 */
+export async function decompressDanAnyBytes(input, { filename = '', codecHint = '', preferNodeZlib = false } = {}) {
+  if (!(input instanceof Uint8Array) || input.length === 0) return null;
+  const hint = detectDanAnyCodecHint(input, filename, codecHint);
+  if (preferNodeZlib || shouldUseNodeZlib()) return await decompressNodeZlib(input, hint);
+  if (hint === 'NONE') return input;
+  try {
+    const runtime = await getRuntime();
+    const { pkg, client } = runtime;
+    const codecNames = pkg.parser.Codec;
+    const resolvedCodec = typeof hint === 'string' ? codecNames[hint] : undefined;
+    const codec = typeof resolvedCodec === 'number' && resolvedCodec !== codecNames.UNKNOWN ? resolvedCodec : undefined;
+    const request = pkg.create(pkg.RequestSchema, {
+      payload: {
+        case: 'normalizeInput',
+        value: pkg.create(pkg.NormalizeInputRequestSchema, {
+          data: input,
+          filename,
+          codecHint: codec,
+          decodeTextEncoding: false,
+        }),
+      },
+    });
+    const response = pkg.fromBinary(pkg.ResponseSchema, client.process(pkg.toBinary(pkg.RequestSchema, request)));
+    if (response?.payload?.case !== 'normalizeInput') return null;
+    const data = response.payload.value?.data;
+    return data instanceof Uint8Array && data.length > 0 ? data : null;
+  } catch (error) {
+    log('warn', `[system] [dan-any] 弹幕流解压失败: ${error?.message || error}`);
+    return looksLikePlaintextDanmaku(input) ? input : null;
+  }
+}
+
+async function normalizeDanAnyLiteInput(input, filename = '', { binary = false, codecHint = '', forcedLite = false } = {}) {
+  if (!forcedLite && /\.(?:ass|ssa)$/i.test(filename.split(/[?#]/)[0])) return null;
+  let bytes = input instanceof Uint8Array ? input : Buffer.from(String(input), 'utf8');
+  if (input instanceof Uint8Array) {
+    const hint = detectDanAnyCodecHint(bytes, filename, codecHint);
+    if (hint && hint !== 'NONE') {
+      const normalized = await decompressNodeZlib(bytes, hint);
+      if (!normalized) return null;
+      bytes = normalized;
+    }
+  }
+  if (binary) return bytes;
   if (bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF) return bytes.subarray(3);
   if (bytes.length >= 2 && bytes[0] === 0xFF && bytes[1] === 0xFE) return new TextDecoder('utf-16le').decode(bytes.subarray(2));
   if (bytes.length >= 2 && bytes[0] === 0xFE && bytes[1] === 0xFF) return new TextDecoder('utf-16be').decode(bytes.subarray(2));
@@ -1083,7 +1212,18 @@ export async function parseDanAny(input, options = {}) {
     ...(filename ? { filename } : {}),
     ...(contentType ? { contentType } : {}),
   };
-  const liteInput = normalizeDanAnyLiteInput(input, filename);
+  if (input instanceof Uint8Array) {
+    const hint = detectDanAnyCodecHint(input, filename, options.codecHint || '');
+    if (hint && hint !== 'NONE') detectOpts.codecHint = hint.toLowerCase();
+  }
+  const forcedLite = resolveEffectiveDanAnyMode() === 'lite' || getActiveDanAnyMode() === 'lite';
+  const binary = BINARY_ADAPTER_IDS.has(detectLiteSync(input, detectOpts) || '')
+    || /\.(?:pb|binpb|sqlite|db)$/i.test(filename.split(/[?#]/)[0]);
+  const liteInput = await normalizeDanAnyLiteInput(input, filename, {
+    binary,
+    codecHint: options.codecHint || '',
+    forcedLite,
+  });
   if (liteInput !== null) {
     try {
       const adapterId = detectLiteSync(liteInput, detectOpts);
@@ -1101,12 +1241,14 @@ export async function parseDanAny(input, options = {}) {
         }
         const entry = ADAPTER_BY_ID.get(adapterId);
         const format = entry ? entry.shortFormat : adapterId.replace(/^dan_any\.adapter\./, '');
-        return { adapterId, format, comments };
+        if (comments.length > 0) return { adapterId, format, comments };
+        if (forcedLite) return { adapterId, format, comments };
       }
     } catch (error) {
       log('warn', `[system] [dan-any] Lite 解析失败，回退 Full: ${error?.message || error}`);
     }
   }
+  if (forcedLite) return null;
 
   const runtime = await getRuntime();
   const { client } = runtime;
@@ -1186,6 +1328,8 @@ function resolveAssParams(envs) {
   const opacity = Math.round(number('assOpacity', 100, 0, 100));
   const displayArea = number('assDisplayArea', 40, 10, 100);
   const scrollArea = displayArea / 100;
+  const topArea = number('assTopArea', 0, 0, 100) / 100 || scrollArea;
+  const bottomIgnoreReserve = boolean('assBottomIgnoreReserve', false);
   const scrollTimeMs = Math.round(number('assScrollDuration', 10, 1, 30) * 1000);
   const fixTimeMs = Math.round(number('assStaticDuration', 5, 1, 30) * 1000);
   const bold = boolean('assBold', false);
@@ -1201,6 +1345,8 @@ function resolveAssParams(envs) {
     sideMargin,
     opacity,
     scrollArea,
+    topArea,
+    bottomIgnoreReserve,
     bottomReservePx: ASS_BOTTOM_RESERVE_PX,
     scrollTimeMs,
     fixTimeMs,
@@ -1277,6 +1423,8 @@ async function convertAssLite(danmuData, envs) {
     assBottomReservePx: params.bottomReservePx,
     assReferenceHeight: params.referenceHeight,
     assScrollArea: params.scrollArea,
+    assTopArea: params.topArea,
+    assBottomIgnoreReserve: params.bottomIgnoreReserve,
     assScrollTimeMs: params.scrollTimeMs,
     assFixTimeMs: params.fixTimeMs,
     assLineGap: params.lineGap,
@@ -1360,6 +1508,8 @@ async function convertAss(danmuData, envs) {
       overrideOpacity: true,
       bottomReservePx: params.bottomReservePx,
       scrollArea: params.scrollArea,
+      topArea: params.topArea,
+      bottomIgnoreReserve: params.bottomIgnoreReserve,
       scrollTimeMs: params.scrollTimeMs,
       fixTimeMs: params.fixTimeMs,
       lineGap: params.lineGap,

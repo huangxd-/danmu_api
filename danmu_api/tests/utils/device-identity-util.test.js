@@ -59,3 +59,43 @@ test('device identity falls back to in-memory when file is invalid or unwritable
   // 同进程内复用同一份
   assert.equal(getDeviceIdentity('test-fallback', factory, { envVar: 'TEST_DEVICE_FILE', validate }), identity);
 });
+
+test('device identity valueEnvVar overrides generated identity with valid JSON only', t => {
+  process.env.TEST_DEVICE_VALUE = JSON.stringify({ deviceNum: 'ID777'.padEnd(32, '0') });
+  t.after(() => {
+    delete process.env.TEST_DEVICE_VALUE;
+    resetDeviceIdentity('test-env-override');
+  });
+
+  resetDeviceIdentity('test-env-override');
+  const overridden = getDeviceIdentity('test-env-override', factory, {
+    valueEnvVar: 'TEST_DEVICE_VALUE',
+    validate,
+  });
+  assert.equal(overridden.deviceNum, 'ID777'.padEnd(32, '0'));
+
+  process.env.TEST_DEVICE_VALUE = '{"deviceNum":"invalid"}';
+  const regenerated = getDeviceIdentity('test-env-override-2', factory, {
+    valueEnvVar: 'TEST_DEVICE_VALUE',
+    validate,
+  });
+  assert.match(regenerated.deviceNum, /^ID\d+0+$/);
+  resetDeviceIdentity('test-env-override-2');
+});
+
+test('env-provided device identity is not overwritten by rotation', t => {
+  const value = 'ID999'.padEnd(32, '0');
+  process.env.TEST_DEVICE_VALUE = JSON.stringify({ deviceNum: value });
+  t.after(() => {
+    delete process.env.TEST_DEVICE_VALUE;
+    resetDeviceIdentity('test-env-rotation');
+  });
+
+  resetDeviceIdentity('test-env-rotation');
+  const identity = getDeviceIdentity('test-env-rotation', factory, {
+    valueEnvVar: 'TEST_DEVICE_VALUE',
+    validate,
+  });
+  assert.equal(rotateDeviceIdentity('test-env-rotation'), identity);
+  assert.equal(identity.deviceNum, value);
+});

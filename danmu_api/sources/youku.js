@@ -7,6 +7,13 @@ import { md5, convertToAsciiSum } from "../utils/codec-util.js";
 import { generateValidStartDate } from "../utils/time-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { SegmentListResponse } from '../models/dandan-model.js';
+import { resolveSourceChannels, runChannelFallback, parseChannelJson, assertChannelSuccess } from '../utils/source-channels.js';
+import { assertDanAnyChannelConformity } from '../utils/dan-any.js';
+
+const youkuSegmentContext = new WeakMap();
+const YOUKU_APK_SALT = 'HsX7gMW8FvcHIPs4dgyxDrK7ff4ANJDj';
+const YOUKU_WEB_SALT = 'MkmC9SoIw6xCkSKHhJ7b5D2r51kBiREr';
+const YOUKU_MTOP_APP_KEY = '24679788';
 
 // =====================
 // 获取优酷弹幕
@@ -32,6 +39,246 @@ function generateLocalCna() {
     cna += chars[byte % chars.length];
   }
   return cna;
+}
+
+const YOUKU_MTOP_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/79.0.3945.88 Safari/537.36';
+const YOUKU_APK_CHANNELS = {
+  apk: { salt: YOUKU_APK_SALT, ctype: "3002", cver: "3.0.9", extraBody: { aid: "", cid: "0", lid: "", ouid: "", num: 360, adid: "" } },
+  web: { salt: YOUKU_WEB_SALT, ctype: 10004, cver: "v1.0", extraBody: {} },
+};
+
+function youkuUtf8ToLatin1(str) {
+  let result = '';
+  for (let i = 0; i < str.length; i++) {
+    const charCode = str.charCodeAt(i);
+    if (charCode > 255) result += encodeURIComponent(str[i]);
+    else result += str[i];
+  }
+  return result;
+}
+
+function youkuBase64Encode(input) {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let output = '';
+  let buffer = 0;
+  let bufferLength = 0;
+  for (let i = 0; i < input.length; i++) {
+    buffer = (buffer << 8) | input.charCodeAt(i);
+    bufferLength += 8;
+    while (bufferLength >= 6) {
+      output += chars[(buffer >> (bufferLength - 6)) & 0x3F];
+      bufferLength -= 6;
+    }
+  }
+  if (bufferLength > 0) output += chars[(buffer << (6 - bufferLength)) & 0x3F];
+  while (output.length % 4 !== 0) output += '=';
+  return output;
+}
+
+function youkuMtopSign(ctx, data, t) {
+  return md5([String(ctx._m_h5_tk).slice(0, 32), t, YOUKU_MTOP_APP_KEY, data].join('&')).toString().toLowerCase();
+}
+
+function youkuBuildMtopRequest(ctx, mat, channel) {
+  const cfg = YOUKU_APK_CHANNELS[channel];
+  const msg = {
+    ctime: Date.now(),
+    ctype: cfg.ctype,
+    cver: cfg.cver,
+    guid: ctx.cna,
+    mat,
+    mcount: 1,
+    pid: 0,
+    sver: "3.1.0",
+    type: 1,
+    vid: ctx.video_id,
+    ...cfg.extraBody,
+  };
+  const msg_b64encode = youkuBase64Encode(youkuUtf8ToLatin1(JSON.stringify(msg)));
+  msg.msg = msg_b64encode;
+  msg.sign = md5(`${msg_b64encode}${cfg.salt}`).toString().toLowerCase();
+
+  const data = JSON.stringify(msg);
+  const t = Date.now();
+  const params = {
+    jsv: "2.5.6",
+    appKey: YOUKU_MTOP_APP_KEY,
+    t,
+    sign: youkuMtopSign(ctx, data, t),
+    api: "mopen.youku.danmu.list",
+    v: "1.0",
+    type: "originaljson",
+    dataType: "jsonp",
+    timeout: "20000",
+    jsonpIncPrefix: "utility",
+  };
+  return { url: `${ctx.api_danmaku}?${buildQueryString(params)}`, data };
+}
+
+export function isYoukuCdnAuthError(error) {
+  const status = error?.status ?? error?.statusCode ?? error?.response?.status;
+  const message = String(error?.message || error || '');
+  return status === 401 || status === 403
+    || /HTTP error! status: (401|403)\b/.test(message);
+}
+
+export function isYoukuCdnTokenError(error) {
+  const message = String(error?.message || error || '');
+  return isYoukuCdnAuthError(error) || error?.isYoukuCdnTokenFailure === true
+    || /未返回 listUrl|token.*expired|invalid.*token/i.test(message);
+}
+
+async function youkuFetchCdnListUrl(ctx) {
+  if (ctx.listUrl) return ctx.listUrl;
+  if (ctx.cdnUnavailable) throw new Error('CDN 弹幕令牌不可用');
+  if (ctx.cdnRetryAfter > Date.now()) throw new Error('CDN 弹幕令牌暂不可用');
+  if (!ctx.listUrlPromise) {
+    ctx.listUrlPromise = (async () => {
+      const t = Date.now();
+      const data = JSON.stringify({ vid: ctx.video_id });
+      const params = {
+        jsv: "2.5.6",
+        appKey: YOUKU_MTOP_APP_KEY,
+        t,
+        sign: youkuMtopSign(ctx, data, t),
+        api: "mtop.youku.danmu.common.refreshAccessToken",
+        v: "1.0",
+        type: "originaljson",
+        dataType: "json",
+      };
+      const url = `https://acs.youku.com/h5/mtop.youku.danmu.common.refreshAccessToken/1.0/?${buildQueryString(params)}`;
+      const res = await httpPost(url, buildQueryString({ data }), {
+        headers: {
+          "Cookie": `_m_h5_tk=${ctx._m_h5_tk};_m_h5_tk_enc=${ctx._m_h5_tk_enc};`,
+          "Referer": "https://v.youku.com",
+          "Content-Type": "application/x-www-form-urlencoded",
+          "User-Agent": YOUKU_MTOP_UA,
+        },
+        allow_redirects: false,
+        retries: 1,
+      });
+      let payload;
+      try {
+        payload = parseChannelJson(res, '[youku] refreshAccessToken 外层');
+        assertChannelSuccess(payload, { label: '[youku] refreshAccessToken 外层', allowedCodes: [0, '0', 'SUCCESS'] });
+      } catch (error) {
+        error.isYoukuCdnTokenFailure = true;
+        throw error;
+      }
+      const rawResult = payload.data?.result;
+      let result;
+      try {
+        result = typeof rawResult === "string" ? JSON.parse(rawResult) : rawResult;
+      } catch {
+        throw new Error('[youku] refreshAccessToken 内层 result 非合法 JSON');
+      }
+      if (!result || typeof result !== 'object') throw new Error('[youku] refreshAccessToken 内层响应缺少 result');
+      if (result.code !== undefined && !['0', 0].includes(result.code)) {
+        throw new Error(`[youku] refreshAccessToken 内层返回非预期 code=${result.code}${result.message ? ` msg=${result.message}` : ''}`);
+      }
+      const listUrl = result?.listUrl || result?.data?.listUrl;
+      if (!listUrl) throw new Error('[youku] refreshAccessToken 内层未返回 listUrl');
+      ctx.listUrl = listUrl;
+      return listUrl;
+    })().catch(error => {
+      if (isYoukuCdnTokenError(error)) ctx.cdnUnavailable = true;
+      else {
+        const failures = ctx.cdnRetryFailures || 0;
+        ctx.cdnRetryFailures = failures + 1;
+        ctx.cdnRetryAfter = Date.now() + Math.min(5_000 * 2 ** failures, 30_000);
+      }
+      throw error;
+    }).finally(() => { ctx.listUrlPromise = null; });
+  }
+  return await ctx.listUrlPromise;
+}
+
+function youkuCdnMatUrl(listUrl, mat) {
+  return `${listUrl}${listUrl.includes('?') ? '&' : '?'}mat=${mat}&grade=0`;
+}
+
+function youkuExtractListUrl(url) {
+  try {
+    const parsed = new URL(url);
+    parsed.searchParams.delete('mat');
+    parsed.searchParams.delete('grade');
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
+async function youkuRequestMtopMat(ctx, mat, channel) {
+  const { url, data } = youkuBuildMtopRequest(ctx, mat, channel);
+  const response = await httpPost(url, buildQueryString({ data }), {
+    headers: {
+      "Cookie": `_m_h5_tk=${ctx._m_h5_tk};_m_h5_tk_enc=${ctx._m_h5_tk_enc};`,
+      "Referer": "https://v.youku.com",
+      "Content-Type": "application/x-www-form-urlencoded",
+      "User-Agent": YOUKU_MTOP_UA,
+    },
+    allow_redirects: false,
+    retries: 1,
+  });
+  const payload = parseChannelJson(response, '[youku] mtop 外层');
+  assertChannelSuccess(payload, { label: '[youku] mtop 外层', allowedCodes: [0, '0', 'SUCCESS'] });
+  const raw = payload.data?.result;
+  if (!raw) {
+    await assertDanAnyChannelConformity('dan_any.adapter.youku-json', payload, { label: '[youku] mtop 内层' });
+    throw new Error('[youku] mtop 内层响应缺少 result');
+  }
+  let result;
+  try {
+    result = typeof raw === "string" ? JSON.parse(raw) : raw;
+  } catch {
+    throw new Error('[youku] mtop 内层 result 非合法 JSON');
+  }
+  if (!result || typeof result !== 'object') throw new Error('[youku] mtop 内层 result 非对象');
+  if (String(result.code) === "-1") throw new Error(`[youku] mtop 内层 code=-1: ${result.message || ''}`);
+  if (result.code !== undefined && ![0, '0', 1, '1'].includes(String(result.code))) {
+    throw new Error(`[youku] mtop 内层返回非预期 code=${result.code}${result.message ? ` msg=${result.message}` : ''}`);
+  }
+  const items = result.data?.result;
+  if (!Array.isArray(items)) {
+    const listType = items === null ? 'null' : typeof items;
+    throw new Error(`[youku] mtop 内层返回不符合 youku-json 结构 (列表类型=${listType})`);
+  }
+  return items;
+}
+
+async function youkuRequestCdnMat(ctx, mat) {
+  const request = async (listUrl) => await httpGet(youkuCdnMatUrl(listUrl, mat), {
+    headers: { "Referer": "https://v.youku.com", "User-Agent": YOUKU_MTOP_UA },
+    retries: 1,
+  });
+  let listUrl = await youkuFetchCdnListUrl(ctx);
+  let response;
+  try {
+    response = await request(listUrl);
+  } catch (error) {
+    if (!isYoukuCdnAuthError(error)) throw error;
+    ctx.listUrl = '';
+    listUrl = await youkuFetchCdnListUrl(ctx);
+    response = await request(listUrl);
+  }
+  if (response?.status === 401 || response?.status === 403 || /token.*expired|invalid.*token/i.test(JSON.stringify(response?.data || ''))) {
+    ctx.listUrl = '';
+    listUrl = await youkuFetchCdnListUrl(ctx);
+    if (Array.isArray(ctx.segments)) {
+      for (const segment of ctx.segments) {
+        if (segment.channel === 'cdn') segment.url = youkuCdnMatUrl(listUrl, Math.round((Number(segment.segment_start) || 0) / 60));
+      }
+    }
+    response = await request(listUrl);
+  }
+  const payload = parseChannelJson(response, '[youku] cdn');
+  assertChannelSuccess(payload, { label: '[youku] cdn', allowedCodes: [0, '0', 1, '1'] });
+  const items = payload?.data?.list ?? payload?.data?.result;
+  if (!Array.isArray(items)) {
+    await assertDanAnyChannelConformity('dan_any.adapter.youku-json', payload, { label: '[youku] cdn' });
+    throw new Error('[youku] cdn 响应不符合 youku-json 结构');
+  }
+  return items;
 }
 
 export default class YoukuSource extends BaseSource {
@@ -484,27 +731,7 @@ export default class YoukuSource extends BaseSource {
     const segments = [...segmentList];
 
     for (let i = 0; i < segments.length; i += concurrency) {
-      const batch = segments.slice(i, i + concurrency).map(async (segment) => {
-        const response = await httpPost(segment.url, buildQueryString({ data: segment.data }), {
-          headers: {
-            "Cookie": `_m_h5_tk=${segment._m_h5_tk};_m_h5_tk_enc=${segment._m_h5_tk_enc};`,
-            "Referer": "https://v.youku.com",
-            "Content-Type": "application/x-www-form-urlencoded",
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/79.0.3945.88 Safari/537.36",
-          },
-          allow_redirects: false,
-          retries: 1,
-        });
-
-        const results = [];
-        if (response.data?.data && response.data.data.result) {
-          const result = JSON.parse(response.data.data.result);
-          if (result.code !== "-1") {
-            results.push(...result.data.result);
-          }
-        }
-        return results;
-      });
+      const batch = segments.slice(i, i + concurrency).map(segment => this.getEpisodeSegmentDanmu(segment));
 
       try {
         const settled = await Promise.allSettled(batch);
@@ -597,6 +824,11 @@ export default class YoukuSource extends BaseSource {
     }
     log("info", `[youku] 标题: ${title}, 时长: ${duration}`);
 
+    const mtopHeaders = {
+      "Content-Type": "application/json",
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/79.0.3945.88 Safari/537.36",
+    };
+
     // 获取 cna：mmstat 域名常被广告过滤/私人 DNS 拦截，
     // 首次失败后改用本地生成的等价格式 cna 兜底，之后不再请求该域名
     let cna = null;
@@ -662,132 +894,66 @@ export default class YoukuSource extends BaseSource {
       return this._emptySegmentList();
     }
 
-    // 计算弹幕分段请求
     const step = 60; // 每60秒一个分段
-    const max_mat = Math.floor(duration / step) + 1;
-    let segmentList = [];
-
-    // 将构造请求和解析逻辑封装为函数，返回该分段的弹幕数组
-    const requestOneMat = async (mat) => {
-      const msg = {
-        ctime: Date.now(),
-        ctype: 10004,
-        cver: "v1.0",
-        guid: cna,
-        mat: mat,
-        mcount: 1,
-        pid: 0,
-        sver: "3.1.0",
-        type: 1,
-        vid: video_id,
-      };
-
-      const str = JSON.stringify(msg);
-
-      function utf8ToLatin1(str) {
-        let result = '';
-        for (let i = 0; i < str.length; i++) {
-          const charCode = str.charCodeAt(i);
-          if (charCode > 255) {
-            result += encodeURIComponent(str[i]);
-          } else {
-            result += str[i];
-          }
-        }
-        return result;
-      }
-
-      function base64Encode(input) {
-        const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-        let output = '';
-        let buffer = 0;
-        let bufferLength = 0;
-        for (let i = 0; i < input.length; i++) {
-          buffer = (buffer << 8) | input.charCodeAt(i);
-          bufferLength += 8;
-          while (bufferLength >= 6) {
-            output += chars[(buffer >> (bufferLength - 6)) & 0x3F];
-            bufferLength -= 6;
-          }
-        }
-        if (bufferLength > 0) {
-          output += chars[(buffer << (6 - bufferLength)) & 0x3F];
-        }
-        while (output.length % 4 !== 0) {
-          output += '=';
-        }
-        return output;
-      }
-
-      const msg_b64encode = base64Encode(utf8ToLatin1(str));
-      msg.msg = msg_b64encode;
-      msg.sign = md5(`${msg_b64encode}MkmC9SoIw6xCkSKHhJ7b5D2r51kBiREr`).toString().toLowerCase();
-
-      const data = JSON.stringify(msg);
-      const t = Date.now();
-      const params = {
-        jsv: "2.5.6",
-        appKey: "24679788",
-        t: t,
-        sign: md5([_m_h5_tk.slice(0, 32), t, "24679788", data].join("&")).toString().toLowerCase(),
-        api: "mopen.youku.danmu.list",
-        v: "1.0",
-        type: "originaljson",
-        dataType: "jsonp",
-        timeout: "20000",
-        jsonpIncPrefix: "utility",
-      };
-
-      const queryString = buildQueryString(params);
-      const url = `${api_danmaku}?${queryString}`;
-      log("info", `[youku] piece_url: ${url}`);
-
-      return {
-        "type": "youku",
-        "segment_start": mat * step,
-        "segment_end": Math.min((mat + 1) * step, duration),
-        "url": url,
-        "data": data,
-        "_m_h5_tk": _m_h5_tk,
-        "_m_h5_tk_enc": _m_h5_tk_enc,
-      };
-    }
-
+    const max_mat = Math.ceil(duration / step);
     const mats = Array.from({ length: max_mat }, (_, i) => i);
-    for (let i = 0; i < mats.length; i++) {
-      const result = await requestOneMat(mats[i]);
-      segmentList.push(result);
-    }
 
-    return new SegmentListResponse({
-      "type": "youku",
-      "segmentList": segmentList
-    });
+    const ctx = {
+      video_id, cna, _m_h5_tk, _m_h5_tk_enc, duration, mats, step, api_danmaku,
+      listUrl: "", listUrlPromise: null, segments: [],
+    };
+    let segmentList = [];
+    for (const channel of resolveSourceChannels("youku")) {
+      try {
+        if (channel === "cdn") await youkuFetchCdnListUrl(ctx);
+        const list = [];
+        for (const mat of mats) {
+          const request = channel === "cdn" ? null : youkuBuildMtopRequest(ctx, mat, channel);
+          const segment = {
+            type: "youku",
+            channel,
+            segment_start: mat * step,
+            segment_end: Math.min((mat + 1) * step, duration),
+            url: channel === "cdn" ? youkuCdnMatUrl(ctx.listUrl, mat) : request.url,
+            ...(channel === "cdn" ? {} : { data: request.data, _m_h5_tk, _m_h5_tk_enc }),
+            cna, video_id, api_danmaku,
+          };
+          youkuSegmentContext.set(segment, ctx);
+          list.push(segment);
+        }
+        ctx.segments = list;
+        segmentList = list;
+        break;
+      } catch (error) {
+        log("warn", `[youku] ${channel} 通道分片构造失败，尝试下一通道: ${error?.message || error}`);
+      }
+    }
+    if (segmentList.length === 0) return this._emptySegmentList();
+    const response = new SegmentListResponse({ type: "youku", segmentList });
+    response.segmentList.forEach(segment => youkuSegmentContext.set(segment, ctx));
+    ctx.segments = response.segmentList;
+    return response;
   }
 
   async getEpisodeSegmentDanmu(segment) {
+    const ctx = youkuSegmentContext.get(segment) || {
+      _m_h5_tk: segment._m_h5_tk,
+      _m_h5_tk_enc: segment._m_h5_tk_enc,
+      cna: segment.cna,
+      video_id: segment.video_id,
+      api_danmaku: segment.api_danmaku,
+      listUrl: segment.channel === "cdn" ? youkuExtractListUrl(segment.url) : "",
+    };
+    const mat = Math.round((Number(segment.segment_start) || 0) / 60);
     log("info", "[youku] 开始从本地请求优酷分段弹幕...", segment.url);
 
-    const response = await httpPost(segment.url, buildQueryString({ data: segment.data }), {
-      headers: {
-        "Cookie": `_m_h5_tk=${segment._m_h5_tk};_m_h5_tk_enc=${segment._m_h5_tk_enc};`,
-        "Referer": "https://v.youku.com",
-        "Content-Type": "application/x-www-form-urlencoded",
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/79.0.3945.88 Safari/537.36",
-      },
-      allow_redirects: false,
-      retries: 1,
-    });
+    const { result } = await runChannelFallback("youku", {
+      apk: () => youkuRequestMtopMat(ctx, mat, "apk"),
+      cdn: () => youkuRequestCdnMat(ctx, mat),
+      web: () => youkuRequestMtopMat(ctx, mat, "web"),
+    }, { label: `mat=${mat}` });
 
-    const results = [];
-    if (response.data?.data && response.data.data.result) {
-      const result = JSON.parse(response.data.data.result);
-      if (result.code !== "-1") {
-        results.push(...result.data.result);
-      }
-    }
-
-    return results;
+    return result || [];
   }
 
   buildDanAnyPayload(comments) {

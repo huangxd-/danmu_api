@@ -423,6 +423,8 @@ const ASS_FORMAT_ENV_KEYS = [
     'assFontSize',
     'assOpacity',
     'assDisplayArea',
+    'assTopArea',
+    'assBottomIgnoreReserve',
     'assScrollDuration',
     'assStaticDuration',
     'assBold',

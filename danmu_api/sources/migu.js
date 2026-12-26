@@ -7,6 +7,12 @@ import { hexToInt } from "../utils/danmu-util.js";
 import { generateValidStartDate, time_to_second } from "../utils/time-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { decrypt } from "../utils/migu-util.js";
+import { resolveSourceChannels } from "../utils/source-channels.js";
+
+const MIGU_APP_CODES = Object.freeze({
+  web: "migu_pc_tv",
+  app: "miguvideo_default_h5",
+});
 import { printFirst200Chars, titleMatches, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle, withDubVersionLabel, formatDubVersionTitle } from "../utils/common-util.js";
 import { SegmentListResponse } from '../models/dandan-model.js';
 
@@ -62,30 +68,32 @@ class MiguSource extends BaseSource {
 
       const data = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
 
-      const contentInfoList = data?.body?.contentInfoList;
+      const contentInfoList = Array.isArray(data?.body?.contentInfoList) ? data.body.contentInfoList : [];
 
       const animes = [];
-      contentInfoList.forEach(contentInfo => {
-        const shortMediaAsset = contentInfo?.shortMediaAsset;
-
-        if (shortMediaAsset && shortMediaAsset.isLong) {
-          let epId;
-          if (shortMediaAsset?.extraData) {
-            epId = shortMediaAsset?.extraData?.episodes?.[0];
-          } else {
-            epId = shortMediaAsset?.pID;
-          }
-          
-          animes.push({
-            name: shortMediaAsset.name,
-            type: shortMediaAsset.contDisplayName,
-            year: shortMediaAsset.year.trim(),
-            img: shortMediaAsset.h5pics?.highResolutionV,
-            url: `https://v3-sc.miguvideo.com/program/v4/cont/content-info/${epId}/1`,
-            epsId: epId
-          });
+      const collectAsset = (asset) => {
+        if (!asset || !asset.isLong) return;
+        let epId;
+        if (asset?.extraData) {
+          epId = asset?.extraData?.episodes?.[0];
+        } else {
+          epId = asset?.pID;
         }
-      });
+
+        animes.push({
+          name: asset.name,
+          type: asset.contDisplayName,
+          year: String(asset.year ?? '').trim() || null,
+          img: asset.h5pics?.highResolutionV,
+          url: `https://v3-sc.miguvideo.com/program/v4/cont/content-info/${epId}/1`,
+          epsId: epId
+        });
+      };
+      for (const contentInfo of contentInfoList) {
+        collectAsset(contentInfo?.shortMediaAsset);
+        const clusterAssets = contentInfo?.mediaClusterInfo?.mediaAssetList;
+        if (Array.isArray(clusterAssets)) clusterAssets.forEach(collectAsset);
+      }
 
       // 正常情况下输出 JSON 字符串
       log("info", `[migu] 搜索找到 ${animes.length} 个有效结果`);
@@ -360,29 +368,34 @@ class MiguSource extends BaseSource {
   }
 
   async getEpisodeSegmentDanmu(segment) {
-    try {
-      const response = await httpGet(segment.url, {
-        headers: {
-          "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36",
-          "appCode": "miguvideo_default_h5"
-        },
-        retries: 1,
-      });
+    const codes = [...new Set(
+      resolveSourceChannels("migu")
+        .map(channel => MIGU_APP_CODES[channel])
+        .filter(Boolean)
+    )];
+    if (!codes.length) codes.push(MIGU_APP_CODES.web);
 
-      // 处理响应数据并返回 contents 格式的弹幕
-      let contents = [];
-      if (response && response.data) {
+    for (const appCode of codes) {
+      try {
+        const response = await httpGet(segment.url, {
+          headers: {
+            "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36",
+            "appCode": appCode
+          },
+          retries: 1,
+        });
+
+        if (!response?.data) continue;
         const decodeData = await decrypt(response.data);
         const parsedData = typeof response.data === "string" ? JSON.parse(decodeData) : decodeData;
-        const danmakuList = parsedData?.body?.result ?? [];
-        contents.push(...danmakuList);
+        const danmakuList = parsedData?.body?.result;
+        if (Array.isArray(danmakuList)) return danmakuList;
+      } catch (error) {
+        log("error", "[migu] 请求分片弹幕失败:", error);
       }
-
-      return contents;
-    } catch (error) {
-      log("error", "[migu] 请求分片弹幕失败:", error);
-      return []; // 返回空数组而不是抛出错误，保持与getEpisodeDanmu一致的行为
     }
+
+    return [];
   }
 
   buildDanAnyPayload(comments) {
