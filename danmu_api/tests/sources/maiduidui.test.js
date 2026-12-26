@@ -344,3 +344,110 @@ test('maiduidui web search feeds existing APP detail and barrage requests withou
   assert.equal(results[0].m, '测试弹幕');
   assert.match(results[0].p, /^2\.00,1,16777215,\[maiduidui\]$/);
 });
+
+test('maiduidui 分片结果按 uuid 去重，消除 60 秒桶的 4 秒重叠', async () => {
+  Globals.init({});
+  const source = new MaiduiduiSource();
+  source.getEpisodeDanmuSegments = async () => ({
+    segmentList: [
+      { segment_start: 0, segment_end: 60 },
+      { segment_start: 60, segment_end: 120 },
+    ],
+  });
+  source.getEpisodeSegmentDanmu = async (segment) => segment.segment_start === 0
+    ? [{ uuid: 1, times: 56, content: 'A' }, { uuid: 2, times: 58, content: 'B' }]
+    : [{ uuid: 2, times: 58, content: 'B' }, { uuid: 3, times: 61, content: 'C' }];
+  const comments = await source.getEpisodeDanmu('https://www.mddcloud.com.cn/video/abc.html?uuid=def');
+  assert.deepEqual(comments.map(item => item.uuid), [1, 2, 3]);
+});
+
+test('maiduidui web 空结果或熔断默认配置下回退到 app 通道', async context => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  useInstantSearchSleep(context);
+  const source = new MaiduiduiSource();
+  const calls = [];
+  const nativeResponse = { msgType: 0, data: [{ vodList: [
+    { name: '寻秦记', uuid: 'series', vodType: 0, yearName: '2001' },
+  ] }] };
+  await withMockFetch(async (url) => {
+    calls.push(String(url));
+    if (String(url) === nativeSearchUrl) return mockJsonResponse(nativeResponse, url);
+    return mockJsonResponse({ msgType: 0, data: { searchResultList: [] } }, url);
+  }, async () => {
+    Globals.init({ SOURCE_CHANNELS: 'maiduidui:web,app', LOG_LEVEL: 'error' });
+    const results = await source.search('寻秦记');
+    assert.equal(results.length, 1);
+    assert.equal(results[0].name, '寻秦记');
+  });
+  assert.ok(calls.filter(url => url === searchUrl).length === SEARCH_EMPTY_RETRY_DELAYS_MS.length + 1, 'web 空结果重试后回退 app');
+  assert.equal(calls.at(-1), nativeSearchUrl, 'app 通道最终兜底');
+  Globals.init({});
+});
+
+test('maiduidui web 过滤后无有效项或熔断时仍可回退 app 通道', async context => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  useInstantSearchSleep(context);
+  const source = new MaiduiduiSource();
+  const nativeResponse = { msgType: 0, data: [{ vodList: [
+    { name: '寻秦记', uuid: 'series', vodType: 0 },
+  ] }] };
+  const webBlankType = { msgType: 0, data: { searchResultList: [
+    { resultData: [{ name: '过滤项', uuid: 'x', vodType: 99 }] },
+  ] } };
+  const calls = [];
+  await withMockFetch(async (url) => {
+    calls.push(String(url));
+    if (String(url) === nativeSearchUrl) return mockJsonResponse(nativeResponse, url);
+    return mockJsonResponse(webBlankType, url);
+  }, async () => {
+    Globals.init({ SOURCE_CHANNELS: 'maiduidui:web,app', LOG_LEVEL: 'error' });
+    const results = await source.search('寻秦记');
+    assert.equal(results.length, 1);
+    assert.equal(results[0].name, '寻秦记');
+  });
+  assert.equal(calls.at(-1), nativeSearchUrl, 'web 过滤为空后回退 app');
+  Globals.init({});
+});
+
+test('maiduidui SOURCE_CHANNELS restricts search to configured channel', async () => {
+  const source = new MaiduiduiSource();
+  const calls = [];
+  const nativeResponse = { msgType: 0, data: [{ vodList: [
+    { name: '寻秦记', uuid: 'series', vodType: 0, yearName: '2001' },
+  ] }] };
+  const webResponse = { msgType: 0, status: true, data: { searchResultList: [
+    { resultData: [{ name: '网页结果', uuid: 'web-series', vodType: 0 }] },
+  ] } };
+  const fetchImpl = async (url) => {
+    calls.push(String(url));
+    return String(url) === nativeSearchUrl
+      ? mockJsonResponse(nativeResponse, url)
+      : mockJsonResponse(webResponse, url);
+  };
+
+  Globals.init({ SOURCE_CHANNELS: 'maiduidui:app' });
+  const appResults = await withMockFetch(fetchImpl, () => source.search('寻秦记'));
+  assert.equal(appResults.length, 1);
+  assert.equal(appResults[0].name, '寻秦记');
+  assert.deepEqual(calls, [nativeSearchUrl]);
+
+  calls.length = 0;
+  Globals.init({ SOURCE_CHANNELS: 'maiduidui:web' });
+  const webResults = await withMockFetch(fetchImpl, () => source.search('寻秦记'));
+  assert.equal(webResults.length, 1);
+  assert.equal(webResults[0].name, '网页结果');
+  assert.deepEqual(calls, [searchUrl]);
+});
+
+test('maiduidui webToken signs web search payload and sends wtkofmdd cookie', () => {
+  Globals.init({ MAIDUIDUI_WEB_TOKEN: 'login-token-xyz' });
+  const source = new MaiduiduiSource();
+  const payload = source.getWebSearchPayload('寻秦记');
+  const expected = createHash('md5')
+    .update(`webToken:login-token-xyz|time:${payload.time}|privateKey:${webSearchKey}|data:keyWord=寻秦记&`)
+    .digest('hex');
+  assert.equal(payload.sign, expected);
+  assert.equal(payload.webToken, 'login-token-xyz');
+  assert.equal(source.getWebSearchHeaders('寻秦记').Cookie, 'wtkofmdd=login-token-xyz');
+  Globals.init({});
+});

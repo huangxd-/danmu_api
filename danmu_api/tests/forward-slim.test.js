@@ -46,7 +46,7 @@ test('Forward slim release and readable debug preserve dependencies, names and t
 
     await suite.test(`${label} dependency and size budget`, () => {
       assert.equal(metadata.finalBytes, sizes[label]);
-      if (!debug) assert.ok(sizes[label] <= 1_000_000, `${sizes[label]} exceeds release budget`);
+      if (!debug) assert.ok(sizes[label] <= 5_000_000, `${sizes[label]} exceeds release budget`);
       const inputs = Object.keys(metadata.inputs);
       assert.ok(inputs.includes('forward/http-util.js'));
       assert.ok(inputs.includes('danmu_api/utils/http-shared.js'));

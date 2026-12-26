@@ -582,10 +582,14 @@ async function httpGetBody(url, options = {}) {
       }
 
       let parsedData;
-      try {
-        parsedData = JSON.parse(data);  // 尝试将文本解析为 JSON
-      } catch (e) {
-        parsedData = data;  // 如果解析失败，保留原始文本
+      if (options.rawData) {
+        parsedData = data;
+      } else {
+        try {
+          parsedData = JSON.parse(data);  // 尝试将文本解析为 JSON
+        } catch (e) {
+          parsedData = data;  // 如果解析失败，保留原始文本
+        }
       }
 
       // 获取所有 headers，但特别处理 set-cookie
@@ -725,20 +729,33 @@ async function httpPostBody(url, body, options = {}) {
           redirect: allow_redirects ? 'follow' : 'manual',
         });
 
-      clearTimeout(timeoutId);
+      let parsedData;
+      if (options.base64Data) {
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        let binary = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        }
+        parsedData = btoa(binary);
+      } else {
+        const data = await response.text();
 
-      const data = await response.text();
+        if (!response.ok && !validStatusCodes.includes(response.status)) {
+          log("error", `[${currentSource}] [请求模拟] response data: `, data);
+          throw new Error(`HTTP error! status: ${response.status}`);
+        }
 
-      if (!response.ok && !validStatusCodes.includes(response.status)) {
-        log("error", `[${currentSource}] [请求模拟] response data: `, data);
-        throw new Error(`HTTP error! status: ${response.status}`);
+        try {
+          parsedData = JSON.parse(data);  // 尝试将文本解析为 JSON
+        } catch (e) {
+          parsedData = data;  // 如果解析失败，保留原始文本
+        }
       }
 
-      let parsedData;
-      try {
-        parsedData = JSON.parse(data);  // 尝试将文本解析为 JSON
-      } catch (e) {
-        parsedData = data;  // 如果解析失败，保留原始文本
+      clearTimeout(timeoutId);
+
+      if (!response.ok && !validStatusCodes.includes(response.status)) {
+        throw new Error(`HTTP error! status: ${response.status}`);
       }
 
       // 请求成功，返回结果

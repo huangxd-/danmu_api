@@ -347,6 +347,7 @@ export function parseDanmakuBase64(base64) {
   while (offset < bytes.length) {
     // 字段标签本身是 varint，字段号较大时会占多个字节
     const [key, afterKey] = readVarint(bytes, offset);
+    if (afterKey < 0) break;
     const fieldNumber = key >>> 3;
     const wireType = key & 0x07;
     offset = afterKey;
@@ -360,13 +361,16 @@ export function parseDanmakuBase64(base64) {
     }
 
     const [msgBytes, nextOffset] = readLengthDelimited(bytes, offset);
+    if (nextOffset < 0) break;
     offset = nextOffset;
 
     let innerOffset = 0;
-    const elem = {};
+    let innerComplete = true;
+    const elem = { progress: 0, mode: 1, color: 0, content: "" };
 
     while (innerOffset < msgBytes.length) {
       const [tag, afterTag] = readVarint(msgBytes, innerOffset);
+      if (afterTag < 0) { innerComplete = false; break; }
       const fieldNumber = tag >>> 3;
       const wireType = tag & 0x07;
       innerOffset = afterTag;
@@ -374,9 +378,9 @@ export function parseDanmakuBase64(base64) {
       if (wireType === 0) {
         // varint
         const [val, innerNext] = readVarint(msgBytes, innerOffset);
+        if (innerNext < 0) { innerComplete = false; break; }
         innerOffset = innerNext;
         switch (fieldNumber) {
-          case 1: elem.id = val; break;
           case 2: elem.progress = val; break;
           case 3: elem.mode = val; break;
           case 4: elem.fontsize = val; break;
@@ -386,29 +390,29 @@ export function parseDanmakuBase64(base64) {
           case 11: elem.pool = val; break;
           case 13: elem.attr = val; break;
           case 15: elem.like_num = val; break;
-          case 17: elem.dm_type_v2 = val; break;
+          case 24: elem.colorful = val; break;
         }
       } else if (wireType === 2) {
         // length-delimited
         const [valBytes, innerNext] = readLengthDelimited(msgBytes, innerOffset);
+        if (innerNext < 0) { innerComplete = false; break; }
         innerOffset = innerNext;
         switch (fieldNumber) {
           case 6: elem.midHash = utf8BytesToString(valBytes); break;
           case 7: elem.content = utf8BytesToString(valBytes); break;
           case 10: elem.action = utf8BytesToString(valBytes); break;
           case 12: elem.idStr = utf8BytesToString(valBytes); break;
-          case 14: elem.animation = utf8BytesToString(valBytes); break;
-          case 16: elem.color_v2 = utf8BytesToString(valBytes); break;
+          case 22: elem.animation = utf8BytesToString(valBytes); break;
         }
       } else {
         // 定长字段（64 位 / 32 位）按对应长度跳过
         const skipped = skipField(msgBytes, innerOffset, wireType);
-        if (skipped <= innerOffset) break;
+        if (skipped <= innerOffset) { innerComplete = false; break; }
         innerOffset = skipped;
       }
     }
 
-    elems.push(elem);
+    if (innerComplete) elems.push(elem);
   }
 
   return elems;
@@ -424,9 +428,9 @@ export function parseDanmakuBase64(base64) {
 function skipField(bytes, offset, wireType) {
   switch (wireType) {
     case 0: return readVarint(bytes, offset)[1];
-    case 1: return offset + 8;
+    case 1: return offset + 8 <= bytes.length ? offset + 8 : -1;
     case 2: return readLengthDelimited(bytes, offset)[1];
-    case 5: return offset + 4;
+    case 5: return offset + 4 <= bytes.length ? offset + 4 : -1;
     default: return -1;
   }
 }
@@ -435,21 +439,25 @@ function readVarint(bytes, offset) {
   let result = 0n;
   let shift = 0n;
   let pos = offset;
+  let terminated = false;
   while (pos < bytes.length) {
     const b = bytes[pos++];
     result |= BigInt(b & 0x7f) << shift;
-    if ((b & 0x80) === 0) break;
+    if ((b & 0x80) === 0) {
+      terminated = true;
+      break;
+    }
     shift += 7n;
   }
-  return [Number(result), pos];
+  return [Number(result), terminated ? pos : -1];
 }
 
 function readLengthDelimited(bytes, offset) {
   const [length, newOffset] = readVarint(bytes, offset);
-  const start = newOffset;
-  const end = start + length;
-  const slice = bytes.slice(start, end);
-  return [slice, end];
+  if (newOffset < 0) return [new Uint8Array(0), -1];
+  const end = newOffset + length;
+  if (end > bytes.length) return [new Uint8Array(0), -1];
+  return [bytes.slice(newOffset, end), end];
 }
 
 // djb2 哈希算法将string转成id

@@ -37,10 +37,11 @@ const previewGroupDefinitions = {
         { name: '请求控制', keys: ['RATE_LIMIT_MAX_REQUESTS'] }
     ],
     source: [
-        { name: '源选择与合并', keys: ['SOURCE_ORDER', 'MERGE_SOURCE_PAIRS', 'CUSTOM_MERGE_RULES'] },
+        { name: '源选择与合并', keys: ['SOURCE_ORDER', 'SOURCE_CHANNELS', 'MERGE_SOURCE_PAIRS', 'CUSTOM_MERGE_RULES'] },
         { name: '第三方与 VOD 服务', keys: ['OTHER_SERVER', 'CUSTOM_SOURCE_API_URL', 'VOD_SERVERS', 'VOD_RETURN_MODE', 'VOD_REQUEST_TIMEOUT'] },
-        { name: '平台凭证与并发', keys: ['BILIBILI_COOKIE', 'DOUBAN_COOKIE', 'YOUKU_CONCURRENCY', 'TENCENT_CONCURRENCY', 'IQIYI_CONCURRENCY'] },
-        { name: 'NipaPlay 中转弹弹play服务端', keys: ['DANDANPLAY_ACCOUNT', 'DANDANPLAY_PASSWORD'] }
+        { name: '平台凭证与并发', keys: ['BILIBILI_COOKIE', 'BILIBILI_ACCESS_KEY', 'DOUBAN_COOKIE', 'YOUKU_CONCURRENCY', 'TENCENT_CONCURRENCY', 'IQIYI_CONCURRENCY'] },
+        { name: 'NipaPlay 中转弹弹play服务端', keys: ['DANDANPLAY_ACCOUNT', 'DANDANPLAY_PASSWORD'] },
+        { name: '设备身份覆盖', keys: ['HONGGUO_DEVICE_IDENTITY', 'MAIDUIDUI_DEVICE_IDENTITY', 'MAIDUIDUI_WEB_TOKEN'] }
     ],
     match: [
         { name: '匹配策略', keys: ['PLATFORM_ORDER', 'TITLE_PLATFORM_MAP'] },
@@ -56,7 +57,7 @@ const previewGroupDefinitions = {
         { name: '水印与溯源', keys: ['DANMU_WATERMARK_TEXT', 'DANMU_WATERMARK_SECRET', 'DANMU_WATERMARK_INTERVAL'] },
         { name: '时间与来源适配', keys: ['DANMU_OFFSET', 'HONGGUO_MERGE_ALL_EPISODES'] },
         { name: 'dan-any 解析与转换', keys: ['DAN_ANY_MODE', 'DAN_ANY_BACKEND', 'DAN_ANY_NATIVE_DOWNGRADE', 'DAN_ANY_EXPORT_EMBED'] },
-        { name: '输出与推送', keys: ['DANMU_OUTPUT_FORMAT', 'ASS_FONT_NAME', 'ASS_FONT_SIZE', 'ASS_BOLD', 'ASS_RESOLUTION', 'ASS_OUTLINE', 'ASS_LINE_GAP', 'ASS_SIDE_MARGIN', 'ASS_OPACITY', 'ASS_DISPLAY_AREA', 'ASS_SCROLL_DURATION', 'ASS_STATIC_DURATION', 'DANMU_PUSH_URL'] }
+        { name: '输出与推送', keys: ['DANMU_OUTPUT_FORMAT', 'ASS_FONT_NAME', 'ASS_FONT_SIZE', 'ASS_BOLD', 'ASS_RESOLUTION', 'ASS_OUTLINE', 'ASS_LINE_GAP', 'ASS_SIDE_MARGIN', 'ASS_OPACITY', 'ASS_DISPLAY_AREA', 'ASS_TOP_AREA', 'ASS_BOTTOM_IGNORE_RESERVE', 'ASS_SCROLL_DURATION', 'ASS_STATIC_DURATION', 'DANMU_PUSH_URL'] }
     ],
     cache: [
         { name: '文件缓存', keys: ['LOCAL_CACHE_ENABLED'] },

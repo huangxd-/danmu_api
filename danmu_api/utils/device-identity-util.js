@@ -1,16 +1,21 @@
-// 设备身份持久化工具
-// =====================
-// 真实 App 的设备标识是安装后生成一次、终身复用（埋堆堆 deviceNum 存 prefs、
-// 红果 device_id/iid 走 device_register 后落盘）。服务端模拟时若全网共用硬编码
-// ID 会被按 ID 聚合风控，每次重启换新号又形成「一 IP 多设备」churn 信号。
-// 这里为每个源生成一份本部署专属身份并尽量落盘复用：
-//   - 优先用环境变量指定的文件路径（如 MAIDUIDUI_DEVICE_FILE / HONGGUO_DEVICE_FILE）
-//   - 否则仅当项目已有 .cache 目录时写入 .cache/<key>-device-identity.json
-//     （与 cache-util 的通用文件缓存约定一致，不擅自建目录）
-//   - 只读/无状态部署（Cloudflare Workers、Forward widget 等）无 fs 或写失败时
-//     静默降级为进程内身份，绝不抛错影响主链路。
+import { log } from './log-util.js';
 
-const identityStore = new Map(); // key -> { identity, factory, validate, envVar, ready }
+const identityStore = new Map(); // key -> { identity, factory, validate, envVar, valueEnvVar, ready, envOverride }
+
+function resolveEnvIdentity(valueEnvVar, validate) {
+  const raw = valueEnvVar && typeof process !== "undefined" ? process.env?.[valueEnvVar] : "";
+  if (!raw) return { applied: false, identity: null };
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && validate(parsed)) {
+      return { applied: true, identity: parsed };
+    }
+    log('warn', `[system] 设备身份环境变量 ${valueEnvVar} 无效，已忽略`);
+  } catch {
+    log('warn', `[system] 设备身份环境变量 ${valueEnvVar} 不是合法 JSON，已忽略`);
+  }
+  return { applied: false, identity: null };
+}
 
 function resolveIdentityFile(key, envVar, fs, path) {
   const envPath = envVar && typeof process !== "undefined" ? process.env?.[envVar] : "";
@@ -68,11 +73,17 @@ async function loadIdentity(entry) {
  * 取（或生成）某源的设备身份。同步返回进程内身份，落盘身份异步加载后原地合并；
  * 调用方在发请求前可 await deviceIdentityReady(key) 确保用的是持久化身份。
  */
-export function getDeviceIdentity(key, factory, { envVar = "", validate = () => true } = {}) {
+export function getDeviceIdentity(key, factory, { envVar = "", valueEnvVar = "", validate = () => true } = {}) {
   let entry = identityStore.get(key);
   if (!entry) {
-    entry = { key, factory, validate, envVar, identity: factory(), ready: null };
-    entry.ready = loadIdentity(entry);
+    const env = resolveEnvIdentity(valueEnvVar, validate);
+    entry = {
+      key, factory, validate, envVar, valueEnvVar,
+      identity: env.applied ? env.identity : factory(),
+      envOverride: env.applied,
+      ready: null,
+    };
+    entry.ready = env.applied ? Promise.resolve() : loadIdentity(entry);
     identityStore.set(key, entry);
   }
   return entry.identity;
@@ -82,10 +93,20 @@ export function deviceIdentityReady(key) {
   return identityStore.get(key)?.ready || Promise.resolve();
 }
 
+/** 身份在运行期被服务端更新后重新落盘。 */
+export function saveDeviceIdentity(key) {
+  const entry = identityStore.get(key);
+  return entry ? persistIdentity(entry) : Promise.resolve();
+}
+
 /** 身份被上游拉黑时换新并落盘（调用方负责限频，避免 churn）。 */
 export function rotateDeviceIdentity(key) {
   const entry = identityStore.get(key);
   if (!entry) return null;
+  if (entry.envOverride) {
+    log('warn', `[system] 设备身份 ${key} 由环境变量指定，跳过轮换`);
+    return entry.identity;
+  }
   Object.assign(entry.identity, entry.factory());
   entry.ready = persistIdentity(entry);
   return entry.identity;

@@ -9,7 +9,7 @@ import { normalizePlatformGroup } from './platform-util.js';
 // 通用工具方法
 // =====================
 
-const SOURCE_SUFFIX_PATTERN = /(?<![A-Za-z])from\s+(?:360|vod|tmdb|douban|tencent|youku|iqiyi|imgo|bilibili1?|migu|renren|hanjutv|sohu|leshi|xigua|maiduidui|aiyifan|hongguo|dandan|bahamut|animeko|lanerc|5dm|custom|local)\s*$/i;
+const SOURCE_SUFFIX_PATTERN = /(?<![A-Za-z])from\s+(?:360|vod|tmdb|douban|tencent|youku|iqiyi|imgo|bilibili1?|migu|renren|hanjutv|sohu|leshi|xigua|maiduidui|aiyifan|hongguo|dongmanguo|jcy|dandan|bahamut|animeko|lanerc|5dm|custom|local)\s*$/i;
 const SPECIAL_SEASON_SUFFIX_PATTERN = /(?:特别篇|特別篇|番外篇?|(?<![A-Za-z])(?:OVA|OAD|SP|Specials?))\s*(?:\d{1,2}|[一二三四五六七八九十]{1,3}|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ])?$/i;
 const SPECIAL_SEASON_LABEL_PATTERN = /^(?:(?:OVA|OAD|SP|Specials?)(?:动画|篇)?|特别篇|特別篇|番外篇?)\s*(?:\d{1,2}|[一二三四五六七八九十]{1,3}|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ])?$/i;
 
@@ -454,9 +454,80 @@ export function titleDecisionMeta({ forceNonStrict = false, threshold = 0.8, lab
   return { config: null, label, mode: mode || `包含匹配 + 相似度（阈值 ${threshold}）` };
 }
 
-export function titleMatches(title, query, parsedSeason = null, forceNonStrict = false, threshold = 0.8, group = null) {
+/**
+ * 预计算标题匹配中只依赖查询词与当前全局配置的判定数据
+ * @param {string} query - 搜索关键词
+ * @param {number|null} parsedSeason - 请求中解析出的季度
+ * @param {boolean} forceNonStrict - 是否跳过严格模式与判定记录
+ * @param {number} threshold - 相似度阈值
+ * @returns {object} 供 titleMatchesPrepared 复用的预计算结果
+ */
+export function prepareTitleQuery(query, parsedSeason = null, forceNonStrict = false, threshold = 0.8) {
   const strictMode = !forceNonStrict && globals.strictTitleMatch;
   const decision = titleDecisionMeta({ forceNonStrict, threshold });
+  const tagFilter = globals.titleNoiseFilter || null;
+  const queryText = query == null ? '' : String(query);
+  let q = '';
+  let qList = [];
+  let querySeason = null;
+  let seasonZeroQueryBase = '';
+  let yearQ = '';
+  let titleHasYearQuery = false;
+
+  if (queryText) {
+    q = normalizeTitleForMatch(queryText).toLowerCase();
+    qList = [q];
+
+    querySeason = parsedSeason !== null ? parsedSeason : getExplicitSeasonNumber(queryText);
+    seasonZeroQueryBase = querySeason === 0
+      ? normalizeTitleForMatch(extractSeasonZeroBaseTitle(queryText)).toLowerCase()
+      : '';
+
+    // 查询词含季号时，将去季后的干净查询词加入候选池
+    // 避免如"间谍过家家 第一季"因"第一季"三字不存在于源标题而导致包含匹配失败
+    if (querySeason !== null && parsedSeason === null) {
+      const seasonStripped = queryText.replace(/(?:season|s|第)\s*[0-9一二三四五六七八九十]+\s*(?:季|期|部(?!分))?/gi, '').trim();
+      if (seasonStripped && seasonStripped !== queryText) {
+        qList = [...new Set([...qList, normalizeTitleForMatch(seasonStripped).toLowerCase()])];
+      }
+    }
+
+    // 查询词含杂音词时，将清理后的干净查询词加入候选池
+    // 如"百花杀（真彩）"→ 追加"百花杀"，避免"真彩"二字导致包含匹配失败
+    if (tagFilter) {
+      const tagStripped = queryText.replace(tagFilter, '').trim();
+      if (tagStripped && tagStripped !== queryText) {
+        qList = [...new Set([...qList, normalizeTitleForMatch(tagStripped).toLowerCase()])];
+      }
+    }
+
+    const yearStripped = queryText.replace(/[\(\（]\s*(?:19|20)\d{2}\s*[\)\）]|\b(?:19|20)\d{2}\b/g, '').trim();
+    titleHasYearQuery = Boolean(yearStripped && yearStripped !== queryText);
+    if (titleHasYearQuery) {
+      const cleanYear = tagFilter ? yearStripped.replace(tagFilter, '').trim() : yearStripped;
+      yearQ = normalizeTitleForMatch(cleanYear).toLowerCase();
+    }
+  }
+
+  return {
+    strictMode, decision, tagFilter, query, parsedSeason, queryText, q, qList,
+    querySeason, seasonZeroQueryBase, yearQ, titleHasYearQuery, forceNonStrict, threshold,
+  };
+}
+
+/**
+ * 使用预计算结果执行单个候选标题的匹配
+ * @param {string} title - 动漫标题
+ * @param {object} prepared - prepareTitleQuery 的返回值
+ * @param {string|null} group - 候选分组名
+ * @param {string} [normalizedTitle] - 调用方已算好的归一化小写标题
+ * @returns {boolean} 是否匹配
+ */
+export function titleMatchesPrepared(title, prepared, group = null, normalizedTitle = undefined) {
+  const {
+    strictMode, decision, tagFilter, query, parsedSeason, queryText, qList,
+    querySeason, seasonZeroQueryBase, yearQ, titleHasYearQuery, forceNonStrict, threshold,
+  } = prepared;
   // 偏好记录、跨季预筛等场景传入 forceNonStrict，不作为过滤判定登记
   const finish = (matched, reason) => {
     if (!forceNonStrict) {
@@ -469,7 +540,6 @@ export function titleMatches(title, query, parsedSeason = null, forceNonStrict =
   if (title == null || query == null) return finish(false, '标题或搜索词为空');
 
   const titleText = String(title);
-  const queryText = String(query);
   if (!titleText || !queryText) return finish(false, '标题或搜索词为空');
 
   // 策略1：严格模式仅允许头部或完全匹配（forceNonStrict 为 true 时跳过，用于偏好记录等场景）
@@ -479,37 +549,10 @@ export function titleMatches(title, query, parsedSeason = null, forceNonStrict =
   }
 
   // 剧名杂音清理：移除画质/配音/版本等杂音词，避免阻塞匹配
-  const tagFilter = globals.titleNoiseFilter || null;
   const cleanTitle = tagFilter ? titleText.replace(tagFilter, '').trim() : titleText;
 
   // 预处理：统一繁简、移除干扰字符并转小写，消除书写变体与格式差异
-  const t = normalizeTitleForMatch(cleanTitle).toLowerCase();
-  const q = normalizeTitleForMatch(queryText).toLowerCase();
-  let qList = [q];
-
-  // 季度特征提取：提前提取季数以支撑策略2的去季包含匹配
-  const querySeason = parsedSeason !== null ? parsedSeason : getExplicitSeasonNumber(queryText);
-  const seasonZeroQueryBase = querySeason === 0
-    ? normalizeTitleForMatch(extractSeasonZeroBaseTitle(queryText)).toLowerCase()
-    : '';
-
-  // 查询词含季号时，将去季后的干净查询词加入候选池
-  // 避免如"间谍过家家 第一季"因"第一季"三字不存在于源标题而导致包含匹配失败
-  if (querySeason !== null && parsedSeason === null) {
-    const seasonStripped = queryText.replace(/(?:season|s|第)\s*[0-9一二三四五六七八九十]+\s*(?:季|期|部(?!分))?/gi, '').trim();
-    if (seasonStripped && seasonStripped !== queryText) {
-      qList = [...new Set([...qList, normalizeTitleForMatch(seasonStripped).toLowerCase()])];
-    }
-  }
-
-  // 查询词含杂音词时，将清理后的干净查询词加入候选池
-  // 如"百花杀（真彩）"→ 追加"百花杀"，避免"真彩"二字导致包含匹配失败
-  if (tagFilter) {
-    const tagStripped = queryText.replace(tagFilter, '').trim();
-    if (tagStripped && tagStripped !== queryText) {
-      qList = [...new Set([...qList, normalizeTitleForMatch(tagStripped).toLowerCase()])];
-    }
-  }
+  const t = normalizedTitle !== undefined ? normalizedTitle : normalizeTitleForMatch(cleanTitle).toLowerCase();
 
   // 季度特征校验：先于包含匹配执行，确保错误季度的标题不会因干净查询词误通过
   if (querySeason !== null) {
@@ -560,19 +603,17 @@ export function titleMatches(title, query, parsedSeason = null, forceNonStrict =
 
   // 年份噪音兜底：前序策略均未命中时，尝试去年份后再次包含匹配
   // 如查询词含杂音年份"(2026)"但源标题不含，去年后可正常命中
-  if (!simMatch) {
-    const yearStripped = queryText.replace(/[\(\（]\s*(?:19|20)\d{2}\s*[\)\）]|\b(?:19|20)\d{2}\b/g, '').trim();
-    if (yearStripped && yearStripped !== queryText) {
-      // 去年份后可能残留杂音词，继续用配置的正则去除
-      const cleanYear = tagFilter ? yearStripped.replace(tagFilter, '').trim() : yearStripped;
-      const yearQ = normalizeTitleForMatch(cleanYear).toLowerCase();
-      // 仅当标题不含年份时才接受兜底，保留用户刻意用年份过滤的语义
-      const titleHasYear = /[\(\（]\s*(?:19|20)\d{2}\s*[\)\）]|\b(?:19|20)\d{2}\b/.test(titleText);
-      if (yearQ && t.includes(yearQ) && !titleHasYear) return finish(true, '去年份兜底命中');
-    }
+  if (!simMatch && titleHasYearQuery) {
+    // 仅当标题不含年份时才接受兜底，保留用户刻意用年份过滤的语义
+    const titleHasYear = /[\(\（]\s*(?:19|20)\d{2}\s*[\)\）]|\b(?:19|20)\d{2}\b/.test(titleText);
+    if (yearQ && t.includes(yearQ) && !titleHasYear) return finish(true, '去年份兜底命中');
   }
 
   return finish(simMatch, simMatch ? '相似度匹配命中' : '包含匹配与相似度匹配均未命中');
+}
+
+export function titleMatches(title, query, parsedSeason = null, forceNonStrict = false, threshold = 0.8, group = null) {
+  return titleMatchesPrepared(title, prepareTitleQuery(query, parsedSeason, forceNonStrict, threshold), group);
 }
 
 /**

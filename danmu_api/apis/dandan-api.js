@@ -2829,6 +2829,7 @@ function resolveSourceAndRealId(url) {
  */
 function detectPlatformFromUrl(url) {
   if (String(url).startsWith('hongguo:') || isHongguoPlayerUrl(url)) return 'hongguo';
+  if (String(url).startsWith('jcy:')) return 'jcy';
   if (url.includes('.qq.com')) return 'tencent';
   if (url.includes('.iqiyi.com')) return 'iqiyi';
   if (url.includes('.mgtv.com')) return 'imgo';
@@ -2856,7 +2857,7 @@ function cleanSeriesFileTitle(title, year) {
 export async function extractTitleSeasonEpisode(cleanFileName) {
   // Emby 可能传入完整路径；自动匹配只处理最后一级真实文件名。
   const fileName = String(cleanFileName || '').split(/[\\/]/).pop().trim();
-  const regex = /^(.+?)(?:[.\s_]+|(?<=\S)-)S(\d+)E(\d+)/i;
+  const regex = /^(.+?)(?:[.\s_]+|(?<=\S)-|(?<=[)）]))S(\d+)E(\d+)/i;
   const match = fileName.match(regex);
 
   let title, season, episode, year;
@@ -5414,6 +5415,8 @@ export async function getSegmentComment(segment, queryFormat) {
       } else if (platform === "other_server") {
         return sourceLogContext.run('other', () => otherSource.getSegmentComments(segment));
       }
+      const segmentSource = getSourceByKey(platform);
+      if (segmentSource?.getSegmentComments) return sourceLogContext.run(platform, () => segmentSource.getSegmentComments(segment));
       return [];
     };
 

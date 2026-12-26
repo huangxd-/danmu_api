@@ -139,6 +139,12 @@ export function deviceIdentityReady(key) {
   return identityStore.get(key)?.ready || Promise.resolve();
 }
 
+export function saveDeviceIdentity(key) {
+  const entry = identityStore.get(key);
+  if (entry) persist(entry);
+  return Promise.resolve();
+}
+
 export function rotateDeviceIdentity(key) {
   const entry = identityStore.get(key);
   if (!entry) return null;

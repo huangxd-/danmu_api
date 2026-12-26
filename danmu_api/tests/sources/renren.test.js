@@ -579,7 +579,7 @@ test('renren getEpisodeDanmu 从详情读取广告时长并附带分集信息', 
     ['/m-station/drama/page', detail],
     ['static-dm.qwdjapp.com', danmuPayload],
     ['static-dm.lequkeji.com', danmuPayload],
-    ['static-dm.rrmj.plus', danmuPayload],
+    ['static-dm.yichengwlkj.com', danmuPayload],
   ]), async () => {
     const danmu = await source.getEpisodeDanmu('40356-100');
     assert.equal(danmu.length, 1);
@@ -595,7 +595,7 @@ test('renren getEpisodeDanmu 在 TV 失败后降级到其他端', async () => {
   await withMockFetch(mockRoute([
     ['static-dm.qwdjapp.com', { error: 'bad gateway' }, 404],
     ['static-dm.lequkeji.com', fallbackPayload],
-    ['static-dm.rrmj.plus', fallbackPayload],
+    ['static-dm.yichengwlkj.com', fallbackPayload],
   ]), async () => {
     const danmu = await source.getEpisodeDanmu('40356');
     assert.equal(danmu.length, 1, 'TV 失败后由后续端提供弹幕');
@@ -609,7 +609,7 @@ test('renren getEpisodeDanmu 在接口正常返回空数组时报暂无弹幕', 
   await withMockFetch(mockRoute([
     ['static-dm.qwdjapp.com', []],
     ['static-dm.lequkeji.com', []],
-    ['static-dm.rrmj.plus', []],
+    ['static-dm.yichengwlkj.com', []],
   ]), async () => {
     const danmu = await source.getEpisodeDanmu('40356');
     assert.equal(danmu.length, 0);
@@ -623,7 +623,7 @@ test('renren getEpisodeDanmu 全部失败时返回带元数据的空数组', asy
   await withMockFetch(mockRoute([
     ['static-dm.qwdjapp.com', { error: 'bad gateway' }, 404],
     ['static-dm.lequkeji.com', { error: 'bad gateway' }, 404],
-    ['static-dm.rrmj.plus', { error: 'bad gateway' }, 404],
+    ['static-dm.yichengwlkj.com', { error: 'bad gateway' }, 404],
   ], { error: 'bad gateway' }), async () => {
     const danmu = await source.getEpisodeDanmu('40356');
     assert.equal(danmu.length, 0, '降级全部失败返回空数组');
@@ -731,4 +731,61 @@ test('renren handleAnimes 日志输出过滤无关结果后的数量', async () 
 
   assert.equal(result.length, 1);
   assert.ok(logMessages().some(message => /\[renren\] (Win|TV|Mac|网页)端搜索提取结果数量: 2 过滤无关结果后数量：1/.test(message)));
+});
+
+test('renren 弹幕接口按 SOURCE_CHANNELS 配置顺序执行并支持 legacy', async () => {
+  reset();
+  const source = new RenrenSource();
+  const calls = [];
+  const webDanmu = [{ d: 'web 弹幕', p: '4,1,25,16777215,0,0,u,61' }];
+  const legacyDanmu = [{ d: 'legacy 弹幕', p: '5,1,25,16777215,0,0,u,62' }];
+  await withMockFetch(async (url) => {
+    const target = String(url);
+    calls.push(target);
+    if (target.includes('static-dm.rrmj.plus')) return response(legacyDanmu);
+    if (target.includes('static-dm.yichengwlkj.com')) return response(webDanmu);
+    throw new Error(`unexpected fetch: ${target}`);
+  }, async () => {
+    Globals.init({ SOURCE_CHANNELS: 'renren:web,legacy' });
+    const detail = detailData();
+    const originalDetail = source.getDetail;
+    source.getDetail = async () => detail;
+    try {
+      const danmu = await source.getEpisodeDanmu('40356-100');
+      assert.equal(danmu.length, 1);
+      assert.equal(danmu[0].d, 'web 弹幕');
+      assert.ok(calls[0].includes('static-dm.yichengwlkj.com'), 'web 应排在 legacy 之前');
+
+      calls.length = 0;
+      Globals.init({ SOURCE_CHANNELS: 'renren:legacy' });
+      const legacy = await source.getEpisodeDanmu('40356-101');
+      assert.equal(legacy.length, 1);
+      assert.equal(legacy[0].d, 'legacy 弹幕');
+      assert.ok(calls.some(url => url.includes('static-dm.rrmj.plus')));
+
+      calls.length = 0;
+      Globals.init({ SOURCE_CHANNELS: 'renren:web,legacy' });
+      const originalWeb = source.getWebDanmuFallback;
+      let webFailures = 0;
+      source.getWebDanmuFallback = async (id, channel) => {
+        if (channel === 'web') {
+          webFailures += 1;
+          return null;
+        }
+        return await originalWeb.call(source, id, channel);
+      };
+      try {
+        const fallback = await source.getEpisodeDanmu('40356-102');
+        assert.equal(fallback.length, 1);
+        assert.equal(fallback[0].d, 'legacy 弹幕');
+        assert.ok(webFailures >= 1, 'web 失败后回退 legacy');
+        assert.ok(calls.some(url => url.includes('static-dm.rrmj.plus')), 'legacy 域名被请求');
+      } finally {
+        source.getWebDanmuFallback = originalWeb;
+      }
+    } finally {
+      source.getDetail = originalDetail;
+    }
+  });
+  Globals.init({});
 });

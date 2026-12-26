@@ -7,6 +7,7 @@ import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { titleMatches, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle } from "../utils/common-util.js";
 import { globals } from '../configs/globals.js';
 import { AiyifanAppSigningProvider, AIYIFAN_APP_BASE_URL, AIYIFAN_WEB_YEAR_MAX_WAIT_MS } from '../utils/aiyifan-util.js';
+import { runChannelFallback } from '../utils/source-channels.js';
 
 // =====================
 // 获取爱壹帆弹幕（App 链路）
@@ -32,6 +33,7 @@ export default class AiyifanSource extends BaseSource {
 
     // 仅用于拼接剧集链接（保持 .yfsp.tv 域名以维持平台识别）
     this.PLAY_PAGE_BASE = "https://www.yfsp.tv/play";
+    this.WEB_BASE = "https://m10.kubb.tv/";
     this.DEFAULT_VIDEO_TYPE = 1;
 
     this.signingProvider = new AiyifanAppSigningProvider();
@@ -203,23 +205,53 @@ export default class AiyifanSource extends BaseSource {
    * @param {string|number} videoType - 视频类型
    * @returns {Promise<Array>} 弹幕列表
    */
-  async fetchBarrage(mediaKey, videoId, videoType) {
+  async fetchWebBarrage(episodeKey, videoId) {
+    const play = await this.signingProvider.signedWebGetJson(this.WEB_BASE + 'v3/video/play', {
+      cinema: 1,
+      id: episodeKey || videoId,
+      a: 0,
+      lang: 'none',
+      usersign: 1,
+      region: 'GL.',
+      device: 0,
+      isMasterSupport: 1
+    }, '网页播放信息');
+    const playInfo = play?.data?.data?.info ?? play?.data?.info;
+    const uniqueKey = playInfo?.[0]?.uniqueKey;
+    if (!uniqueKey) throw new Error('网页播放信息未返回 uniqueKey');
+
+    const barrage = await this.signingProvider.signedWebGetJson(this.WEB_BASE + 'api/video/getBarrage', {
+      cinema: 1,
+      page: 1,
+      size: 30000,
+      uniqueKey
+    }, '网页弹幕');
+    const barrageInfo = barrage?.data?.data?.info ?? barrage?.data?.info;
+    const danmuList = Array.isArray(barrageInfo) ? barrageInfo : [];
+    log("info", `[aiyifan] [网页弹幕] 获取到 ${danmuList.length} 条弹幕`);
+    return danmuList;
+  }
+
+  async fetchBarrage(mediaKey, videoId, videoType, episodeKey) {
     log("info", `[aiyifan] [弹幕] 请求 mediaKey=${mediaKey} videoId=${videoId} videoType=${videoType}`);
 
-    try {
-      const { data } = await this.signingProvider.signedGetJson(this.DANMU_API, {
-        mediaKey: mediaKey,
-        videoId: videoId,
-        videoType: videoType
-      }, "弹幕");
+    const { result } = await runChannelFallback("aiyifan", {
+      app: async () => {
+        const { data } = await this.signingProvider.signedGetJson(this.DANMU_API, {
+          mediaKey: mediaKey,
+          videoId: videoId,
+          videoType: videoType
+        }, "弹幕");
+        const list = data?.data?.list;
+        return Array.isArray(list) ? list : [];
+      },
+      web: () => this.fetchWebBarrage(episodeKey, videoId),
+    }, { label: `mediaKey=${mediaKey}` });
 
-      const danmuList = data?.data?.list || [];
-      log("info", `[aiyifan] [弹幕] 获取到 ${danmuList.length} 条弹幕`);
-      return danmuList;
-    } catch (error) {
-      log("error", `[aiyifan] [弹幕失败] 错误: ${error.message}`);
-      return [];
+    if (!result || result.length === 0) {
+      log("error", "[aiyifan] [弹幕失败] 所有通道均未获取到弹幕");
     }
+    return result || [];
   }
 
   /**
@@ -444,7 +476,7 @@ export default class AiyifanSource extends BaseSource {
         return [];
       }
 
-      const danmuList = await this.fetchBarrage(episodeLink.mediaKey, videoId, videoType);
+      const danmuList = await this.fetchBarrage(episodeLink.mediaKey, videoId, videoType, episodeLink.episodeKey);
       if (danmuList.length === 0) {
         log("info", "[aiyifan] 未获取到弹幕");
         return [];

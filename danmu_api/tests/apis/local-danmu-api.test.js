@@ -660,8 +660,8 @@ test('local source configuration and search', async t => {
     const config = await handleConfig().json();
     const sourceKeys = config.categorizedEnvVars.source.map(item => item.key);
     assert.deepEqual(
-      sourceKeys.slice(0, 3),
-      ['SOURCE_ORDER', 'MERGE_SOURCE_PAIRS', 'CUSTOM_MERGE_RULES'],
+      sourceKeys.slice(0, 4),
+      ['SOURCE_ORDER', 'SOURCE_CHANNELS', 'MERGE_SOURCE_PAIRS', 'CUSTOM_MERGE_RULES'],
       '预览 payload 的源配置按配置目录声明顺序排列'
     );
     const declaredSourceKeys = Object.keys(config.envVarConfig).filter(key => config.envVarConfig[key].category === 'source');

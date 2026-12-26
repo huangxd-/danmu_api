@@ -47,6 +47,17 @@ const replacements = {
   'danmu_api/configs/handlers/handler-factory.js': 'loon/stubs.js',
   // Forward 的 lite process 注入到原路径后，其 ./dan-any-lite-mapping.js 相对引用成立
   'danmu_api/utils/dan-any-process.js': { contents: liteProcessContent },
+  // 动漫共和国/囧次元依赖 node:crypto 的 AES/HMAC/Ed25519 同步实现，Loon 宿主无对应能力，与 Forward 一致置空
+  'danmu_api/sources/dongmanguo.js': { contents: `
+    export default class DongmanguoSource {
+      async search() { return []; }
+      async handleAnimes() { return []; }
+      async getEpisodes() { return []; }
+      async getComments() { return []; }
+      async getSegmentComments() { return []; }
+    }
+  ` },
+  'danmu_api/sources/jcy.js': { contents: `export { default } from './dongmanguo.js';` },
 };
 if (noUi) {
   replacements['danmu_api/ui/template.js'] = {

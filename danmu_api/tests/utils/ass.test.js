@@ -36,7 +36,7 @@ test('ASS output has valid colors, styles, mixed modes, preserved lanes and cent
   assert.equal(new Set(lanes).size, 2);
   assert.ok(lanes.every(y => y >= 2 && y + 44 <= 432));
   assert.match(ass, /\\an8\\pos\(960,2\)/);
-  assert.match(ass, /\\an2\\pos\(960,1018\)/);
+  assert.match(ass, /\\an2\\pos\(960,1020\)/);
   assert.match(ass, /\\c&H0000FF&/);
   assert.match(ass, /滚动\\\{一\\\}\\\u200BN/);
   assert.deepEqual(comments, original);
@@ -65,13 +65,15 @@ test('ASS maps all six settings, including zero opacity, and falls back for inva
   const scrollYs = [...ass.matchAll(/\\move\([^,]+,([^,]+),/g)].map(match => Number(match[1]));
   assert.ok(scrollYs.every(y => y >= 2 && y + 36 <= 540));
   assert.match(ass, /\\an8\\pos\(960,2\)/);
-  assert.match(ass, /\\an2\\pos\(960,1018\)/);
+  assert.match(ass, /\\an2\\pos\(960,1020\)/);
   assert.match(await render(comments, { assOpacity: '0' }), /Style: Default,Microsoft YaHei,40,&HFFFFFFFF/);
   const defaults = await render();
   assert.equal(await render(comments, {
     assFontName: ',\n', assFontSize: 'abc', assOpacity: '101', assDisplayArea: 'Infinity',
-    assScrollDuration: '-1', assStaticDuration: '31',
+    assScrollDuration: '-1', assStaticDuration: '31', assTopArea: '101', assBottomIgnoreReserve: 'maybe',
   }), defaults);
+  assert.equal(await render(comments, { assTopArea: '0', assBottomIgnoreReserve: false }), defaults);
+  assert.match(await render(comments, { assBottomIgnoreReserve: true }), /\\an2\\pos\(960,1080\)/);
 });
 
 test('ASS defaults keep the 1080p style and scale with resolution', async () => {
@@ -172,26 +174,26 @@ test('ASS display area only constrains scroll lanes while bottom danmaku stays a
   assert.ok(scroll1080.length > 0 && scroll1080.length < 14);
   assert.ok(scroll1080.every(y => y >= 2 && y + 44 <= 432));
   assert.match(ass1080, /\\an8\\pos\(960,2\)/);
-  assert.match(ass1080, /\\an2\\pos\(960,1018\)/);
-  assert.match(ass1080, /\\an2\\pos\(960,972\)/);
+  assert.match(ass1080, /\\an2\\pos\(960,1020\)/);
+  assert.match(ass1080, /\\an2\\pos\(960,974\)/);
 
   const assHalf = await render(crowded, { assDisplayArea: '50' });
   const scrollHalf = [...assHalf.matchAll(/\\move\([^,]+,([^,]+),/g)].map(match => Number(match[1]));
   assert.ok(scrollHalf.length > scroll1080.length);
   assert.ok(scrollHalf.every(y => y >= 2 && y + 44 <= 540));
-  assert.match(assHalf, /\\an2\\pos\(960,1018\)/);
+  assert.match(assHalf, /\\an2\\pos\(960,1020\)/);
 
   const ass720 = await render(crowded, { assResolution: '720p', assDisplayArea: '40' });
   const scroll720 = [...ass720.matchAll(/\\move\([^,]+,([^,]+),/g)].map(match => Number(match[1]));
   assert.ok(scroll720.length > 0 && scroll720.every(y => y >= 1 && y + 30 <= 288));
   assert.match(ass720, /\\an8\\pos\(640,1\)/);
-  assert.match(ass720, /\\an2\\pos\(640,679\)/);
+  assert.match(ass720, /\\an2\\pos\(640,680\)/);
 
   const ass4k = await render(crowded, { assResolution: '4k', assDisplayArea: '40' });
   const scroll4k = [...ass4k.matchAll(/\\move\([^,]+,([^,]+),/g)].map(match => Number(match[1]));
   assert.ok(scroll4k.length > 0 && scroll4k.every(y => y >= 4 && y + 88 <= 864));
   assert.match(ass4k, /\\an8\\pos\(1920,4\)/);
-  assert.match(ass4k, /\\an2\\pos\(1920,2036\)/);
+  assert.match(ass4k, /\\an2\\pos\(1920,2040\)/);
 });
 
 test('ASS output is identical between WASM and pure-JS backends', async () => {

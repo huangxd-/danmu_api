@@ -8,6 +8,7 @@ import { adapterCatalog, FORMAT_ALIASES } from '@dan-uni/dan-any/adapters/catalo
 import { createLiteClient, liteAll } from '@dan-uni/dan-any/lite/all';
 import { detectLiteSync, importLiteSync } from '@dan-uni/dan-any/lite/adapters/all';
 import { log } from '../danmu_api/utils/log-util.js';
+import { decompressBrotli } from '../danmu_api/utils/codec-util.js';
 import { AsyncLocalStorage } from './stubs.js';
 import {
   placementToMode, mapNormalizedItem, looksLikeUtf16,
@@ -238,6 +239,8 @@ function convertAssLite(danmuData, envs) {
     assBottomReservePx: params.bottomReservePx,
     assReferenceHeight: params.referenceHeight,
     assScrollArea: params.scrollArea,
+    assTopArea: params.topArea,
+    assBottomIgnoreReserve: params.bottomIgnoreReserve,
     assScrollTimeMs: params.scrollTimeMs,
     assFixTimeMs: params.fixTimeMs,
     assLineGap: params.lineGap,
@@ -278,4 +281,41 @@ export async function convertDanAny(danmuData, format, envs = {}) {
   if (spec.type === 'json') return { type: 'json', data: JSON.parse(textDecoder.decode(bytes)) };
   if (spec.type === 'xml') return { type: 'xml', data: textDecoder.decode(bytes) };
   return { type: 'text', data: textDecoder.decode(bytes), contentType: spec.contentType };
+}
+
+// ---------- #621 新增导出面 ----------
+export async function assertDanAnyChannelConformity(adapterId, payload, { label = '' } = {}) {
+  if (payload === null || payload === undefined) return null;
+  let parsed;
+  try {
+    parsed = await withDanAnyDirectCaptureSuppressed(() =>
+      importSourceDanAny(adapterId, payload, { mode: 'lite' }));
+  } catch (error) {
+    throw new Error(`${label || adapterId} dan-any 未发现符合项: ${error?.message || error}`, { cause: error });
+  }
+  if (parsed === null) return null;
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    throw new Error(`${label || adapterId} dan-any 未发现符合项`);
+  }
+  return parsed;
+}
+
+export async function decompressDanAnyBytes(input, { filename = '', codecHint = '' } = {}) {
+  if (!(input instanceof Uint8Array) || input.length === 0) return null;
+  const hint = String(codecHint || '').toUpperCase();
+  const isGzip = hint === 'GZIP' || (input[0] === 0x1F && input[1] === 0x8B);
+  const isZlib = hint === 'ZLIB' || (input[0] === 0x78 && [0x01, 0x5E, 0x9C, 0xDA].includes(input[1]));
+  const isBrotli = hint === 'BROTLI' || filename.split(/[?#]/)[0].toLowerCase().endsWith('.br');
+  try {
+    if (isBrotli && !isGzip && !isZlib) return decompressBrotli(input);
+    if ((isGzip || isZlib) && typeof DecompressionStream === 'function') {
+      const stream = new Blob([input]).stream()
+        .pipeThrough(new DecompressionStream(isGzip ? 'gzip' : 'deflate'));
+      return new Uint8Array(await new Response(stream).arrayBuffer());
+    }
+    if (hint === 'NONE' || (!isGzip && !isZlib && !isBrotli)) return input;
+  } catch (error) {
+    log('warn', `[system] [dan-any] Loon 弹幕流解压失败: ${error?.message || error}`);
+  }
+  return null;
 }

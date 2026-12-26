@@ -180,7 +180,7 @@ test('tencent getinfo 失败时保留分片列表并回退 duration=0', async ()
 
 // 并发与失败统计：用可控的 mock fetch 记录在飞请求数，验证分批逻辑
 async function runConcurrencyTest({ batchSize, concurrency, failIndex = -1, badShapeIndex = -1 }) {
-  Globals.init({ TENCENT_CONCURRENCY: String(concurrency) });
+  Globals.init({ TENCENT_CONCURRENCY: String(concurrency), SOURCE_CHANNELS: 'tencent:json' });
   const source = new TencentSource();
   let maxInFlight = 0;
   let inFlight = 0;
@@ -481,4 +481,38 @@ test('tencent buildEpisodeTitle 剥离剧名与版本标注', () => {
   assert.equal(source.buildEpisodeTitle({ playTitle: '孤独的美食家 第01话' }, '假面骑士加布'), '孤独的美食家 第1话');
   // 未传剧名时只按集标题组装
   assert.equal(source.buildEpisodeTitle({ playTitle: '假面骑士加布[日语版] 第01话' }), '假面骑士加布[日语版] 第1话');
+});
+
+test('tencent json 分片缺少 barrage_list 时抛出错误并回退 pb 通道', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'tencent:json,pb' });
+  const calls = [];
+  const fetchImpl = async (url) => {
+    const target = String(url);
+    calls.push(target);
+    if (target.includes('dm.video.qq.com/barrage/segment/')) {
+      return mockResponse({ error: 'malformed response' });
+    }
+    if (target.includes('dm.video.qq.com/barrage/app/segment/')) {
+      // 最小 DMSegment：comment_list(1) 内 DMComment：ddw_comment_id(1)、s_content(3)、dw_time_point(8)、data_key(39)
+      const segment = Buffer.from('0a1b08b9601a085042e5bcb9e5b99540dc0bba020869643d3132333435', 'hex');
+      return {
+        ok: true,
+        status: 200,
+        url: '',
+        headers: new Headers({ 'content-type': 'application/octet-stream' }),
+        arrayBuffer: async () => segment.buffer.slice(segment.byteOffset, segment.byteOffset + segment.byteLength),
+        text: async () => '',
+      };
+    }
+    throw new Error(`unexpected fetch: ${target}`);
+  };
+  const items = await withMockFetch(fetchImpl, () => new TencentSource().getEpisodeSegmentDanmu({
+    segment_start: 0,
+    segment_end: 30,
+    url: 'https://dm.video.qq.com/barrage/segment/c4102g9a01t/t/v1/0/30000',
+  }));
+  assert.equal(items.length, 1);
+  assert.equal(items[0].content, 'PB弹幕');
+  assert.ok(calls.some(target => target.includes('/barrage/app/segment/')), 'JSON 畸形时应尝试 PB 备用通道');
+  Globals.init({});
 });

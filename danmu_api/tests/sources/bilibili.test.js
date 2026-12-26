@@ -6,7 +6,7 @@ dotenv.config();
 import test from 'node:test';
 import assert from 'node:assert';
 import { Globals, globals } from '../../configs/globals.js';
-import BilibiliSource, { applyCombinedSegmentWindow } from '../../sources/bilibili.js';
+import BilibiliSource, { applyCombinedSegmentWindow, parseDmSegConfig } from '../../sources/bilibili.js';
 import { withMockFetch, mockJsonResponse, resetSearchState } from '../helpers/context.js';
 
 const SEASON_URL_PREFIX = 'https://api.bilibili.com/pgc/view/web/season?season_id=';
@@ -467,4 +467,10 @@ test('BilibiliSource should keep a regular episode whose title contains the prev
     '【bilibili1】 第24话 预告片风波',
     '【bilibili1】 来自杀手的预告',
   ]);
+});
+
+test('parseDmSegConfig 对截断或畸形 protobuf 安全返回而不死循环', () => {
+  assert.deepEqual(parseDmSegConfig(new Uint8Array([0x22, 0x64, 0x08, 0x01])), { pageSize: 1, total: 0 });
+  assert.deepEqual(parseDmSegConfig(new Uint8Array([0x22, 0x04, 0x08, 0x80, 0x80, 0x80])), { pageSize: 0, total: 0 });
+  assert.deepEqual(parseDmSegConfig(new Uint8Array([0x22, 0x06, 0x08, 0x96, 0x01, 0x10, 0x05])), { pageSize: 150, total: 5 });
 });

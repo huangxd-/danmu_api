@@ -13,9 +13,95 @@ import { SegmentListResponse } from '../models/dandan-model.js';
 import { simplized } from "../utils/zh-util.js";
 import { getTmdbJaOriginalTitle, smartTitleReplace } from "../utils/tmdb-util.js";
 import { searchBangumiData } from '../utils/bangumi-data-util.js';
+import { resolveSourceChannels, runChannelFallback, parseChannelJson, assertChannelSuccess } from '../utils/source-channels.js';
+
+const bilibiliSegmentContext = new WeakMap();
+
+const BILIBILI_WEB_REFERER = 'https://www.bilibili.com/';
+const BILIBILI_CREATOR_ORIGIN = 'https://member.bilibili.com';
+const BILIBILI_CREATOR_API = 'https://api.bilibili.com/x/v2/dm/search';
+
+function readProtobufVarint(bytes, pos) {
+  let value = 0;
+  let multiplier = 1;
+  let count = 0;
+  while (pos < bytes.length && count < 10) {
+    const byte = bytes[pos++];
+    count++;
+    value += (byte & 0x7f) * multiplier;
+    if (!(byte & 0x80)) {
+      if (!Number.isSafeInteger(value)) return [null, pos];
+      return [value, pos];
+    }
+    multiplier *= 128;
+  }
+  return [null, pos];
+}
+
+// 解析 DmWebViewReply.dmSge (field 4) → DmSegConfig{ pageSize(1, ms), total(2) }
+export function parseDmSegConfig(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) return null;
+  let pos = 0;
+  let config = null;
+  while (pos < bytes.length) {
+    const before = pos;
+    const [tag, next] = readProtobufVarint(bytes, pos);
+    if (tag === null || next <= before || next > bytes.length) break;
+    pos = next;
+    const field = tag >>> 3;
+    const wire = tag & 7;
+    if (wire === 0) {
+      const [, valueNext] = readProtobufVarint(bytes, pos);
+      if (valueNext === null || valueNext > bytes.length) break;
+      pos = valueNext;
+    } else if (wire === 2) {
+      const [len, start] = readProtobufVarint(bytes, pos);
+      if (len === null || start > bytes.length) break;
+      const end = Math.min(start + len, bytes.length);
+      if (field === 4) {
+        let inner = start;
+        let pageSize = 0;
+        let total = 0;
+        while (inner < end) {
+          const innerBefore = inner;
+          const [innerTag, innerNext] = readProtobufVarint(bytes, inner);
+          if (innerTag === null || innerNext <= innerBefore || innerNext > end) break;
+          inner = innerNext;
+          const innerField = innerTag >>> 3;
+          const innerWire = innerTag & 7;
+          if (innerWire === 0) {
+            const [value, valueNext] = readProtobufVarint(bytes, inner);
+            if (value === null || valueNext > end) break;
+            inner = valueNext;
+            if (innerField === 1) pageSize = value;
+            else if (innerField === 2) total = value;
+          } else if (innerWire === 2) {
+            const [innerLen, innerStart] = readProtobufVarint(bytes, inner);
+            if (innerLen === null || innerStart > end) break;
+            inner = Math.min(innerStart + innerLen, end);
+          } else if (innerWire === 1) {
+            inner += 8;
+            if (inner > end) break;
+          } else if (innerWire === 5) {
+            inner += 4;
+            if (inner > end) break;
+          } else {
+            break;
+          }
+          if (inner <= innerBefore) break;
+        }
+        config = { pageSize, total };
+      }
+      pos = end;
+    } else if (wire === 5) pos += 4;
+    else if (wire === 1) pos += 8;
+    else break;
+    if (pos > bytes.length) break;
+  }
+  return config;
+}
 
 const BILIBILI_WEB_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-const BILIBILI_WEB_REFERER = "https://www.bilibili.com/";
 
 // 两个标题去掉配音版本标注后是否一致，用于识别同一作品的不同配音季
 const sameTitleExceptDubVersion = (left, right) => {
@@ -219,13 +305,13 @@ export default class BilibiliSource extends BaseSource {
   _getWbiSignedParams(params, mixinKey) {
     const signedParams = { ...params };
     signedParams.wts = Math.floor(Date.now() / 1000);
+    for (const key of Object.keys(signedParams)) {
+      signedParams[key] = String(signedParams[key] ?? "").replace(/[!'()*]/g, "");
+    }
 
     // 按键名排序
     const sortedKeys = Object.keys(signedParams).sort();
-    const queryParts = sortedKeys.map(key => {
-      const value = signedParams[key] ?? "";
-      return `${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
-    });
+    const queryParts = sortedKeys.map(key => `${encodeURIComponent(key)}=${encodeURIComponent(signedParams[key])}`);
 
     const query = queryParts.join('&');
     const signedQuery = query + mixinKey;
@@ -1147,6 +1233,19 @@ export default class BilibiliSource extends BaseSource {
         if (stop) break;
     }
 
+    if (contents.length === 0) {
+      const ctx = segmentList.map(segment => bilibiliSegmentContext.get(segment)).find(Boolean);
+      const channels = resolveSourceChannels('bilibili');
+      if (ctx?.cid && channels.includes('creator') && segmentList[0]?.channel !== 'creator') {
+        try {
+          const creatorItems = await this.fetchCreatorDanmu(ctx.cid);
+          if (creatorItems.length > 0) return creatorItems;
+        } catch (error) {
+          log("warn", `[bilibili] creator 通道回退失败: ${error?.message || error}`);
+        }
+      }
+    }
+
     return contents;
   }
 
@@ -1211,37 +1310,168 @@ export default class BilibiliSource extends BaseSource {
     const { cid, aid, duration } = videoInfo;
     log("info", `[bilibili] 视频信息: cid=${cid}, aid=${aid}, duration=${duration}`);
 
-    // [提示] 无时长时的默认分段策略提示
-    if (duration <= 0) {
-        log("info", "[bilibili] 未获取到精准时长，使用预设 36 分段");
-    }
+    const accessKey = String(globals.bilibiliAccessKey || '').trim();
 
-    // 计算视频的分片数量
-    const maxLen = (duration > 0) ? Math.ceil(duration / 360) : 36;
-    log("info", `[bilibili] maxLen: ${maxLen}`);
-
-    const segmentList = [];
-    for (let i = 0; i < maxLen; i += 1) {
-      let danmakuUrl;
-      if (aid) {
-        danmakuUrl = `https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=${cid}&pid=${aid}&segment_index=${i + 1}`;
-      } else {
-        danmakuUrl = `https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=${cid}&segment_index=${i + 1}`;
+    const fetchDmViewConfig = async () => {
+      try {
+        const viewUrl = `https://api.bilibili.com/x/v2/dm/web/view?type=1&oid=${cid}${aid ? `&pid=${aid}` : ''}`;
+        const resp = await httpGet(viewUrl, {
+          headers: {
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
+            "Referer": BILIBILI_WEB_REFERER,
+            "Cookie": globals.bilibliCookie || "",
+          },
+          base64Data: true,
+          retries: 1,
+        });
+        const config = resp?.data ? parseDmSegConfig(base64ToBytes(resp.data)) : null;
+        if (config?.pageSize > 0) {
+          return { segmentSize: Math.round(config.pageSize / 1000), total: config.total || 0 };
+        }
+      } catch (error) {
+        log("info", `[bilibili] 获取弹幕元数据配置失败，回退默认分段: ${error?.message || error}`);
       }
+      return null;
+    };
 
-      segmentList.push({
-        "type": "bilibili1",
-        "segment_start": i * 360,
-        "segment_end": duration > 0 ? Math.min((i + 1) * 360, duration) : (i + 1) * 360,
-        "url": danmakuUrl
+    const buildSegments = (channel, segmentSize, maxLen) => {
+      const segmentList = [];
+      for (let i = 0; i < maxLen; i += 1) {
+        const index = i + 1;
+        const segment = {
+          type: "bilibili1",
+          channel,
+          segment_start: i * segmentSize,
+          segment_end: duration > 0 ? Math.min(index * segmentSize, duration) : index * segmentSize,
+          url: channel === "app"
+            ? `https://api.bilibili.com/x/v2/dm/list/seg.so?type=1&oid=${cid}${aid ? `&pid=${aid}` : ''}&segment_index=${index}`
+            : `https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=${cid}${aid ? `&pid=${aid}` : ''}&segment_index=${index}`,
+        };
+        segmentList.push(segment);
+      }
+      const response = new SegmentListResponse({
+        type: "bilibili1",
+        duration: duration > 0 ? duration : 0,
+        segmentList,
       });
-    }
+      response.segmentList.forEach((segment, index) => {
+        bilibiliSegmentContext.set(segment, { cid, aid, index: index + 1 })
+      });
+      return response;
+    };
 
-    return new SegmentListResponse({
-      "type": "bilibili1",
-      "duration": duration > 0 ? duration : 0,
-      "segmentList": segmentList
+    const buildMetaSegments = async (channel) => {
+      if (channel === "app" && !accessKey) {
+        channel = resolveSourceChannels('bilibili')[0] || 'web';
+      }
+      const view = await fetchDmViewConfig();
+      const segmentSize = view?.segmentSize || 360;
+      const maxLen = view?.total || (duration > 0 ? Math.ceil(duration / segmentSize) : 36);
+      log("info", `[bilibili] ${channel} 分段: segmentSize=${segmentSize}, maxLen=${maxLen}`);
+      return buildSegments(channel, segmentSize, maxLen);
+    };
+
+    const buildCreatorSegments = () => new SegmentListResponse({
+      type: "bilibili1",
+      duration: duration > 0 ? duration : 0,
+      segmentList: [{
+        type: "bilibili1",
+        channel: "creator",
+        segment_start: 0,
+        segment_end: duration > 0 ? duration : 0,
+        url: BILIBILI_CREATOR_API,
+        cid: String(cid),
+        aid: aid ? String(aid) : undefined,
+      }],
     });
+
+    const primaryChannel = resolveSourceChannels("bilibili")[0] || "web";
+    if (primaryChannel === "creator") return buildCreatorSegments();
+    return await buildMetaSegments(primaryChannel);
+  }
+
+  async fetchCreatorDanmu(cid) {
+    const pageSize = 50;
+    const maxPages = 200;
+    const concurrency = 2;
+    const fetchPage = async (pn) => {
+      const params = new URLSearchParams({
+        oid: String(cid),
+        type: '1',
+        keyword: '',
+        order: 'ctime',
+        sort: 'desc',
+        pn: String(pn),
+        ps: String(pageSize),
+        cp_filter: 'false',
+      });
+      let res;
+      try {
+        res = await httpGet(`${BILIBILI_CREATOR_API}?${params}`, {
+          headers: {
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
+            "Origin": BILIBILI_CREATOR_ORIGIN,
+            "Referer": `${BILIBILI_CREATOR_ORIGIN}/`,
+            "Cookie": globals.bilibliCookie || "",
+          },
+          retries: 1,
+        });
+        const payload = parseChannelJson(res, '[bilibili] creator');
+        assertChannelSuccess(payload, { label: '[bilibili] creator' });
+        if (!Array.isArray(payload?.data?.result)) {
+          throw new Error(`[bilibili] creator 分页 ${pn} 响应不符合结构`);
+        }
+        return { pn, payload };
+      } catch (error) {
+        const message = String(error?.message || error);
+        if (/HTTP error! status: (401|403)\b/.test(message) || /非预期 code=|响应不符合结构|上游响应/.test(message)) {
+          error.isCreatorBusinessError = true;
+        }
+        throw error;
+      }
+    };
+
+    const first = await fetchPage(1);
+    const firstCount = first.payload.data.result.length;
+    const total = Number(first.payload.data?.page?.total) || 0;
+    const totalPages = firstCount < pageSize
+      ? 1
+      : total > firstCount
+        ? Math.min(maxPages, Math.ceil(total / pageSize))
+        : maxPages;
+    const pages = [first];
+    for (let start = 2; start <= totalPages; start += concurrency) {
+      const batch = [];
+      for (let pn = start; pn < Math.min(start + concurrency, totalPages + 1); pn += 1) batch.push(pn);
+      const settled = await Promise.allSettled(batch.map(fetchPage));
+      let shortPage = false;
+      for (const entry of settled) {
+        if (entry.status === 'rejected') {
+          if (entry.reason?.isCreatorBusinessError) throw entry.reason;
+          log('warn', `[bilibili] creator 分页失败: ${entry.reason?.message || entry.reason}`);
+          continue;
+        }
+        pages.push(entry.value);
+        if (entry.value.payload.data.result.length < pageSize) shortPage = true;
+      }
+      if (shortPage) break;
+    }
+    pages.sort((a, b) => a.pn - b.pn);
+    const result = [];
+    for (const { payload } of pages) {
+      for (const item of payload.data.result) {
+        const colorHex = String(item.color ?? 'ffffff').replace(/^#/, '');
+        result.push({
+          id: item.id,
+          progress: Number(item.progress) || 0,
+          mode: Number(item.mode) || 1,
+          color: parseInt(colorHex, 16) || 0xffffff,
+          content: item.msg,
+          like_num: Number(item.like_count) || 0,
+        });
+      }
+    }
+    return result;
   }
 
   /**
@@ -1249,12 +1479,58 @@ export default class BilibiliSource extends BaseSource {
    * 包含就地拦截元数据并进行时间轴平移与截取的能力
    */
   async getEpisodeSegmentDanmu(segment) {
-    try {
-      // 提取被附加到 URL hash 中的元数据
-      const urlObj = new URL(segment.url);
-      const rawUrl = segment.url.split('#')[0];
+    if (segment.channel === 'creator') {
+      return await this.fetchCreatorDanmu(segment.cid);
+    }
 
-      const response = await httpGet(rawUrl, {
+    // 提取被附加到 URL hash 中的元数据
+    const urlObj = new URL(segment.url);
+    let combinePostProcess;
+    if (urlObj.hash && urlObj.hash.includes('combine_offset')) {
+      const hashParams = new URLSearchParams(urlObj.hash.substring(1));
+      const start = parseFloat(hashParams.get('combine_start')) || 0;
+      const end = parseFloat(hashParams.get('combine_end')) || 0;
+      const offset = parseFloat(hashParams.get('combine_offset')) || 0;
+      combinePostProcess = (items) => applyCombinedSegmentWindow(items, { start, end, offset });
+    }
+
+    const parsePayload = async (response) => {
+      if (!response?.data) return [];
+      let parsed = null;
+      try {
+        parsed = await importSourceDanAny('dan_any.adapter.bili-pb', base64ToBytes(response.data), {
+          extractLikes: true,
+          preserveGradient: true,
+          rawRecordMapper: ({ record, positionMs, mode, color, text, like, colorV2 }) => ({
+            id: record.id,
+            progress: positionMs,
+            mode,
+            color,
+            content: text,
+            like_num: like ?? 0,
+            ...(colorV2 ? { color_v2: colorV2 } : {}),
+          }),
+          postProcess: combinePostProcess,
+        });
+      } catch (error) {
+        log("warn", `[bilibili] dan-any bili-pb 解析失败，回退内置解析: ${error?.message || error}`);
+      }
+      if (parsed !== null) return parsed;
+      const fallback = parseDanmakuBase64(response.data);
+      if (fallback.length === 0) {
+        throw new Error('[bilibili] 分片 dan-any 未发现符合项');
+      }
+      return combinePostProcess ? combinePostProcess(fallback) : fallback;
+    };
+
+    const ctx = bilibiliSegmentContext.get(segment);
+    if (!ctx) {
+      const rawUrl = segment.url.split('#')[0];
+      const appAccessKey = segment.channel === 'app' ? String(globals.bilibiliAccessKey || '').trim() : '';
+      const requestUrl = appAccessKey
+        ? `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}access_key=${encodeURIComponent(appAccessKey)}`
+        : rawUrl;
+      const response = await httpGet(requestUrl, {
         headers: {
           "User-Agent": BILIBILI_WEB_USER_AGENT,
           "Referer": BILIBILI_WEB_REFERER,
@@ -1263,52 +1539,35 @@ export default class BilibiliSource extends BaseSource {
         base64Data: true,
         retries: 1,
       });
-
-      // 读取 URL Hash 中注入的元数据，就地执行区间截取与无缝时间轴拼接
-      let combinePostProcess;
-      if (urlObj.hash && urlObj.hash.includes('combine_offset')) {
-        const hashParams = new URLSearchParams(urlObj.hash.substring(1));
-        const start = parseFloat(hashParams.get('combine_start')) || 0;
-        const end = parseFloat(hashParams.get('combine_end')) || 0;
-        const offset = parseFloat(hashParams.get('combine_offset')) || 0;
-        combinePostProcess = (items) => applyCombinedSegmentWindow(items, { start, end, offset });
-      }
-
-      // 处理响应数据并返回 contents 格式的弹幕
-      let contents = [];
-      if (response && response.data) {
-        let parsed = null;
-        try {
-          parsed = await importSourceDanAny('dan_any.adapter.bili-pb', base64ToBytes(response.data), {
-            extractLikes: true,
-            preserveGradient: true,
-            rawRecordMapper: ({ record, positionMs, mode, color, text, like, colorV2 }) => ({
-              id: record.id,
-              progress: positionMs,
-              mode,
-              color,
-              content: text,
-              like_num: like ?? 0,
-              ...(colorV2 ? { color_v2: colorV2 } : {}),
-            }),
-            postProcess: combinePostProcess,
-          });
-        } catch (error) {
-          log("warn", `[bilibili] dan-any bili-pb 解析失败，回退内置解析: ${error?.message || error}`);
-        }
-        if (parsed !== null) {
-          contents = parsed;
-        } else {
-          const fallback = parseDanmakuBase64(response.data);
-          contents = combinePostProcess ? combinePostProcess(fallback) : fallback;
-        }
-      }
-
-      return contents;
-    } catch (error) {
-      // 抛出错误以触发外层的熔断机制
-      throw error;
+      return await parsePayload(response);
     }
+
+    const accessKey = String(globals.bilibiliAccessKey || '').trim();
+    const buildUrl = (channel) => channel === 'app'
+      ? `https://api.bilibili.com/x/v2/dm/list/seg.so?type=1&oid=${ctx.cid}${ctx.aid ? `&pid=${ctx.aid}` : ''}&segment_index=${ctx.index}&access_key=${encodeURIComponent(accessKey)}`
+      : `https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=${ctx.cid}${ctx.aid ? `&pid=${ctx.aid}` : ''}&segment_index=${ctx.index}`;
+
+    const fetchChannel = (channel) => async () => {
+      if (channel === 'app' && !accessKey) throw new Error('缺少 BILIBILI_ACCESS_KEY');
+      const response = await httpGet(buildUrl(channel), {
+        headers: {
+          "User-Agent": channel === 'app'
+            ? "Mozilla/5.0 Android"
+            : "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
+          "Referer": BILIBILI_WEB_REFERER,
+          "Cookie": globals.bilibliCookie,
+        },
+        base64Data: true,
+        retries: 1,
+      });
+      return await parsePayload(response);
+    };
+
+    const { result } = await runChannelFallback("bilibili", {
+      web: fetchChannel("web"),
+      app: fetchChannel("app"),
+    }, { label: `cid=${ctx.cid} index=${ctx.index}`, throwOnError: true });
+    return result || [];
   }
 
   formatComments(comments) {

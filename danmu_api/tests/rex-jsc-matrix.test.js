@@ -42,7 +42,7 @@ test('Rex live matrix covers every registered source exactly once', () => {
   const keys = liveCases.map(entry => entry.source);
   assert.equal(new Set(keys).size, keys.length);
   assert.deepEqual([...keys].sort(), getAllSourceMetas().map(entry => entry.key).sort());
-  assert.deepEqual(liveCases.filter(entry => entry.skipReason).map(entry => entry.source), ['vod', 'other', 'local']);
+  assert.deepEqual(liveCases.filter(entry => entry.skipReason).map(entry => entry.source), ['vod', 'other', 'local', 'dongmanguo', 'jcy']);
 });
 
 const upgradedSources = ['tencent', 'iqiyi', 'imgo', 'youku', 'migu', 'sohu', 'leshi', 'xigua', 'maiduidui', 'aiyifan', 'hanjutv', 'bahamut', 'lanerc', '5dm'];
@@ -61,7 +61,7 @@ test('Rex live former segment-only sources all require title-based full chains w
 });
 
 test('Rex live selection validates names and preserves explicit order', () => {
-  assert.equal(selectLiveCases().length, 26);
+  assert.equal(selectLiveCases().length, 28);
   assert.deepEqual(selectLiveCases('hongguo,tencent,hongguo').map(entry => entry.source), ['hongguo', 'tencent']);
   assert.throws(() => selectLiveCases('unknown'), /Unknown live source/);
   assert.throws(() => selectLiveCases(''), /must not be empty/);

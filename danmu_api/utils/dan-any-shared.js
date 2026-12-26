@@ -112,6 +112,8 @@ export function resolveAssParams(envs) {
   const opacity = Math.round(number('assOpacity', 100, 0, 100));
   const displayArea = number('assDisplayArea', 40, 10, 100);
   const scrollArea = displayArea / 100;
+  const topArea = number('assTopArea', 0, 0, 100) / 100 || scrollArea;
+  const bottomIgnoreReserve = boolean('assBottomIgnoreReserve', false);
   const scrollTimeMs = Math.round(number('assScrollDuration', 10, 1, 30) * 1000);
   const fixTimeMs = Math.round(number('assStaticDuration', 5, 1, 30) * 1000);
   const bold = boolean('assBold', false);
@@ -127,6 +129,8 @@ export function resolveAssParams(envs) {
     sideMargin,
     opacity,
     scrollArea,
+    topArea,
+    bottomIgnoreReserve,
     bottomReservePx: ASS_BOTTOM_RESERVE_PX,
     scrollTimeMs,
     fixTimeMs,

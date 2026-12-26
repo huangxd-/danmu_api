@@ -61,7 +61,7 @@ function encodeBiliSegItem({ id = 0, progress, mode, color = 16777215, content }
   return [...encodeVarint((1 << 3) | 2), ...encodeVarint(elem.length), ...elem];
 }
 
-test('Lite 与 Full 双引擎覆盖全部 34 个可导出格式及 jiongciyuan/dongmanguo 格式', async () => {
+test('Lite 与 Full 双引擎覆盖全部 34 个可导出格式及 jcy/dongmanguo 格式', async () => {
   const sample = {
     comments: [
       { cid: 101, p: '1.5,1,16777215,uid-a', m: '普通弹幕', color_v2: '16777215,255' },
@@ -70,13 +70,43 @@ test('Lite 与 Full 双引擎覆盖全部 34 个可导出格式及 jiongciyuan/d
     ],
   };
 
-  for (const format of ['xml', 'ass', 'generic.ass', 'jiongciyuan.json', 'dongmanguo.json', ...danAnyFormatCatalog.map(i => i.format)]) {
+  for (const format of ['xml', 'ass', 'generic.ass', 'jcy.json', 'dongmanguo.json', ...danAnyFormatCatalog.map(i => i.format)]) {
     const lite = await convertDanAny(sample, format, {}, { mode: 'lite' });
     const full = await convertDanAny(sample, format, {}, { mode: 'full' });
     assert.notEqual(lite, null, `lite ${format} 不应为 null`);
     assert.notEqual(full, null, `full ${format} 不应为 null`);
     assert.equal(lite.type, full.type, format);
   }
+});
+
+test('ASS_TOP_AREA 与 ASS_BOTTOM_IGNORE_RESERVE 在 Lite 和 Full 一致生效', async () => {
+  const comments = Array.from({ length: 22 }, (_, index) => ({
+    cid: index + 1, p: '1,5,16777215,u', m: `顶部${index}`,
+  }));
+  comments.push({ cid: 99, p: '1,4,16777215,u', m: '底部' });
+  for (const mode of ['lite', 'full']) {
+    const baseline = await convertDanAny({ comments }, 'ass', {}, { mode });
+    const custom = await convertDanAny({ comments }, 'ass', {
+      assTopArea: '20',
+      assBottomIgnoreReserve: true,
+    }, { mode });
+    const topLines = text => text.data.split('\n').filter(line => line.startsWith('Dialogue:') && line.includes('顶部'));
+    const bottomPos = text => text.data.split('\n').find(line => line.startsWith('Dialogue:') && line.includes('底部'))
+      .match(/\\an2\\pos\([^)]*\)/)[0];
+    assert.ok(topLines(custom).length < topLines(baseline).length, `${mode} 顶部行数应受 top_area 限制`);
+    assert.equal(bottomPos(baseline), '\\an2\\pos(960,1020)');
+    assert.equal(bottomPos(custom), '\\an2\\pos(960,1080)');
+    assert.equal((await convertDanAny({ comments }, 'ass', { assTopArea: '0' }, { mode })).data, baseline.data);
+    assert.equal((await convertDanAny({ comments }, 'ass', { assTopArea: '101', assBottomIgnoreReserve: 'maybe' }, { mode })).data, baseline.data);
+  }
+  assert.notEqual(
+    buildFormatCacheKey('ass', { assTopArea: '20' }),
+    buildFormatCacheKey('ass', { assTopArea: '0' })
+  );
+  assert.notEqual(
+    buildFormatCacheKey('ass', { assBottomIgnoreReserve: true }),
+    buildFormatCacheKey('ass', { assBottomIgnoreReserve: false })
+  );
 });
 
 test('Lite 与 Full 导出对不支持 embed_mode 的格式忽略元数据模式', async () => {

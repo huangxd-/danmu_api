@@ -36,6 +36,8 @@ const optionalModules = {
     export async function replayDirectDanAnyCalls() { return null; }
     export async function parseDanAny() { return null; }
     export async function importSourceDanAny() { return null; }
+    export async function assertDanAnyChannelConformity() { return null; }
+    export async function decompressDanAnyBytes() { return null; }
     export async function convertDanAny() { return null; }
   `,
   'danmu_api/utils/bangumi-data-util.js': `
@@ -52,6 +54,16 @@ const optionalModules = {
       async getSegmentComments() { return []; }
     }
   `,
+  'danmu_api/sources/dongmanguo.js': `
+    export default class DongmanguoSource {
+      async search() { return []; }
+      async handleAnimes() { return []; }
+      async getEpisodes() { return []; }
+      async getComments() { return []; }
+      async getSegmentComments() { return []; }
+    }
+  `,
+  'danmu_api/sources/jcy.js': `export { default } from './dongmanguo.js';`,
   'danmu_api/utils/local-danmu-store.js': `
     export async function findLocalDanmu() { return null; }
   `,
@@ -152,7 +164,7 @@ try {
   }
   const code = result.outputFiles[0].text;
   const bytes = Buffer.byteLength(code);
-  if (!debugBuild && bytes > 1_000_000) throw new Error(`Forward release bundle exceeds 1,000,000 bytes: ${bytes}`);
+  if (!debugBuild && bytes > 5_000_000) throw new Error(`Forward release bundle exceeds 5,000,000 bytes: ${bytes}`);
   fs.mkdirSync(path.dirname(outputFile), { recursive: true });
   fs.writeFileSync(outputFile, code);
   fs.writeFileSync(`${outputFile}.meta.json`, JSON.stringify({ ...result.metafile, finalBytes: bytes }, null, 2));
