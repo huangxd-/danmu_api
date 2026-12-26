@@ -101,8 +101,6 @@ export function parseDmSegConfig(bytes) {
   return config;
 }
 
-const BILIBILI_WEB_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-
 // 两个标题去掉配音版本标注后是否一致，用于识别同一作品的不同配音季
 const sameTitleExceptDubVersion = (left, right) => {
   const a = normalizeTitleForMatch(stripDubVersionLabel(left)).toLowerCase();
@@ -158,6 +156,8 @@ export function applyCombinedSegmentWindow(items, { start = 0, end = 0, offset =
   }
   return filtered;
 }
+
+const BILIBILI_WEB_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 // =====================
 // 获取b站弹幕
@@ -1532,7 +1532,7 @@ export default class BilibiliSource extends BaseSource {
         : rawUrl;
       const response = await httpGet(requestUrl, {
         headers: {
-          "User-Agent": BILIBILI_WEB_USER_AGENT,
+          "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
           "Referer": BILIBILI_WEB_REFERER,
           "Cookie": globals.bilibliCookie
         },

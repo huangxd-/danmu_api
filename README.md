@@ -34,8 +34,7 @@ LogVar 弹幕 API 服务器
   - [功能](#功能)
   - [前置条件](#前置条件)
   - [本地运行](#本地运行)
-    - [Forward/Rex 真机调试](#forwardrex-真机调试)
-  - [Loon 插件](#loon-插件)
+    - [Forward 真机调试](#forward-真机调试)
   - [使用 Docker 运行](#使用-docker-运行)
   - [Docker 一键启动 【推荐】](#docker-一键启动-推荐)
     - [一键安装脚本](#一键安装脚本)
@@ -230,7 +229,6 @@ LogVar 弹幕 API 服务器
 
    > Forward 构建使用专用 Widget HTTP 适配器，共享 URL、查询参数和响应工具，不再带入服务端 HTTP 实现及 `pako`。GET/POST 原样透传宿主选项（包括编码、Base64/zlib 和重定向）；B 站搜索前缀检查在 Widget 完整下载后执行，不依赖 Node 流。所有现有源、OpenCC 简繁转换词典和爱奇艺 Brotli 解压均保留。
    > 默认 `npm run build-forward-widget` 输出 UTF-8 压缩发布版，保留全局入口、元数据和业务日志，但会压缩代码并移除 `console` / `debugger`，不保留函数名和类名；`npm run build-forward-widget:debug` 输出可读且带脱敏回传的 debug 版。两版使用相同依赖裁剪，安装时仍只需对应的单个 `.js` 文件。构建打印最终字节数，并生成旁置 `.js.meta.json`（依赖图及 `finalBytes`，无需安装）；发布版超过 5,000,000 字节（5 MB）或包含外部模块导入时构建失败；当前发布版约 100 万字节，后续以实际构建输出为准。
-   > 发布版由 GitHub Actions 在 `main` 更新后自动构建并上传到分发 Gist，Forward 中直接用此地址安装/更新：`https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/logvar-danmu.js`
 
    > 运行结束后，`SUMMARY` 计数下方会分别列出成功源（PASS）、失败源（FAIL）和跳过源（SKIP），各组保持源选择顺序；空组显示“无”，无需回翻并行日志查找结果。
 
@@ -280,6 +278,8 @@ LogVar 弹幕 API 服务器
 ### Forward/Rex 真机调试
 
 [![一键安装到 Rex](https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-Rex-000000?style=for-the-badge)](https://rexnow.tv/widget/?url=https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/logvar-danmu.js)
+
+正式版由 GitHub Actions 在 `main` 更新后自动构建并上传到分发 Gist，Forward 中直接用此地址安装/更新：`https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/logvar-danmu.js`
 
 在电脑上启动实时日志接收服务：
 
