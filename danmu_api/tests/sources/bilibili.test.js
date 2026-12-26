@@ -76,6 +76,31 @@ test('BilibiliSource should return the original short link when the request fail
   });
 });
 
+test('BilibiliSource should request danmaku segments with a modern browser UA and referer', async () => {
+  Globals.init({});
+  const source = new BilibiliSource();
+  const segment = {
+    url: 'https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=1222&segment_index=1',
+  };
+  let requestHeaders;
+
+  const comments = await withMockFetch(async (url, options = {}) => {
+    requestHeaders = options.headers;
+    return {
+      ok: true,
+      status: 200,
+      url: String(url),
+      headers: new Headers(),
+      arrayBuffer: async () => new ArrayBuffer(0),
+    };
+  }, () => source.getEpisodeSegmentDanmu(segment));
+
+  assert.deepEqual(comments, []);
+  assert.match(requestHeaders['User-Agent'], /Chrome\/131\./);
+  assert.doesNotMatch(requestHeaders['User-Agent'], /Chrome\/91\./);
+  assert.equal(requestHeaders.Referer, 'https://www.bilibili.com/');
+});
+
 test('BilibiliSource should map season type names to media types', () => {
   const source = new BilibiliSource();
 

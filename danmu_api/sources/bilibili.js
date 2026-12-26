@@ -14,6 +14,9 @@ import { simplized } from "../utils/zh-util.js";
 import { getTmdbJaOriginalTitle, smartTitleReplace } from "../utils/tmdb-util.js";
 import { searchBangumiData } from '../utils/bangumi-data-util.js';
 
+const BILIBILI_WEB_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const BILIBILI_WEB_REFERER = "https://www.bilibili.com/";
+
 // 两个标题去掉配音版本标注后是否一致，用于识别同一作品的不同配音季
 const sameTitleExceptDubVersion = (left, right) => {
   const a = normalizeTitleForMatch(stripDubVersionLabel(left)).toLowerCase();
@@ -115,7 +118,7 @@ export default class BilibiliSource extends BaseSource {
       let responseUrl;
       if (globalThis.__FORWARD_WIDGET__ === true) {
         const response = await httpGet(shortUrl, {
-          headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36' },
+          headers: { 'User-Agent': BILIBILI_WEB_USER_AGENT },
           timeout,
           allow_redirects: false,
           validStatusCodes: [301, 302, 303, 307, 308],
@@ -130,7 +133,7 @@ export default class BilibiliSource extends BaseSource {
         const response = await fetchFn(shortUrl, {
           method: 'GET',
           headers: {
-            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
+            "User-Agent": BILIBILI_WEB_USER_AGENT,
           },
           signal: controller.signal,
           redirect: 'manual'
@@ -174,8 +177,8 @@ export default class BilibiliSource extends BaseSource {
     try {
       const navResp = await httpGet("https://api.bilibili.com/x/web-interface/nav", {
         headers: {
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-          "Referer": "https://www.bilibili.com/",
+          "User-Agent": BILIBILI_WEB_USER_AGENT,
+          "Referer": BILIBILI_WEB_REFERER,
           "Cookie": globals.bilibliCookie || ""
         }
       });
@@ -250,8 +253,8 @@ export default class BilibiliSource extends BaseSource {
 
       const response = await httpGet(url, {
         headers: {
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-          "Referer": "https://www.bilibili.com/",
+          "User-Agent": BILIBILI_WEB_USER_AGENT,
+          "Referer": BILIBILI_WEB_REFERER,
           "Cookie": globals.bilibliCookie || ""
         }
       });
@@ -571,8 +574,8 @@ export default class BilibiliSource extends BaseSource {
         try {
             const response = await httpGet(url, {
                 headers: {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-                "Referer": "https://www.bilibili.com/",
+                "User-Agent": BILIBILI_WEB_USER_AGENT,
+                "Referer": BILIBILI_WEB_REFERER,
                 "Cookie": globals.bilibliCookie || ""
                 }
             });
@@ -657,8 +660,8 @@ export default class BilibiliSource extends BaseSource {
 
       const response = await httpGet(url, {
         headers: {
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-          "Referer": "https://www.bilibili.com/",
+          "User-Agent": BILIBILI_WEB_USER_AGENT,
+          "Referer": BILIBILI_WEB_REFERER,
           "Cookie": globals.bilibliCookie || ""
         }
       });
@@ -975,7 +978,7 @@ export default class BilibiliSource extends BaseSource {
         const res = await httpGet(videoInfoUrl, {
           headers: {
             "Content-Type": "application/json",
-            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
+            "User-Agent": BILIBILI_WEB_USER_AGENT,
           },
         });
 
@@ -1070,7 +1073,7 @@ export default class BilibiliSource extends BaseSource {
         const res = await httpGet(ssInfoUrl, {
           headers: {
             "Content-Type": "application/json",
-            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
+            "User-Agent": BILIBILI_WEB_USER_AGENT,
           },
         });
 
@@ -1253,7 +1256,8 @@ export default class BilibiliSource extends BaseSource {
 
       const response = await httpGet(rawUrl, {
         headers: {
-          "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
+          "User-Agent": BILIBILI_WEB_USER_AGENT,
+          "Referer": BILIBILI_WEB_REFERER,
           "Cookie": globals.bilibliCookie
         },
         base64Data: true,
