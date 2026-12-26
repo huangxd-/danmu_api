@@ -5,6 +5,7 @@ import { httpGet, httpPost } from '../utils/http-util.js';
 import { base64ToBytes } from '../utils/codec-util.js';
 import { addAnime, removeEarliestAnime } from '../utils/cache-util.js';
 import { titleMatches, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle } from '../utils/common-util.js';
+import { convertToAsciiSum } from '../utils/codec-util.js';
 import { generateValidStartDate } from '../utils/time-util.js';
 import { randomBytes, createHash } from 'node:crypto';
 import {
@@ -237,16 +238,14 @@ export default class DongmanguoSource extends BaseSource {
         const playerCode = anime.player?.[0]?.playerCode || '';
         const episodes = await this.getEpisodes(buildDongmanguoLink(anime.mediaId, playerCode, 1));
         if (!episodes.length) return;
-        const numericAnimeId = Number(anime.mediaId);
-        if (!Number.isSafeInteger(numericAnimeId)) return;
         const year = anime.year || 'N/A';
         const links = episodes.map(ep => ({
           name: ep.title,
           url: ep.link,
-          title: `【动漫共和国】 ${ep.title}`,
+          title: `【dongmanguo】 ${ep.title}`,
         }));
         const transformedAnime = {
-          animeId: numericAnimeId,
+          animeId: convertToAsciiSum(`dongmanguo:${anime.mediaId}`),
           bangumiId: anime.mediaId,
           animeTitle: `${anime.title}(${year})【动漫】from dongmanguo`,
           aliases: [],

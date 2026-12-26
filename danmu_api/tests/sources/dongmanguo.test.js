@@ -219,3 +219,25 @@ test('dongmanguo 解密失败时按节点顺序回退并刷新 bootstrap', async
   assert.equal(items[0].text, '回退弹幕');
   assert.equal(source.bootstrapState.host, 'https://rgxbm.xiaoxiangkj.com');
 });
+
+test('dongmanguo handleAnimes 对超出 JS 安全整数的 videoId 使用稳定 animeId 并保留集标题前缀', async () => {
+  const { Globals } = await import('../../configs/globals.js');
+  const { convertToAsciiSum } = await import('../../utils/codec-util.js');
+  Globals.init({ LOG_LEVEL: 'error' });
+  const source = new DongmanguoSource();
+  source.getEpisodes = async () => ([{
+    vid: '362548032721436672', id: '362548032721436672:newup-jp:1', title: '第01集',
+    link: buildDongmanguoLink('362548032721436672', 'newup-jp', 1),
+  }]);
+  const animes = [];
+  await source.handleAnimes([{
+    provider: 'dongmanguo', mediaId: '362548032721436672', title: 'FX战士久留美', year: 2026,
+    imageUrl: '', episodeCount: 12, player: [{ playerCode: 'newup-jp' }],
+  }], 'FX战士久留美', animes);
+  assert.equal(animes.length, 1);
+  assert.equal(animes[0].animeId, convertToAsciiSum('dongmanguo:362548032721436672'));
+  assert.equal(animes[0].bangumiId, '362548032721436672');
+  const saved = Globals.animes.find(a => a.bangumiId === '362548032721436672');
+  assert.ok(saved, '应写入全局 anime 缓存');
+  assert.equal(saved.links[0].title, '【dongmanguo】 第01集');
+});
