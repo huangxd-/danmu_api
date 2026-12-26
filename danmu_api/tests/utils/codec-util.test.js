@@ -165,6 +165,14 @@ test('codec parseDanmakuBase64 按 proto 解析弹幕元素', () => {
   assert.deepStrictEqual(parseDanmakuBase64(''), [], '空 payload 返回空数组');
   assert.deepStrictEqual(parseDanmakuBase64(Buffer.from([0x12, 0x01, 0x00]).toString('base64')), [],
     '不含 elems 字段时返回空数组');
+
+  const withEmpty = new Uint8Array([
+    ...elem(1, '有效弹幕', 16777215),
+    ...elem(2, '', 16777215),
+    ...elem(3, '   ', 16777215),
+  ]);
+  assert.deepStrictEqual(parseDanmakuBase64(Buffer.from(withEmpty).toString('base64')).map(item => item.content),
+    ['有效弹幕'], '空文本与纯空白弹幕应与 dan-any 一样跳过');
 });
 
 test('codec parseDanmakuBase64 正确解析字段标签占多字节的弹幕', () => {

@@ -21,7 +21,7 @@ function updateLocalDanmuPermission(config) {
   if (!file) return;
   if (config) {
     const deployPlatform = String(config.envs?.deployPlatform || '').trim().toLowerCase();
-    localDanmuIsCloud = deployPlatform !== '' && deployPlatform !== 'node';
+    localDanmuIsCloud = deployPlatform !== '' && deployPlatform !== 'node' && deployPlatform !== 'loon';
     localDanmuStorageReady = config.envs?.redisValid === true;
     const adminToken = config.originalEnvVars?.ADMIN_TOKEN || '';
     file.dataset.canUpload = String(config.envs?.LOCAL_DANMU_NOT_REQUIRE_ADMIN === true
