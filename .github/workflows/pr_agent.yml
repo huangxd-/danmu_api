@@ -1,18 +1,17 @@
 name: PR Agent
 
 on:
-  # 同仓库 PR 用 pull_request；fork PR 的 pull_request 拿不到 secrets/vars，
-  # 改用 pull_request_target。pr-agent 只通过 API 读取 PR 数据，不 checkout 或执行 fork 代码
-  pull_request:
-    types: [opened, reopened, ready_for_review, synchronize]
-  pull_request_target:
-    types: [opened, reopened, ready_for_review, synchronize]
+  # 自动触发暂时停用，需要恢复时取消以下注释
+  # pull_request:
+  #   types: [opened, reopened, ready_for_review, synchronize]
+  # pull_request_target:
+  #   types: [opened, reopened, ready_for_review, synchronize]
   issue_comment:
     types: [created, edited]
 
 jobs:
   pr_agent_job:
-    # 只在主仓库运行；同仓库 PR 走 pull_request，fork PR 走 pull_request_target，避免重复运行
+    # 当前仅保留评论命令手动触发；恢复自动触发后，以下条件可直接复用
     if: |
       github.repository == 'huangxd-/danmu_api' &&
       github.event.sender.type != 'Bot' &&
@@ -35,6 +34,9 @@ jobs:
           config.model: ${{ vars.PR_AGENT_MODEL }}
           config.custom_model_max_tokens: "128000"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          github_action_config.auto_review: "true"
-          github_action_config.auto_describe: "true"
+          # 自动审查和描述暂时停用，需要恢复时切回下面注释中的配置
+          # github_action_config.auto_review: "true"
+          github_action_config.auto_review: "false"
+          # github_action_config.auto_describe: "true"
+          github_action_config.auto_describe: "false"
           github_action_config.auto_improve: "false"

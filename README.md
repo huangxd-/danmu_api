@@ -791,7 +791,7 @@ npm run watermark:verify -- --secret '你的密钥' --resource 'comment:10001' -
 ├── .github/
 │   └── workflows/
 │       ├── docker-image.yml     # Docker 镜像构建与推送
-│       ├── pr_agent.yml         # PR Agent 自动审查
+│       ├── pr_agent.yml         # PR Agent 评论手动触发
 │       ├── sync_fork.yml        # Fork 仓库自动同步
 │       └── sync_hf.yml          # Hugging Face Space 同步
 ├── build-forward-widget.js     # 构建forward弹幕插件脚本
