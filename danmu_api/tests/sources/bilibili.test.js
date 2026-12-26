@@ -76,7 +76,7 @@ test('BilibiliSource should return the original short link when the request fail
   });
 });
 
-test('BilibiliSource should request danmaku segments with a browser UA and referer', async () => {
+test('BilibiliSource should request danmaku segments with a modern browser UA and referer', async () => {
   Globals.init({});
   const source = new BilibiliSource();
   const segment = {
@@ -96,7 +96,8 @@ test('BilibiliSource should request danmaku segments with a browser UA and refer
   }, () => source.getEpisodeSegmentDanmu(segment));
 
   assert.deepEqual(comments, []);
-  assert.match(requestHeaders['User-Agent'], /Chrome\/91\./);
+  assert.match(requestHeaders['User-Agent'], /Chrome\/131\./);
+  assert.doesNotMatch(requestHeaders['User-Agent'], /Chrome\/91\./);
   assert.equal(requestHeaders.Referer, 'https://www.bilibili.com/');
 });
 

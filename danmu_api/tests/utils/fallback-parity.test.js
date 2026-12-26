@@ -113,7 +113,12 @@ test('B 站 PB 手写兜底与 dan-any 适配器逐字段一致（含 proto3 默
     ...fieldBytes(12, '123456'),
     ...fieldVarint(15, 7),
   ];
-  const raw = new Uint8Array([...wrapField1(withDefaults), ...wrapField1(withTop)]);
+  const withEmptyText = [
+    ...fieldVarint(2, 20000),
+    ...fieldVarint(3, 1),
+    ...fieldBytes(7, '   '),
+  ];
+  const raw = new Uint8Array([...wrapField1(withDefaults), ...wrapField1(withTop), ...wrapField1(withEmptyText)]);
   const biliMapper = ({ record, positionMs, mode, color, text, like }) => ({
     id: String(record.id ?? ''),
     progress: positionMs,

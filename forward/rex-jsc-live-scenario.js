@@ -49,12 +49,12 @@ globalThis.__rexPostGlobals = __rexGlobals();
       output.commentRequestCount += __rexRequestDetails.length - before;
       check(result && result.success !== false && Number(result.errorCode || 0) === 0, result?.errorMessage || 'Danmaku API error');
       check(Array.isArray(result.comments) && result.count === result.comments.length, 'Invalid danmaku response');
-      const validComments = result.comments.every(comment => typeof comment.m === 'string' && comment.m.trim() && typeof comment.p === 'string' && Number.isFinite(Number.parseFloat(comment.p)));
-      check(validComments, 'Invalid danmaku text or timestamp');
+      const invalidComment = result.comments.find(comment => !(typeof comment.m === 'string' && comment.m.trim() && typeof comment.p === 'string' && Number.isFinite(Number.parseFloat(comment.p))));
+      check(!invalidComment, `Invalid danmaku text or timestamp: ${JSON.stringify(invalidComment)?.slice(0, 300)}`);
       output.segmentAttempts.push({ index, episode: params.episode, segmentTime: segment.segment_start, count: result.count, samplingPhase });
       if (result.count > 0) {
         output.finalCount = result.count;
-        output.validComments = validComments;
+        output.validComments = true;
         return true;
       }
     }

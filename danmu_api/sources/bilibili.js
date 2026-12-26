@@ -1321,7 +1321,7 @@ export default class BilibiliSource extends BaseSource {
         const viewUrl = `https://api.bilibili.com/x/v2/dm/web/view?type=1&oid=${cid}${aid ? `&pid=${aid}` : ''}`;
         const resp = await httpGet(viewUrl, {
           headers: {
-            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
+            "User-Agent": BILIBILI_WEB_USER_AGENT,
             "Referer": BILIBILI_WEB_REFERER,
             "Cookie": globals.bilibliCookie || "",
           },
@@ -1413,7 +1413,7 @@ export default class BilibiliSource extends BaseSource {
       try {
         res = await httpGet(`${BILIBILI_CREATOR_API}?${params}`, {
           headers: {
-            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
+            "User-Agent": BILIBILI_WEB_USER_AGENT,
             "Origin": BILIBILI_CREATOR_ORIGIN,
             "Referer": `${BILIBILI_CREATOR_ORIGIN}/`,
             "Cookie": globals.bilibliCookie || "",
@@ -1536,7 +1536,7 @@ export default class BilibiliSource extends BaseSource {
         : rawUrl;
       const response = await httpGet(requestUrl, {
         headers: {
-          "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
+          "User-Agent": BILIBILI_WEB_USER_AGENT,
           "Referer": BILIBILI_WEB_REFERER,
           "Cookie": globals.bilibliCookie
         },
@@ -1557,7 +1557,7 @@ export default class BilibiliSource extends BaseSource {
         headers: {
           "User-Agent": channel === 'app'
             ? "Mozilla/5.0 Android"
-            : "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
+            : BILIBILI_WEB_USER_AGENT,
           "Referer": BILIBILI_WEB_REFERER,
           "Cookie": globals.bilibliCookie,
         },

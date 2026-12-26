@@ -412,7 +412,7 @@ export function parseDanmakuBase64(base64) {
       }
     }
 
-    if (innerComplete) elems.push(elem);
+    if (innerComplete && elem.content.trim()) elems.push(elem);
   }
 
   return elems;
