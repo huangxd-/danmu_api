@@ -183,3 +183,26 @@ test('dedupeBangumiSearchResults 预计算精确匹配标记后排序行为不�
   assert.deepStrictEqual(deduped.slice(2).map(r => r.siteId), ['201', '203']);
   assert.strictEqual(normalizeTitleForMatch('葬送的芙莉莲'), '葬送的芙莉莲');
 });
+
+test('dedupeBangumiSearchResults 英文标题精确匹配优先排序', () => {
+  const makeResult = (siteKey, siteId, titles) => ({ matchedSiteKey: siteKey, siteId, titles });
+  const results = [
+    makeResult('anidb', '201', ['Frieren Beyond']),
+    makeResult('anidb', '202', ['Frieren']),
+  ];
+  const deduped = dedupeBangumiSearchResults(results, 'Frieren');
+  assert.deepStrictEqual(deduped.map(r => r.siteId), ['202', '201']);
+  assert.deepStrictEqual(dedupeBangumiSearchResults(results.slice().reverse(), 'Frieren').map(r => r.siteId), ['202', '201']);
+});
+
+test('searchBangumiData 切换 TITLE_NOISE_FILTER 不复用旧查询缓存', async () => {
+  await withBangumiTestCache(BIGRAM_TEST_ITEMS, async () => {
+    Globals.envs.titleNoiseFilter = /[（(\[［]真彩[\])）］]/gi;
+    const loose = await searchBangumiData('葬送（真彩）', ['bangumi']);
+    assert.ok(loose.some(r => r.title === '葬送的芙莉莲'), '默认杂音过滤应命中');
+
+    Globals.envs.titleNoiseFilter = /NOISE_NEVER_MATCH/;
+    const strict = await searchBangumiData('葬送（真彩）', ['bangumi']);
+    assert.deepStrictEqual(strict, [], '杂音过滤变更后不得复用旧查询缓存');
+  });
+});

@@ -2,6 +2,8 @@
 
 import { createCipheriv, createHash, createHmac, createPublicKey, verify as verifySignature } from 'node:crypto';
 import { DONGMANGUO_PAYLOADS } from './dongmanguo-esdk.js';
+import { isPublicIpAddress } from './http-shared-ssrf.js';
+import { log } from './log-util.js';
 
 
 export const JCY_ADDRESSING_APP_ID = '2090640174649008128';
@@ -72,8 +74,25 @@ export function verifyJcyAddressing(data, {
     const host = endpoint.host || endpoint.ip;
     const port = Number(endpoint.port);
     if (typeof host !== 'string' || !/^[a-zA-Z0-9.:[\]_-]+$/.test(host) || !Number.isInteger(port) || port < 1 || port > 65535) continue;
+    const bareHost = host.replace(/^\[|\]$/g, '');
+    if (bareHost.includes(':') || /^\d+$/.test(bareHost) || /^(\d{1,3}\.)+\d{1,3}$/.test(bareHost)) {
+      if (!isPublicIpAddress(bareHost)) {
+        log('warn', `[jcy] 寻址节点 ${bareHost}:${port} 为内网/回环地址，已跳过`);
+        continue;
+      }
+    } else {
+      const lowerHost = bareHost.toLowerCase().replace(/\.$/, '');
+      if (!lowerHost.includes('.') || lowerHost.endsWith('.localhost') || lowerHost.endsWith('.local')
+        || lowerHost.endsWith('.internal') || lowerHost.endsWith('.svc')) {
+        log('warn', `[jcy] 寻址节点 ${bareHost}:${port} 为本地服务域名，已跳过`);
+        continue;
+      }
+    }
     try {
       const origin = new URL(`${endpoint.protocol}://${host}:${port}`).origin;
+      if (origin.startsWith('http://')) {
+        log('warn', `[jcy] 寻址节点 ${origin} 为明文 http，仅作兜底并校验隐写配置完整性`);
+      }
       if (!bases.includes(origin)) bases.push(origin);
     } catch {
       /* 节点地址非法时跳过 */

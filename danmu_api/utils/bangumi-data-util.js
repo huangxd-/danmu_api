@@ -583,6 +583,10 @@ async function downloadAndCache(cachePath) {
     }
 }
 
+function getQueryCacheKey(keyword) {
+    return `${memoryCacheGeneration}:${globals.strictTitleMatch ? 1 : 0}:${globals.titleNoiseFilter || ''}:${keyword}`;
+}
+
 /**
  * 在 Bangumi Data 中搜索匹配的动漫条目
  * 采用倒排索引结合特征词清洗逻辑进行初筛，随后执行精准匹配
@@ -595,7 +599,7 @@ export async function searchBangumiData(keyword, siteKeys) {
     await ensureBangumiDataReady();
     if (!memoryCache || !memoryCache.items) return [];
 
-    let searchPromise = queryCache.get(`${memoryCacheGeneration}:${globals.strictTitleMatch ? 1 : 0}:${keyword}`);
+    let searchPromise = queryCache.get(getQueryCacheKey(keyword));
 
     if (!searchPromise) {
         searchPromise = (async () => {
@@ -603,7 +607,8 @@ export async function searchBangumiData(keyword, siteKeys) {
 
             // 提取核心检索词：基于底层指纹的简体单向收束特性，仅提取简体核心词用于极速初筛
             const unifiedKeyword = simplized(keyword);
-            const coreKws = [unifiedKeyword].map(kw => {
+            const cleanedKeyword = globals.titleNoiseFilter ? unifiedKeyword.replace(globals.titleNoiseFilter, '').trim() : unifiedKeyword;
+            const coreKws = [cleanedKeyword, unifiedKeyword].map(kw => {
                 let core = kw.replace(SUFFIX_CLEAN_REGEX, '');
                 core = stripNonTitleChars(core).toLowerCase();
                 // 当规范化后字符过短时，降级使用仅规范化的原始词作为初筛条件
@@ -751,7 +756,7 @@ export async function searchBangumiData(keyword, siteKeys) {
             const firstKey = queryCache.keys().next().value;
             queryCache.delete(firstKey);
         }
-        queryCache.set(`${memoryCacheGeneration}:${globals.strictTitleMatch ? 1 : 0}:${keyword}`, searchPromise);
+        queryCache.set(getQueryCacheKey(keyword), searchPromise);
     }
 
     const matchedItems = await searchPromise;
@@ -872,10 +877,10 @@ export async function searchBangumiData(keyword, siteKeys) {
 
 // 对搜索结果精确匹配优先排序并按源去重，同源多条目保留标题精确命中检索词的一条、其余标题并入别名；tmdb 不分季且按标题消费，不参与去重
 export function dedupeBangumiSearchResults(results, keyword) {
-    const exactKeyword = normalizeTitleForMatch(keyword);
+    const exactKeyword = normalizeTitleForMatch(keyword).toLowerCase();
     const exactFlags = new Map();
     for (const r of results) {
-        exactFlags.set(r, r.titles.some(t => t && (normTitleLookup.get(t) ?? normalizeTitleForMatch(t)) === exactKeyword));
+        exactFlags.set(r, r.titles.some(t => t && (normTitleLookup.get(t) ?? normalizeTitleForMatch(t).toLowerCase()) === exactKeyword));
     }
     results.sort((a, b) => {
         const aExact = exactFlags.get(a);

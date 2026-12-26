@@ -210,6 +210,35 @@ test('jcy 寻址签名校验与 bootstrap 版本派生', () => {
   assert.equal(assembleJcyBootstrapVersion('9b538b49'), 1);
 });
 
+test('jcy 寻址过滤内网、回环与本地服务域名节点', () => {
+  const { publicKeyBase64, privateKey } = makeSigningKey();
+  const envelope = buildResolveEnvelope(privateKey, {
+    bases: [
+      { protocol: 'https', host: '127.0.0.1', port: 443, priority: 0 },
+      { protocol: 'http', host: '192.168.1.10', port: 8080, priority: 0 },
+      { protocol: 'http', host: '10.0.0.5', port: 8080, priority: 0 },
+      { protocol: 'http', host: '169.254.169.254', port: 80, priority: 0 },
+      { protocol: 'https', host: '[::1]', port: 443, priority: 0 },
+      { protocol: 'https', host: 'redis.internal', port: 443, priority: 0 },
+      { protocol: 'https', host: 'localhost', port: 443, priority: 0 },
+      { protocol: 'https', host: 'poly.public.test', port: 443, priority: 1 },
+    ],
+  });
+  const result = verifyJcyAddressing(envelope.data, {
+    signingPublicKey: publicKeyBase64,
+    addressingAppId: JCY_ADDRESSING_APP_ID,
+  });
+  assert.deepEqual(result.bases, ['https://poly.public.test']);
+
+  const privateOnly = buildResolveEnvelope(privateKey, {
+    bases: [{ protocol: 'https', host: '127.0.0.1', port: 443, priority: 0 }],
+  });
+  assert.throws(() => verifyJcyAddressing(privateOnly.data, {
+    signingPublicKey: publicKeyBase64,
+    addressingAppId: JCY_ADDRESSING_APP_ID,
+  }), /寻址未返回可用节点/);
+});
+
 test('jcy MAES 加密与设备指纹头与固定向量一致', () => {
   const key = Buffer.from('00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff', 'hex');
   const encrypted = maesEncrypt(Buffer.from('jcy-fingerprint-vector-payload-0123456789', 'utf8'), key);
