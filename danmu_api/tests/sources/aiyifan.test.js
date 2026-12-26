@@ -164,3 +164,36 @@ test('aiyifan 带用户名密码的 HTTP/HTTPS 代理仍走本地中转', t => {
     }
   }
 });
+
+test('aiyifan web 弹幕解析兼容真实 data.data.info envelope', async () => {
+  const source = new AiyifanSource();
+  const calls = [];
+  source.signingProvider.signedWebGetJson = async (api, params) => {
+    calls.push({ api, params });
+    if (api.endsWith('v3/video/play')) {
+      return { data: { ret: 200, data: { code: 0, info: [{ uniqueKey: '35448_877900' }] } } };
+    }
+    return {
+      data: {
+        ret: 200,
+        data: {
+          code: 0,
+          info: [{ guid: 'g1', contxt: '网页弹幕', color: '#ffffff', second: 12.5, position: 1 }],
+        },
+      },
+    };
+  };
+  const list = await source.fetchWebBarrage('episode', 'video');
+  assert.equal(list.length, 1);
+  assert.equal(list[0].contxt, '网页弹幕');
+  assert.equal(calls[0].params.id, 'episode');
+  assert.equal(calls[1].params.uniqueKey, '35448_877900');
+
+  const unwrapped = new AiyifanSource();
+  unwrapped.signingProvider.signedWebGetJson = async (api) => (api.endsWith('v3/video/play')
+    ? { data: { info: [{ uniqueKey: '1_2' }] } }
+    : { data: { info: [{ guid: 'g2', contxt: '旧形态', color: '#ffffff', second: 2, position: 0 }] } });
+  const legacy = await unwrapped.fetchWebBarrage('episode', 'video');
+  assert.equal(legacy.length, 1);
+  assert.equal(legacy[0].contxt, '旧形态');
+});

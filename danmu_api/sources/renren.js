@@ -7,7 +7,7 @@ import { generateValidStartDate } from "../utils/time-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { titleMatches, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle } from "../utils/common-util.js";
 import { SegmentListResponse } from '../models/dandan-model.js';
-import { parseSourceChannels, resolveSourceChannels } from '../utils/source-channels.js';
+import { resolveSourceChannels } from '../utils/source-channels.js';
 
 // =====================
 // 获取人人视频弹幕
@@ -21,46 +21,31 @@ let REQUEST_COUNT = 0;
 // 触发轮换的阈值 (将在 30-60 之间随机生成)
 let ROTATION_THRESHOLD = 0;
 
-// 最近成功的通道记录（仅用于日志展示，实际顺序由 SOURCE_CHANNELS 配置决定）
+// 接口健康状态缓存 (全局共享，跨请求持久化，实现业务级智能路由)
+// Search: WIN -> TV -> MAC -> WEB（WIN 搜索会携带别名，优先级最高）
+// Detail: WEB -> TV -> MAC -> WIN（WEB 疑似在云环境连通性更好，但 TV 能够获取到黄石的详情）
+// Danmu: 默认 TV -> MAC -> WIN -> WEB，可由 SOURCE_CHANNELS 配置为任意顺序（TV 域名理论上使用人数最少）
 const API_HEALTH = {
   search: 'WIN',
   detail: 'WEB',
   danmu: 'TV'
 };
 
+const RENREN_SEARCH_TIER_ORDER = ['WIN', 'TV', 'MAC', 'WEB', 'LEGACY'];
+const RENREN_DETAIL_TIER_ORDER = ['WEB', 'TV', 'MAC', 'WIN', 'LEGACY'];
+const RENREN_DANMU_TIER_ORDER = ['TV', 'MAC', 'WIN', 'WEB', 'LEGACY'];
 const RENREN_WEB_HOSTS = {
   web: { api: "api.yichengwlkj.com", danmu: "static-dm.yichengwlkj.com" },
   legacy: { api: "api.rrmj.plus", danmu: "static-dm.rrmj.plus" },
 };
 
-const RENREN_STAGE_DEFAULT_TIERS = {
-  search: ['WIN', 'TV', 'MAC', 'WEB', 'LEGACY'],
-  searchCloud: ['TV', 'WIN', 'MAC', 'WEB', 'LEGACY'],
-  detail: ['WEB', 'TV', 'MAC', 'WIN', 'LEGACY'],
-  danmu: ['TV', 'MAC', 'WIN', 'WEB', 'LEGACY'],
-};
-
-function getConfiguredTiers(stage = 'search') {
-  const configured = parseSourceChannels(globals.sourceChannels).renren;
-  if (configured && configured.length) {
-    return resolveSourceChannels('renren').map(channel => channel.toUpperCase());
-  }
-  const allowed = resolveSourceChannels('renren').map(channel => channel.toUpperCase());
-  const defaults = RENREN_STAGE_DEFAULT_TIERS[stage] || RENREN_STAGE_DEFAULT_TIERS.search;
-  const ordered = defaults.filter(tier => allowed.includes(tier));
-  for (const tier of allowed) {
-    if (!ordered.includes(tier)) ordered.push(tier);
-  }
-  return ordered;
-}
-
 function getAllowedTiers() {
   return new Set(resolveSourceChannels('renren').map(channel => channel.toUpperCase()));
 }
 
-function clampTier(tier, stage = 'search') {
-  const tiers = getConfiguredTiers(stage);
-  return tiers.includes(tier) ? tier : (tiers[0] || tier);
+function clampTier(tier) {
+  const allowed = getAllowedTiers();
+  return allowed.has(tier) ? tier : (RENREN_SEARCH_TIER_ORDER.find(item => allowed.has(item)) || tier);
 }
 
 function setHealth(stage, tier) {
@@ -712,82 +697,118 @@ export default class RenrenSource extends BaseSource {
 
   /**
    * 云环境搜索（vercel/netlify/cloudflare 等 serverless 平台）：
-   * 按 SOURCE_CHANNELS 顺序每两个一组并行执行，组内按配置顺序取首个有效结果。
+   * 分两组并行执行，每组 3 秒，避免串行降级在云函数内的极限耗时。
+   * 第一组 WIN+TV 并行（TV 优先），第二组 MAC+WEB 并行（MAC 优先）。
+   * 第一组任一成功即终止。
    */
   async _searchCloud(keyword) {
-    const conn = {};
-    const tiers = getConfiguredTiers('searchCloud');
-    for (let i = 0; i < tiers.length; i += 2) {
-      if (i === 2) log("info", "[renren] 第一组并行搜索均未返回结果，继续第二组");
-      else if (i > 2) log("info", "[renren] 上一组并行搜索均未返回结果，继续下一组");
-      const pair = tiers.slice(i, i + 2);
-      const cancel = new AbortController();
-      const attempts = pair.map(tier => this.searchByTier(keyword, tier, cancel.signal).then(value => {
-        if (value !== null && Array.isArray(value)) cancel.abort();
-        return value;
-      }).catch(() => null));
-      let winning = null;
-      for (let index = 0; index < pair.length; index += 1) {
-        const tier = pair[index];
-        const value = await attempts[index];
-        if (value !== null && Array.isArray(value)) {
-          conn[tier] = 'ok';
-          winning = { tier, value };
-          break;
-        }
-        conn[tier] = value !== null ? 'no_data' : 'timeout';
-      }
-      if (winning) {
-        for (const tier of pair) {
-          if (tier !== winning.tier && conn[tier] === undefined) conn[tier] = 'unknown';
-        }
-        this._searchConnectivity = conn;
-        log("info", `[renren] 搜索连通性记录: ${JSON.stringify(conn)}`, true);
-        setHealth('search', winning.tier);
-        return winning.value;
-      }
+    const conn = {}; // 各 tier 连通性：ok=有数据, no_data=连通无数据, timeout=超时, unknown=被主级中止
+    const allowed = getAllowedTiers();
+    const webChannel = !allowed.has('WEB') && allowed.has('LEGACY') ? 'legacy' : 'web';
+
+    const cancel1 = new AbortController();
+    const tvP = allowed.has('TV')
+      ? this.searchAppContent(keyword, 30, cancel1.signal).then(v => {
+        if (v !== null && Array.isArray(v)) cancel1.abort();
+        return v;
+      })
+      : Promise.resolve(null);
+    const winP = allowed.has('WIN') ? this.performWinSearch(keyword, 30, cancel1.signal) : Promise.resolve(null);
+    let tvV, winV;
+    try { tvV = await tvP; } catch (_) {}
+    if (tvV !== null && Array.isArray(tvV)) {
+      conn.TV = 'ok'; conn.WIN = 'unknown';
+      this._searchConnectivity = conn;
+      log("info", `[renren] 搜索连通性记录: ${JSON.stringify(conn)}`, true);
+      setHealth('search', 'TV');
+      return tvV;
     }
+    conn.TV = tvV !== null ? 'no_data' : 'timeout';
+    try { winV = await winP; } catch (_) {}
+    conn.WIN = winV !== null ? 'ok' : 'timeout';
+    if (winV !== null && Array.isArray(winV)) {
+      this._searchConnectivity = conn;
+      setHealth('search', 'WIN');
+      return winV;
+    }
+
+    log("info", "[renren] 第一组并行搜索均未返回结果，继续第二组");
+
+    const cancel2 = new AbortController();
+    const macP = allowed.has('MAC')
+      ? this.performMacSearch(keyword, 20, cancel2.signal).then(v => {
+        if (v !== null && Array.isArray(v)) cancel2.abort();
+        return v;
+      })
+      : Promise.resolve(null);
+    const webP = allowed.has('WEB') || allowed.has('LEGACY')
+      ? this.performNetworkSearch(keyword, {
+        lockRef: { value: false }, lastRequestTimeRef: { value: 0 }, minInterval: 400, signal: cancel2.signal, channel: webChannel,
+      })
+      : Promise.resolve(null);
+    let macV, webV;
+    try { macV = await macP; } catch (_) {}
+    if (macV !== null && Array.isArray(macV)) {
+      conn.MAC = 'ok'; conn.WEB = 'unknown';
+      this._searchConnectivity = conn;
+      setHealth('search', 'MAC');
+      return macV;
+    }
+    conn.MAC = macV !== null ? 'no_data' : 'timeout';
+    try { webV = await webP; } catch (_) {}
+    conn.WEB = webV !== null ? 'ok' : 'timeout';
+    if (webV !== null && Array.isArray(webV)) {
+      this._searchConnectivity = conn;
+      setHealth('search', webChannel.toUpperCase());
+      return webV;
+    }
+
     this._searchConnectivity = conn;
-    API_HEALTH.search = clampTier('WIN', 'search');
+    API_HEALTH.search = clampTier('WIN');
     return [];
   }
 
-  async searchByTier(keyword, tier, signal) {
-    if (tier === 'TV') return await this.searchAppContent(keyword, 30, signal);
-    if (tier === 'MAC') return await this.performMacSearch(keyword, 20, signal);
-    if (tier === 'WIN') return await this.performWinSearch(keyword, 30, signal);
-    if (tier === 'WEB' || tier === 'LEGACY') {
-      return await this.performNetworkSearch(keyword, {
-        lockRef: { value: false },
-        lastRequestTimeRef: { value: 0 },
-        minInterval: 400,
-        signal,
-        channel: tier === 'LEGACY' ? 'legacy' : 'web',
-      });
-    }
-    return null;
-  }
-
   /**
-   * 本地环境搜索：按 SOURCE_CHANNELS 配置顺序回退，沿用健康状态记录
+   * 本地环境搜索：保持原有串行降级回路，沿用健康路由缓存
    */
   async _searchLocal(keyword) {
     let allResults = [];
     let hasValidResponse = false;
 
-    const tiers = getConfiguredTiers('search');
+    const tiers = RENREN_SEARCH_TIER_ORDER.filter(tier => getAllowedTiers().has(tier));
+    let currentTierIndex = tiers.indexOf(API_HEALTH.search);
+    if (currentTierIndex === -1) currentTierIndex = 0;
 
-    for (const tier of tiers) {
+    // 智能路由检测与降级回路
+    for (let i = currentTierIndex; i < tiers.length; i++) {
+        const tier = tiers[i];
         log("info", `[renren] 尝试使用 ${tier} 端接口搜索`);
 
         try {
-            const tierResults = await this.searchByTier(keyword, tier);
+            let tierResults = null;
+            if (tier === 'TV') {
+                tierResults = await this.searchAppContent(keyword);
+            } else if (tier === 'MAC') {
+                tierResults = await this.performMacSearch(keyword);
+            } else if (tier === 'WIN') {
+                tierResults = await this.performWinSearch(keyword);
+            } else if (tier === 'WEB' || tier === 'LEGACY') {
+                const lock = { value: false };
+                const lastRequestTime = { value: 0 };
+                tierResults = await this.performNetworkSearch(keyword, {
+                    lockRef: lock,
+                    lastRequestTimeRef: lastRequestTime,
+                    minInterval: 400,
+                    channel: tier === 'LEGACY' ? 'legacy' : 'web',
+                });
+            }
 
             // 区分「请求异常(null)」与「正常但无数据([])」
             if (tierResults !== null && Array.isArray(tierResults)) {
                 hasValidResponse = true;
                 allResults = tierResults;
 
+                // 记录当前健康的接口层级
                 if (API_HEALTH.search !== tier) {
                     log("info", `[renren] 搜索域接口健康状态更新: ${API_HEALTH.search} -> ${tier}`);
                     API_HEALTH.search = tier;
@@ -804,8 +825,8 @@ export default class RenrenSource extends BaseSource {
 
     // 所有降级接口全部“异常报错”时，重置健康状态
     if (!hasValidResponse) {
-        log("info", `[renren] 搜索域所有降级接口均异常失败，重置健康状态至 ${clampTier('WIN', 'search')} 端`);
-        API_HEALTH.search = clampTier('WIN', 'search');
+        log("info", `[renren] 搜索域所有降级接口均异常失败，重置健康状态至 ${clampTier('WIN')} 端`);
+        API_HEALTH.search = clampTier('WIN');
     }
 
     return allResults;
@@ -1003,57 +1024,114 @@ export default class RenrenSource extends BaseSource {
   }
 
   /**
-   * 云环境详情：按配置顺序两两并行，跳过搜索阶段已知超时的 tier。
+   * 云环境详情：根据搜索阶段连通性跳过已知超时的 tier。
+   * 优先级 WEB/TV > MAC/WIN。搜索阶段已验证工作的 tier 优先使用。
    */
   async _getDetailCloud(id, episodeSid, diagnostics = null) {
     const did = String(id), sid = String(episodeSid);
     const conn = this._searchConnectivity || {};
-    const tiers = getConfiguredTiers('detail');
-    const skipped = (tier) => conn[tier] === 'timeout';
+    const allowed = getAllowedTiers();
     log("info", `[renren] 详情读取连通性: ${JSON.stringify(conn)}`, true);
+    const isDead = (t) => !allowed.has(t) || conn[t] === 'timeout';
+    const isKnownWorking = (t) => conn[t] !== undefined && conn[t] !== 'unknown' && conn[t] !== 'timeout';
+    let result;
 
-    for (let i = 0; i < tiers.length; i += 2) {
-      if (i > 0) log("info", "[renren] 上一组并行详情均未返回结果，继续下一组");
-      const pair = tiers.slice(i, i + 2).filter(tier => !skipped(tier));
-      if (pair.length === 0) continue;
-      const cancel = new AbortController();
-      const attempts = pair.map(tier => this.detailByTier(tier, did, sid, diagnostics, cancel.signal).then(value => {
-        if (value) cancel.abort();
-        return value;
-      }).catch(() => null));
-      for (let index = 0; index < pair.length; index += 1) {
-        const result = await attempts[index];
-        if (result) {
-          setHealth('detail', pair[index]);
-          return result;
+    // Phase 1: WEB(主) + TV(次)
+    if (!isDead('WEB') && !isDead('TV')) {
+      if (isKnownWorking('TV') && !isKnownWorking('WEB')) {
+        log("info", `[renren] 详情策略: TV已知连通, WEB未知, TV优先`, true);
+        // TV 在搜索阶段已连通，WEB 未被验证 → 优先 TV，失败时回退 WEB
+        result = await this.getAppDramaDetail(did, sid, diagnostics).catch(() => null);
+        if (result) { setHealth('detail', 'TV'); return result; }
+        if (!isDead('WEB')) {
+          result = await this.getWebDramaDetailFallback(did, diagnostics).catch(() => null);
+          if (result) { setHealth('detail', 'WEB'); return result; }
         }
+      } else {
+        log("info", `[renren] 详情策略: 正常并行 WEBTV={${!isDead('WEB')}/${isKnownWorking('WEB')}} TV={${!isDead('TV')}/${isKnownWorking('TV')}}`, true);
+        const cancel = new AbortController();
+        const s = cancel.signal;
+        const webP = this.getWebDramaDetailFallback(did, diagnostics, s).then(v => { if (v) cancel.abort(); return v; });
+        const tvP = this.getAppDramaDetail(did, sid, diagnostics, s);
+        try { result = await webP; } catch (_) {}
+        if (result) { setHealth('detail', 'WEB'); return result; }
+        try { result = await tvP; } catch (_) {}
+        if (result) { setHealth('detail', 'TV'); return result; }
+      }
+    } else if (!isDead('WEB')) {
+      result = await this.getWebDramaDetailFallback(did, diagnostics).catch(() => null);
+      if (result) { setHealth('detail', 'WEB'); return result; }
+    } else if (!isDead('TV')) {
+      result = await this.getAppDramaDetail(did, sid, diagnostics).catch(() => null);
+      if (result) { setHealth('detail', 'TV'); return result; }
+      if (!isDead('WEB')) {
+        result = await this.getWebDramaDetailFallback(did, diagnostics).catch(() => null);
+        if (result) { setHealth('detail', 'WEB'); return result; }
       }
     }
 
-    API_HEALTH.detail = clampTier(tiers.find(tier => !skipped(tier)) || 'WEB', 'detail');
-    return null;
-  }
+    log("info", "[renren] 第一组并行详情均未返回结果，继续第二组");
 
-  async detailByTier(tier, did, sid, diagnostics = null, signal) {
-    if (tier === 'TV') return await this.getAppDramaDetail(did, sid, diagnostics, signal);
-    if (tier === 'MAC') return await this.getGatewayDramaDetail(this.API_CONFIG.MAC_HOST, did, sid, diagnostics, signal);
-    if (tier === 'WIN') return await this.getGatewayDramaDetail(this.API_CONFIG.WIN_HOST, did, sid, diagnostics, signal);
-    if (tier === 'WEB' || tier === 'LEGACY') {
-      return await this.getWebDramaDetailFallback(did, diagnostics, signal, tier === 'LEGACY' ? 'legacy' : 'web');
+    // Phase 2: MAC(主) + WIN(次)
+    if (!isDead('MAC') && !isDead('WIN')) {
+      if (isKnownWorking('WIN') && !isKnownWorking('MAC')) {
+        result = await this.getGatewayDramaDetail(this.API_CONFIG.WIN_HOST, did, sid, diagnostics).catch(() => null);
+        if (result) { setHealth('detail', 'WIN'); return result; }
+        if (!isDead('MAC')) {
+          result = await this.getGatewayDramaDetail(this.API_CONFIG.MAC_HOST, did, sid, diagnostics).catch(() => null);
+          if (result) { setHealth('detail', 'MAC'); return result; }
+        }
+      } else {
+        const cancel = new AbortController();
+        const s = cancel.signal;
+        const macP = this.getGatewayDramaDetail(this.API_CONFIG.MAC_HOST, did, sid, diagnostics, s).then(v => { if (v) cancel.abort(); return v; });
+        const winP = this.getGatewayDramaDetail(this.API_CONFIG.WIN_HOST, did, sid, diagnostics, s);
+        try { result = await macP; } catch (_) {}
+        if (result) { setHealth('detail', 'MAC'); return result; }
+        try { result = await winP; } catch (_) {}
+        if (result) { setHealth('detail', 'WIN'); return result; }
+      }
+    } else if (!isDead('MAC')) {
+      result = await this.getGatewayDramaDetail(this.API_CONFIG.MAC_HOST, did, sid, diagnostics).catch(() => null);
+      if (result) { setHealth('detail', 'MAC'); return result; }
+    } else if (!isDead('WIN')) {
+      result = await this.getGatewayDramaDetail(this.API_CONFIG.WIN_HOST, did, sid, diagnostics).catch(() => null);
+      if (result) { setHealth('detail', 'WIN'); return result; }
     }
+
+    if (!allowed.has('WEB') && allowed.has('LEGACY')) {
+      result = await this.getWebDramaDetailFallback(did, diagnostics, undefined, 'legacy').catch(() => null);
+      if (result) { setHealth('detail', 'LEGACY'); return result; }
+    }
+    API_HEALTH.detail = clampTier('WEB');
     return null;
   }
 
   async _getDetailLocal(id, episodeSid, diagnostics = null) {
-    const tiers = getConfiguredTiers('detail');
+    let detail = null;
+    const tiers = RENREN_DETAIL_TIER_ORDER.filter(tier => getAllowedTiers().has(tier));
 
-    for (const tier of tiers) {
+    let currentTierIndex = tiers.indexOf(API_HEALTH.detail);
+    if (currentTierIndex === -1) currentTierIndex = 0;
+
+    // 智能路由检测与降级回路
+    for (let i = currentTierIndex; i < tiers.length; i++) {
+        const tier = tiers[i];
         log("info", `[renren] 尝试使用 ${tier} 端接口获取详情分集 (ID=${id})`);
 
         try {
-            const detail = await this.detailByTier(tier, String(id), String(episodeSid), diagnostics);
+            if (tier === 'TV') {
+                detail = await this.getAppDramaDetail(String(id), String(episodeSid), diagnostics);
+            } else if (tier === 'MAC') {
+                detail = await this.getGatewayDramaDetail(this.API_CONFIG.MAC_HOST, String(id), String(episodeSid), diagnostics);
+            } else if (tier === 'WIN') {
+                detail = await this.getGatewayDramaDetail(this.API_CONFIG.WIN_HOST, String(id), String(episodeSid), diagnostics);
+            } else if (tier === 'WEB' || tier === 'LEGACY') {
+                detail = await this.getWebDramaDetailFallback(String(id), diagnostics, undefined, tier === 'LEGACY' ? 'legacy' : 'web');
+            }
 
             if (detail) {
+                // 记录当前健康的接口层级
                 if (API_HEALTH.detail !== tier) {
                     log("info", `[renren] 详情域接口健康状态更新: ${API_HEALTH.detail} -> ${tier}`);
                     API_HEALTH.detail = tier;
@@ -1068,8 +1146,8 @@ export default class RenrenSource extends BaseSource {
     }
 
     // 所有端点轮换完毕仍未获取到数据，重置健康状态
-    log("info", `[renren] 详情域所有降级接口均失败，重置健康状态至 ${clampTier('WEB', 'detail')} 端`);
-    API_HEALTH.detail = clampTier('WEB', 'detail');
+    log("info", `[renren] 详情域所有降级接口均失败，重置健康状态至 ${clampTier('WEB')} 端`);
+    API_HEALTH.detail = clampTier('WEB');
     return null;
   }
 
@@ -1191,7 +1269,7 @@ export default class RenrenSource extends BaseSource {
     }
 
     // 打印过滤合并后的结果日志
-    const tierNameMap = { 'TV': 'TV', 'MAC': 'Mac', 'WIN': 'Win', 'WEB': '网页', 'LEGACY': '旧网页' };
+    const tierNameMap = { 'TV': 'TV', 'MAC': 'Mac', 'WIN': 'Win', 'WEB': '网页' };
     const currentTierName = tierNameMap[API_HEALTH.search] || '未知';
     log("info", `[renren] ${currentTierName}端搜索提取结果数量: ${sourceAnimes.length} 过滤无关结果后数量：${filteredAnimes.length}`);
 
@@ -1408,7 +1486,7 @@ export default class RenrenSource extends BaseSource {
     }
 
     let danmuList = null;
-    const tiers = getConfiguredTiers('danmu');
+    const tiers = resolveSourceChannels('renren').map(channel => channel.toUpperCase());
 
     for (const tier of tiers) {
         log("info", `[renren] 尝试使用 ${tier} 端接口获取弹幕`);
@@ -1453,8 +1531,8 @@ export default class RenrenSource extends BaseSource {
     }
 
     // 所有端点轮换完毕仍未获取到数据，重置健康状态
-    log("info", `[renren] 弹幕域所有降级接口均失败，重置健康状态至 ${clampTier('TV', 'danmu')} 端`);
-    API_HEALTH.danmu = clampTier('TV', 'danmu');
+    log("info", `[renren] 弹幕域所有降级接口均失败，重置健康状态至 ${clampTier('TV')} 端`);
+    API_HEALTH.danmu = clampTier('TV');
     
     const emptyDanmuList = [];
     emptyDanmuList.adDurationMs = adDurationMs;

@@ -181,6 +181,129 @@ test('youku APK 通道返回 code=-1 时按数据结果回退到 CDN 通道', as
   assert.ok(calls.some(target => target.includes('refreshAccessToken')));
 });
 
+test('youku mtop ret SUCCESS::调用成功 在 APK、Web 中均视为成功', async () => {
+  for (const channel of ['apk', 'web']) {
+    Globals.init({ SOURCE_CHANNELS: `youku:${channel}` });
+    const calls = [];
+    const fetchImpl = async (url) => {
+      const target = String(url);
+      calls.push(target);
+      if (target.includes('openapi.youku.com/v2/videos/show.json')) return mockResponse({ title: '测试', duration: 70 });
+      if (target.includes('log.mmstat.com')) return mockResponse('', { etag: '"maQrIwQESUACASdE0z2p2AgV"' });
+      if (target.includes('mtop.com.youku.aplatform.weakget')) {
+        return mockResponse({}, { 'set-cookie': '_m_h5_tk=token123_456;Path=/;_m_h5_tk_enc=enc123;Path=/' });
+      }
+      if (target.includes('mopen.youku.danmu.list')) {
+        return mockResponse({
+          ret: ['SUCCESS::调用成功'],
+          data: { result: JSON.stringify({ code: '0', data: { result: [{ playat: 1000, content: 'MTOP弹幕' }] } }) },
+        });
+      }
+      throw new Error(`unexpected fetch: ${target}`);
+    };
+    const contents = await withMockFetch(fetchImpl, () =>
+      new YoukuSource().getEpisodeDanmu('https://v.youku.com/v_show/id_XNjU3ODMyNjU3Mg==.html')
+    );
+    assert.equal(contents.length, 2, channel);
+    assert.ok(contents.every(item => item.content === 'MTOP弹幕'), channel);
+    assert.equal(calls.some(target => target.includes('refreshAccessToken')), false, `${channel} 成功时不应刷新令牌`);
+    const mtopCall = calls.find(target => target.includes('mopen.youku.danmu.list'));
+    const params = new URL(mtopCall).searchParams;
+    assert.equal(params.get('api'), 'mopen.youku.danmu.list');
+  }
+  Globals.init({});
+});
+
+test('youku refreshAccessToken ret SUCCESS 时解析 listUrl 并走 CDN', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'youku:cdn' });
+  const calls = [];
+  const fetchImpl = async (url) => {
+    const target = String(url);
+    calls.push(target);
+    if (target.includes('openapi.youku.com/v2/videos/show.json')) return mockResponse({ title: '测试', duration: 130 });
+    if (target.includes('log.mmstat.com')) return mockResponse('', { etag: '"maQrIwQESUACASdE0z2p2AgV"' });
+    if (target.includes('mtop.com.youku.aplatform.weakget')) {
+      return mockResponse({}, { 'set-cookie': '_m_h5_tk=token123_456;Path=/;_m_h5_tk_enc=enc123;Path=/' });
+    }
+    if (target.includes('mtop.youku.danmu.common.refreshAccessToken')) {
+      return mockResponse({
+        ret: ['SUCCESS::调用成功'],
+        data: { result: JSON.stringify({ code: '0', listUrl: 'https://cdn.youku.test/danmu?token=x' }) },
+      });
+    }
+    if (target.includes('cdn.youku.test/danmu')) return mockResponse({ code: 1, data: { list: [{ playat: 1000, content: 'CDN弹幕' }] } });
+    throw new Error(`unexpected fetch: ${target}`);
+  };
+  const contents = await withMockFetch(fetchImpl, () =>
+    new YoukuSource().getEpisodeDanmu('https://v.youku.com/v_show/id_XNjU3ODMyNjU3Mg==.html')
+  );
+  assert.equal(contents.length, 3);
+  assert.ok(contents.every(item => item.content === 'CDN弹幕'));
+  assert.equal(calls.filter(target => target.includes('refreshAccessToken')).length, 1);
+  assert.ok(calls.some(target => target.includes('cdn.youku.test/danmu')));
+});
+
+test('youku mtop ret SUCCESS 但内层业务 code 失败时仍回退下一通道', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'youku:apk,cdn' });
+  const calls = [];
+  const fetchImpl = async (url) => {
+    const target = String(url);
+    calls.push(target);
+    if (target.includes('openapi.youku.com/v2/videos/show.json')) return mockResponse({ title: '测试', duration: 70 });
+    if (target.includes('log.mmstat.com')) return mockResponse('', { etag: '"maQrIwQESUACASdE0z2p2AgV"' });
+    if (target.includes('mtop.com.youku.aplatform.weakget')) {
+      return mockResponse({}, { 'set-cookie': '_m_h5_tk=token123_456;Path=/;_m_h5_tk_enc=enc123;Path=/' });
+    }
+    if (target.includes('mopen.youku.danmu.list')) {
+      return mockResponse({
+        ret: ['SUCCESS::调用成功'],
+        data: { result: JSON.stringify({ code: '-1', message: 'business fail' }) },
+      });
+    }
+    if (target.includes('refreshAccessToken')) {
+      return mockResponse({
+        ret: ['SUCCESS::调用成功'],
+        data: { result: JSON.stringify({ listUrl: 'https://cdn.youku.test/danmu?token=x' }) },
+      });
+    }
+    if (target.includes('cdn.youku.test/danmu')) return mockResponse({ code: 1, data: { list: [{ playat: 1000, content: 'CDN弹幕' }] } });
+    throw new Error(`unexpected fetch: ${target}`);
+  };
+  const contents = await withMockFetch(fetchImpl, () =>
+    new YoukuSource().getEpisodeDanmu('https://v.youku.com/v_show/id_XNjU3ODMyNjU3Mg==.html')
+  );
+  assert.ok(contents.some(item => item.content === 'CDN弹幕'));
+});
+
+test('youku refreshAccessToken ret SUCCESS 但内层缺少 listUrl 仍按令牌失败处理', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'youku:cdn,apk' });
+  const calls = [];
+  const fetchImpl = async (url) => {
+    const target = String(url);
+    calls.push(target);
+    if (target.includes('openapi.youku.com/v2/videos/show.json')) return mockResponse({ title: '测试', duration: 70 });
+    if (target.includes('log.mmstat.com')) return mockResponse('', { etag: '"maQrIwQESUACASdE0z2p2AgV"' });
+    if (target.includes('mtop.com.youku.aplatform.weakget')) {
+      return mockResponse({}, { 'set-cookie': '_m_h5_tk=token123_456;Path=/;_m_h5_tk_enc=enc123;Path=/' });
+    }
+    if (target.includes('refreshAccessToken')) {
+      return mockResponse({ ret: ['SUCCESS::调用成功'], data: { result: JSON.stringify({ code: '0', data: {} }) } });
+    }
+    if (target.includes('mopen.youku.danmu.list')) {
+      return mockResponse({
+        ret: ['SUCCESS::调用成功'],
+        data: { result: JSON.stringify({ code: '0', data: { result: [{ playat: 1000, content: 'APK兜底' }] } }) },
+      });
+    }
+    throw new Error(`unexpected fetch: ${target}`);
+  };
+  const contents = await withMockFetch(fetchImpl, () =>
+    new YoukuSource().getEpisodeDanmu('https://v.youku.com/v_show/id_XNjU3ODMyNjU3Mg==.html')
+  );
+  assert.equal(contents[0].content, 'APK兜底');
+  assert.ok(calls.some(target => target.includes('refreshAccessToken')));
+});
+
 test('xigua 配置 backup 优先时先请求备用主机', async () => {
   Globals.init({ SOURCE_CHANNELS: 'xigua:backup,main' });
   const calls = [];

@@ -160,13 +160,22 @@ async function youkuFetchCdnListUrl(ctx) {
       let payload;
       try {
         payload = parseChannelJson(res, '[youku] refreshAccessToken');
-        assertChannelSuccess(payload, { label: '[youku] refreshAccessToken' });
+        assertChannelSuccess(payload, { label: '[youku] refreshAccessToken', allowedCodes: [0, '0', 'SUCCESS'] });
       } catch (error) {
         error.isYoukuCdnTokenFailure = true;
         throw error;
       }
       const rawResult = payload.data?.result;
-      const result = typeof rawResult === "string" ? JSON.parse(rawResult) : rawResult;
+      let result;
+      try {
+        result = typeof rawResult === "string" ? JSON.parse(rawResult) : rawResult;
+      } catch {
+        throw new Error('[youku] refreshAccessToken 内层 result 非合法 JSON');
+      }
+      if (!result || typeof result !== 'object') throw new Error('refreshAccessToken 响应缺少 result');
+      if (result.code !== undefined && !['0', 0].includes(result.code)) {
+        throw new Error(`[youku] refreshAccessToken 上游返回非预期 code=${result.code}${result.message ? ` msg=${result.message}` : ''}`);
+      }
       const listUrl = result?.listUrl || result?.data?.listUrl;
       if (!listUrl) throw new Error("refreshAccessToken 未返回 listUrl");
       ctx.listUrl = listUrl;
@@ -212,13 +221,19 @@ async function youkuRequestMtopMat(ctx, mat, channel) {
     retries: 1,
   });
   const payload = parseChannelJson(response, '[youku] mtop');
-  assertChannelSuccess(payload, { label: '[youku] mtop' });
+  assertChannelSuccess(payload, { label: '[youku] mtop', allowedCodes: [0, '0', 'SUCCESS'] });
   const raw = payload.data?.result;
   if (!raw) {
     await assertDanAnyChannelConformity('dan_any.adapter.youku-json', payload, { label: '[youku] mtop' });
     throw new Error('mtop 响应缺少 result');
   }
-  const result = typeof raw === "string" ? JSON.parse(raw) : raw;
+  let result;
+  try {
+    result = typeof raw === "string" ? JSON.parse(raw) : raw;
+  } catch {
+    throw new Error('[youku] mtop 内层 result 非合法 JSON');
+  }
+  if (!result || typeof result !== 'object') throw new Error('[youku] mtop 内层 result 非对象');
   if (String(result.code) === "-1") throw new Error(`mtop code=-1: ${result.message || ''}`);
   if (result.code !== undefined && !['0', 0].includes(result.code)) {
     throw new Error(`[youku] mtop 上游返回非预期 code=${result.code}${result.message ? ` msg=${result.message}` : ''}`);

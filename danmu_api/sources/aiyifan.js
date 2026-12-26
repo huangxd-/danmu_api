@@ -216,7 +216,8 @@ export default class AiyifanSource extends BaseSource {
       device: 0,
       isMasterSupport: 1
     }, '网页播放信息');
-    const uniqueKey = play?.data?.info?.[0]?.uniqueKey;
+    const playInfo = play?.data?.data?.info ?? play?.data?.info;
+    const uniqueKey = playInfo?.[0]?.uniqueKey;
     if (!uniqueKey) throw new Error('网页播放信息未返回 uniqueKey');
 
     const barrage = await this.signingProvider.signedWebGetJson(this.WEB_BASE + 'api/video/getBarrage', {
@@ -225,7 +226,8 @@ export default class AiyifanSource extends BaseSource {
       size: 30000,
       uniqueKey
     }, '网页弹幕');
-    const danmuList = Array.isArray(barrage?.data?.info) ? barrage.data.info : [];
+    const barrageInfo = barrage?.data?.data?.info ?? barrage?.data?.info;
+    const danmuList = Array.isArray(barrageInfo) ? barrageInfo : [];
     log("info", `[aiyifan] [网页弹幕] 获取到 ${danmuList.length} 条弹幕`);
     return danmuList;
   }

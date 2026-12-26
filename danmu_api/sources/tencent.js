@@ -936,8 +936,10 @@ export default class TencentSource extends BaseSource {
       });
       if (!response?.data) throw new Error('tencent json 分片响应为空');
       const data = typeof response.data === "string" ? JSON.parse(response.data) : response.data;
-      const list = data?.barrage_list;
-      return Array.isArray(list) ? list : [];
+      if (!data || typeof data !== 'object' || !Array.isArray(data.barrage_list)) {
+        throw new Error('tencent json 分片响应缺少 barrage_list');
+      }
+      return data.barrage_list;
     };
     const fetchPb = async () => {
       const response = await httpGet(`${api_danmaku_app_segment}${segKey}`, {
