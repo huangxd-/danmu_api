@@ -271,17 +271,21 @@ export default class BilibiliSource extends BaseSource {
 
       const data = typeof navResp.data === "string" ? JSON.parse(navResp.data) : navResp.data;
 
-      if (data.code !== 0) {
-        log("error", "[bilibili] 获取 WBI 密钥失败:", data.message);
-        return "dba4a5925b345b4598b7452c75070bca"; // Fallback
-      }
-
+      // 未登录时 nav 返回 code=-101，但 data.wbi_img 依然下发真实密钥；
+      // 不能因 code 非 0 就丢弃它改用写死的旧 fallback——旧 mixin 签名
+      // 与当前密钥不一致，搜索会被风控/空结果（Loon 无 Cookie 时必现，
+      // 本地 node 配了 Cookie 时 code=0 故不暴露）。
       const wbiImg = data.data?.wbi_img || {};
       const imgUrl = wbiImg.img_url || "";
       const subUrl = wbiImg.sub_url || "";
 
       const imgKey = imgUrl.split('/').pop()?.split('.')[0] || "";
       const subKey = subUrl.split('/').pop()?.split('.')[0] || "";
+
+      if ((imgKey + subKey).length < 64) {
+        log("error", "[bilibili] 获取 WBI 密钥失败:", data.message);
+        return "dba4a5925b345b4598b7452c75070bca"; // Fallback
+      }
 
       const mixinKey = BilibiliSource.WBI_MIXIN_KEY_TABLE
         .map(i => (imgKey + subKey)[i])

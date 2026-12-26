@@ -473,3 +473,32 @@ test('parseDmSegConfig 对截断或畸形 protobuf 安全返回而不死循环',
   assert.deepEqual(parseDmSegConfig(new Uint8Array([0x22, 0x04, 0x08, 0x80, 0x80, 0x80])), { pageSize: 0, total: 0 });
   assert.deepEqual(parseDmSegConfig(new Uint8Array([0x22, 0x06, 0x08, 0x96, 0x01, 0x10, 0x05])), { pageSize: 150, total: 5 });
 });
+
+test('BilibiliSource 未登录 nav(code=-101) 仍用 wbi_img 真实密钥而非旧 fallback', async () => {
+  Globals.init({});
+  BilibiliSource.WBI_MIXIN_KEY_CACHE = { key: null, timestamp: 0 };
+  const source = new BilibiliSource();
+  const imgKey = '7cd084941338484aae1ad9425b84077c';
+  const subKey = '4932caff0ff746eab6f01bf08b70ac45';
+  const expected = BilibiliSource.WBI_MIXIN_KEY_TABLE
+    .map(i => (imgKey + subKey)[i]).join('').substring(0, 32);
+
+  const mixinKey = await withMockFetch(async (url) => {
+    assert.ok(String(url).includes('/x/web-interface/nav'), `不应请求其它接口: ${url}`);
+    return mockJsonResponse({
+      code: -101,
+      message: '账号未登录',
+      data: {
+        isLogin: false,
+        wbi_img: {
+          img_url: `https://i0.hdslb.com/bfs/wbi/${imgKey}.png`,
+          sub_url: `https://i0.hdslb.com/bfs/wbi/${subKey}.png`,
+        },
+      },
+    }, String(url));
+  }, () => source._getWbiMixinKey());
+
+  assert.equal(mixinKey, expected);
+  assert.notEqual(mixinKey, 'dba4a5925b345b4598b7452c75070bca');
+  assert.equal(BilibiliSource.WBI_MIXIN_KEY_CACHE.key, expected);
+});
