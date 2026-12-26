@@ -34,7 +34,7 @@ LogVar 弹幕 API 服务器
   - [功能](#功能)
   - [前置条件](#前置条件)
   - [本地运行](#本地运行)
-    - [Forward/Rex 真机调试](#forwardrex-真机调试)
+  - [Forward/Rex 真机调试](#forwardrex-真机调试)
   - [Loon 插件](#loon-插件)
   - [使用 Docker 运行](#使用-docker-运行)
   - [Docker 一键启动 【推荐】](#docker-一键启动-推荐)
@@ -276,7 +276,7 @@ LogVar 弹幕 API 服务器
    - `GET http://{ip}:9321/87654321/api/logs`
    > 注意：TOKEN为默认87654321的情况下，可不带{TOKEN}请求，如`http://{ip}:9321/api/v2/search/anime?keyword=生万物`
 
-### Forward/Rex 真机调试
+## Forward/Rex 真机调试
 
 [![一键安装到 Rex](https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-Rex-000000?style=for-the-badge)](https://rexnow.tv/widget/?url=https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/logvar-danmu.js)
 
