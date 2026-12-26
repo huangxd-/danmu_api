@@ -286,6 +286,8 @@ GET http://127.0.0.1:9321/87654321/api/logs
 
 ## Loon 插件
 
+**一键安装（Loon）：[点击安装](https://www.nsloon.com/openloon/import?plugin=https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/danmu-loon.plugin)**
+
 与 Forward 相同路线：`build-loon-plugin.js` 用 esbuild 直接打包原代码，构建期把 HTTP、持久化、handler 等模块替换为 `loon/` 下的 Loon 版实现，生成可在 Loon 中运行的插件。假域名 `danmu.loon` 的请求被脚本拦截，调用方把代理指向 iPhone 的 Loon 代理（需开启网络共享与 MITM 选项）后访问 `http://danmu.loon/<token>/` 即可，SenPlayer 等播放器同理。
 
 ```bash
@@ -296,8 +298,6 @@ node build-loon-plugin.js --script-url <脚本托管地址>   # 插件壳子引�
 ```
 
 发布版由 GitHub Actions 在 `main` 更新后自动构建并上传到分发 Gist，Loon 中直接用此地址添加插件（壳子内引用同 Gist 的脚本，更新后自动拉取新版）：`https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/danmu-loon.plugin`
-
-**一键安装（Loon）：[点击安装](https://www.nsloon.com/openloon/import?plugin=https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/danmu-loon.plugin)**
 
 插件参数：`token`（API 路径 token，强烈建议改掉默认值）、`adminToken`（管理 UI 与配置写入所需，留空则管理功能不可用）、`sources`（启用源，留空与 Docker 一致、默认 `douban,360,renren,hanjutv` 4 源；想多开在参数或管理 UI 里加，vod/custom/tmdb 还需另行配置上游或密钥）。管理 UI 在 `http://danmu.loon/<adminToken>/admin`（根路径亦可）；健康检查 `GET /ping`。收藏定时刷新由插件内每 6 小时的 cron 脚本执行到期项。
 
