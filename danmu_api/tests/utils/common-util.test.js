@@ -7,12 +7,16 @@ dotenv.config();
 
 import test from 'node:test';
 import assert from 'node:assert';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Season } from '../../models/dandan-model.js';
 import { Globals } from '../../configs/globals.js';
 import {
+  createTrace, runWithTrace, finishTrace, useAsyncLocalStorage, traceStep, getInterfaceDetail,
+} from '../../utils/pipeline-trace.js';
+import {
   extractSeasonNumberFromAnimeTitle, extractYear, convertChineseNumber, parseFileName,
   createDynamicPlatformOrder, sanitizeSearchKeyword, stripNonTitleChars, strictTitleMatch,
-  getExplicitSeasonNumber, titleMatches, extractEpisodeNumberFromTitle, extractAnimeInfo,
+  getExplicitSeasonNumber, titleMatches, titleMatchesPrepared, prepareTitleQuery, extractEpisodeNumberFromTitle, extractAnimeInfo,
   extractEpisodeTitle, extractAnimeTitle, printFirst200Chars, normalizeTitleForMatch, titleDecisionMeta,
   extractDubVersionLabel, withDubVersionLabel, LANGUAGE_VERSION_REGEX, stripDubVersionLabel, formatDubVersionTitle, getDubVersionLabel,
 } from '../../utils/common-util.js';
@@ -415,4 +419,71 @@ test('common-util 匹配前剥离括号版本标识', () => {
   assert.equal(titleMatches('某剧（普通话）(2025)【TV动画】', '某剧'), true, '普通话');
   // 未归一前的空格式写法不被默认规则剥离，标题主体带版本词，说明归一为括号形态的必要性
   assert.equal(titleMatches('某剧 中配(2025)【TV动画】', '某剧'), true, '包含匹配仍通过');
+});
+
+test('common-util prepareTitleQuery 与 titleMatchesPrepared 等价 titleMatches', () => {
+  useAsyncLocalStorage(AsyncLocalStorage);
+  const cases = [
+    // 严格模式开/关，forceNonStrict 覆盖
+    { strict: false, title: '无职转生 第二季', query: '无职转生', parsedSeason: null, forceNonStrict: false, threshold: 0.8 },
+    { strict: false, title: '某某无职转生', query: '无职转生', parsedSeason: null, forceNonStrict: false, threshold: 0.8 },
+    { strict: true, title: '无职转生 第二季', query: '无职转生', parsedSeason: null, forceNonStrict: false, threshold: 0.8 },
+    { strict: true, title: '某某无职转生', query: '无职转生', parsedSeason: null, forceNonStrict: false, threshold: 0.8 },
+    { strict: true, title: '某某无职转生', query: '无职转生', parsedSeason: null, forceNonStrict: true, threshold: 0.8 },
+    // S00 与季度不一致
+    { strict: false, title: '进击的巨人 OVA', query: '进击的巨人', parsedSeason: 0, forceNonStrict: false, threshold: 0.8 },
+    { strict: false, title: '进击的巨人', query: '进击的巨人', parsedSeason: 0, forceNonStrict: false, threshold: 0.8 },
+    { strict: false, title: 'Show(2013)【OVA】from dandan', query: 'Show', parsedSeason: 0, forceNonStrict: true, threshold: 0.8 },
+    { strict: false, title: '某某 第二季', query: '某某 第一季', parsedSeason: null, forceNonStrict: false, threshold: 0.8 },
+    { strict: false, title: '间谍过家家', query: '间谍过家家 第一季', parsedSeason: null, forceNonStrict: false, threshold: 0.8 },
+    // 杂音过滤与年份兜底
+    { strict: false, title: '百花杀', query: '百花杀（真彩）', parsedSeason: null, forceNonStrict: false, threshold: 0.8 },
+    { strict: false, title: '某剧（国语版）(2025)【TV动画】', query: '某剧', parsedSeason: null, forceNonStrict: false, threshold: 0.8 },
+    { strict: false, title: '某剧', query: '某剧(2026)', parsedSeason: null, forceNonStrict: false, threshold: 0.8 },
+    { strict: false, title: '某剧(2025)', query: '某剧(2026)', parsedSeason: null, forceNonStrict: false, threshold: 0.8 },
+    // 相似度（阈值变化影响结果）
+    { strict: false, title: '葬送的芙莉莲', query: '葬送的芙莉连', parsedSeason: null, forceNonStrict: false, threshold: 0.8 },
+    { strict: false, title: '葬送的芙莉莲', query: '葬送的芙莉连', parsedSeason: null, forceNonStrict: false, threshold: 0.9 },
+    // 空值与组名
+    { strict: false, title: null, query: '无职转生', parsedSeason: null, forceNonStrict: false, threshold: 0.8, group: 'g1' },
+    { strict: false, title: '无职转生', query: '', parsedSeason: null, forceNonStrict: false, threshold: 0.8, group: 'g1' },
+  ];
+
+  for (const noiseFilter of [null, undefined]) {
+    for (const c of cases) {
+      Globals.init({
+        ...quietEnv,
+        STRICT_TITLE_MATCH: String(c.strict),
+        ...(noiseFilter === null ? { TITLE_NOISE_FILTER: '' } : {}),
+      });
+      const args = [c.title, c.query, c.parsedSeason, c.forceNonStrict, c.threshold, c.group ?? null];
+      const pq = prepareTitleQuery(c.query, c.parsedSeason, c.forceNonStrict, c.threshold);
+      const expected = titleMatches(...args);
+      assert.strictEqual(titleMatchesPrepared(c.title, pq, c.group ?? null), expected, JSON.stringify(c));
+      const cleanTitle = pq.tagFilter ? String(c.title ?? '').replace(pq.tagFilter, '').trim() : String(c.title ?? '');
+      const normalized = normalizeTitleForMatch(cleanTitle).toLowerCase();
+      assert.strictEqual(titleMatchesPrepared(c.title, pq, c.group ?? null, normalized), expected,
+        `预归一化：${JSON.stringify(c)}`);
+    }
+  }
+});
+
+test('common-util 预计算复用保留原始标题与判定记录', () => {
+  Globals.init({ ...quietEnv, STRICT_TITLE_MATCH: 'true' });
+  useAsyncLocalStorage(AsyncLocalStorage);
+  const capture = (fn) => {
+    const trace = createTrace('GET', '/x');
+    runWithTrace(trace, () => {
+      fn();
+      traceStep('测试步骤', Date.now(), { status: 'ok' });
+    });
+    finishTrace(trace);
+    return getInterfaceDetail(trace.id).steps[0].changes || [];
+  };
+  const pq = prepareTitleQuery('无职转生');
+  const expected = capture(() => titleMatches('某某无职转生', '无职转生'));
+  const actual = capture(() => titleMatchesPrepared('某某无职转生', pq, null, normalizeTitleForMatch('某某无职转生').toLowerCase()));
+  assert.deepStrictEqual(actual, expected);
+  assert.equal(actual[0].removed[0].value, '某某无职转生', '记录中的 value 为原始标题');
+  assert.equal(actual[0].config, 'STRICT_TITLE_MATCH');
 });
