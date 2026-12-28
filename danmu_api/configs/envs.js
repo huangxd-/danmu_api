@@ -933,7 +933,7 @@ export class Envs {
       ipBlacklist: this.resolveIpBlacklist(), // IP 黑名单（支持正则）
       ssrfCheckMode: this.resolveSsrfCheckMode(),
       ssrfAllowCidrs: this.resolveSsrfAllowCidrs(),
-      aiProvider,
+      aiProvider: aiProvider,
       aiBaseUrl: this.get('AI_BASE_URL', 'https://api.openai.com/v1', 'string'), // AI服务基础URL
       aiModel: this.get('AI_MODEL', 'gpt-4o', 'string'), // AI模型名称
       aiApiKey: this.get('AI_API_KEY', '', 'string', true), // AI服务API密钥
