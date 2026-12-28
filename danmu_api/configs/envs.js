@@ -699,7 +699,10 @@ export class Envs {
    */
   static load(env = {}) {
     this.env = env;
-    const configuredAiMatchPrompt = this.get('AI_MATCH_PROMPT', this.DEFAULT_AI_MATCH_PROMPT, 'string');
+    const aiProvider = this.get('AI_PROVIDER', 'openai', 'string');
+    const defaultPrompt = aiProvider === 'openai' ? this.DEFAULT_AI_MATCH_PROMPT
+      : '优先匹配 preferAnimeId，否则根据标题及别名、指定季、电影或剧集类型、年份、平台顺序 dynamicPlatformOrder 和集数完整性选择最佳候选。';
+    const configuredAiMatchPrompt = this.get('AI_MATCH_PROMPT', defaultPrompt, 'string');
     const mergeSourcePairs = this.resolveMergeSourcePairs();
     const platformOrderArr = this.resolvePlatformOrder();
     const platformOptions = [...new Set([
@@ -753,6 +756,7 @@ export class Envs {
       'EPISODE_TITLE_FILTER': { category: 'match', type: 'text', description: '剧集标题过滤规则', accessor: 'episodeTitleFilter' },
       'ENABLE_ANIME_EPISODE_FILTER': { category: 'match', type: 'boolean', description: '控制手动搜索的时候是否根据ANIME_TITLE_FILTER进行剧名过滤以及根据EPISODE_TITLE_FILTER进行集标题过滤', accessor: 'enableAnimeEpisodeFilter' },
       'STRICT_TITLE_MATCH': { category: 'match', type: 'boolean', description: '严格标题匹配模式', accessor: 'strictTitleMatch' },
+      'AI_PROVIDER': { category: 'match', type: 'select', options: ['openai', 'jev', 'gemini-decision'], description: 'AI协议，默认 OpenAI 兼容。决策模型需同时设置对应的地址和模型名，详见 README', accessor: 'aiProvider' },
       'AI_BASE_URL': { category: 'match', type: 'text', description: 'AI服务基础URL，不填默认为https://api.openai.com/v1', accessor: 'aiBaseUrl' },
       'AI_MODEL': { category: 'match', type: 'text', description: 'AI模型名称，不填默认为gpt-4o', accessor: 'aiModel' },
       'AI_API_KEY': { category: 'match', type: 'text', description: 'AI服务API密钥，默认为空，需手动填写', accessor: 'aiApiKey' , sensitive: true },
@@ -929,10 +933,11 @@ export class Envs {
       ipBlacklist: this.resolveIpBlacklist(), // IP 黑名单（支持正则）
       ssrfCheckMode: this.resolveSsrfCheckMode(),
       ssrfAllowCidrs: this.resolveSsrfAllowCidrs(),
+      aiProvider,
       aiBaseUrl: this.get('AI_BASE_URL', 'https://api.openai.com/v1', 'string'), // AI服务基础URL
       aiModel: this.get('AI_MODEL', 'gpt-4o', 'string'), // AI模型名称
       aiApiKey: this.get('AI_API_KEY', '', 'string', true), // AI服务API密钥
-      aiMatchPrompt: configuredAiMatchPrompt.trim() ? configuredAiMatchPrompt : this.DEFAULT_AI_MATCH_PROMPT, // AI自动匹配提示词模板
+      aiMatchPrompt: configuredAiMatchPrompt.trim() ? configuredAiMatchPrompt : defaultPrompt, // AI自动匹配提示词模板
       useBangumiData: this.get('USE_BANGUMI_DATA', false, 'boolean'), // Bangumi Data 数据辅助开关
       rememberLastSelect: this.get('REMEMBER_LAST_SELECT', true, 'boolean'), // 是否记住手动选择结果，用于match自动匹配时优选上次的选择（默认 true，记住）
       MAX_LAST_SELECT_MAP: this.get('MAX_LAST_SELECT_MAP', 100, 'number'), // 记住上次选择映射缓存大小限制（默认 100）

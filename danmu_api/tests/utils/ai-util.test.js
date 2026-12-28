@@ -334,3 +334,24 @@ test('AI response validation preserves final text and keeps DeepSeek options pro
     await assert.rejects(deepseek.ask('choose'), { code: 'AI_EMPTY_RESPONSE' });
   }
 });
+
+test('decision verification requires a valid choice and never retries as chat', async () => {
+  for (const provider of ['jev', 'gemini-decision']) {
+    const ai = new AIClient({ provider, model: 'fixture', apiKey: 'test-key', baseURL: 'https://ai.example/v1' });
+    const requests = [];
+    let answer;
+    await withMockFetch(async (url, options) => {
+      requests.push(JSON.parse(options.body));
+      return Response.json({ answers: { match: answer } });
+    }, async () => {
+      answer = { type: 'choice', choice: 'ok' };
+      assert.equal((await ai.verify()).ok, true);
+      for (answer of [null, { choice: 'ok' }, { type: 'choice', choice: 'other' }, { type: 'choice', choice: 'constructor' }]) {
+        assert.equal((await ai.verify()).ok, false);
+      }
+      assert.equal(await ai.selectAnime({ animes: Array(255).fill({}) }), null);
+      assert.equal(requests.length, 5);
+      assert.ok(requests.every(body => body.questions.match.criteria.ok === 'OK'));
+    });
+  }
+});

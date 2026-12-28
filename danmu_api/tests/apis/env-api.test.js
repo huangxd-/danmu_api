@@ -55,7 +55,7 @@ test('AI 连通性验证使用请求体中的密钥与地址模型', async () =>
       let captured = null;
 
       AIClient.prototype.verify = async function () {
-        captured = { apiKey: this.apiKey, baseURL: this.baseURL, model: this.model };
+        captured = { provider: this.provider, apiKey: this.apiKey, baseURL: this.baseURL, model: this.model };
         return { ok: true };
       };
 
@@ -66,11 +66,12 @@ test('AI 连通性验证使用请求体中的密钥与地址模型', async () =>
         Globals.envs.aiModel = 'runtime-model';
 
         const response = await handleAiVerify({
-          json: async () => ({ aiApiKey: 'body-key', aiBaseUrl: 'https://body.example/v1', aiModel: 'body-model' })
+          json: async () => ({ aiProvider: 'jev', aiApiKey: 'body-key', aiBaseUrl: 'https://body.example/v1', aiModel: 'body-model' })
         });
         const body = await parseResponse(response);
 
         assert.equal(body.ok, true);
+        assert.equal(captured.provider, 'jev');
         assert.equal(captured.apiKey, 'body-key');
         assert.equal(captured.baseURL, 'https://body.example/v1');
         assert.equal(captured.model, 'body-model');

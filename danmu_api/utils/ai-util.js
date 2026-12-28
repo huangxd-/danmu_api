@@ -81,7 +81,8 @@ function buildChatBody({ model, messages, tokenParam, maxTokens, temperature, in
 }
 
 export default class AIClient {
-  constructor({ apiKey, baseURL = 'https://api.openai.com/v1', model = 'gpt-4o', systemPrompt = '' }) {
+  constructor({ provider = 'openai', apiKey, baseURL = 'https://api.openai.com/v1', model = 'gpt-4o', systemPrompt = '' }) {
+    this.provider = provider
     this.apiKey = apiKey
     this.baseURL = baseURL.replace(/\/$/, '')
     this.model = model
@@ -205,8 +206,71 @@ export default class AIClient {
     }
   }
 
+  async decide(input, instructions, criteria) {
+    const gemini = this.provider === 'gemini-decision';
+    if (!gemini && this.provider !== 'jev') throw new Error('未知 AI_PROVIDER');
+    if (this.baseURL === 'https://api.openai.com/v1' || this.model === 'gpt-4o') {
+      throw new Error('请设置决策模型对应的 AI_BASE_URL 和 AI_MODEL');
+    }
+
+    const body = {
+      model: this.model,
+      ...(gemini ? { input } : { state: input }),
+      questions: { match: { type: 'choice', instructions, criteria } },
+    };
+    const auth = gemini ? { 'x-goog-api-key': this.apiKey } : { Authorization: `Bearer ${this.apiKey}` };
+    const path = gemini ? 'decisions' : 'systemone';
+    const { status, data } = await httpPost(`${this.baseURL}/${path}`, JSON.stringify(body), {
+      headers: { 'Content-Type': 'application/json', ...auth },
+      timeout: 60000,
+      allow_redirects: false,
+    });
+    const answer = data?.answers?.match;
+    if (status !== 200 || data?.error || answer?.type !== 'choice' ||
+        typeof answer.choice !== 'string' || !Object.hasOwn(criteria, answer.choice)) {
+      throw new Error(`AI 决策响应无效 (HTTP ${status})`);
+    }
+    return answer.choice;
+  }
+
+  async selectAnime(matchData) {
+    if (this.provider !== 'openai') {
+      // 两个接口均最多允许 255 个选项，为拒选保留一个，避免截断候选。
+      const { animes, ...query } = matchData;
+      if (!animes.length || animes.length > 254) return null;
+      const keys = animes.map((_, i) => `anime_${i}`);
+      const criteria = { none: '没有合适的候选或信息不足' };
+      animes.forEach((anime, i) => { criteria[keys[i]] = JSON.stringify(anime); });
+      const choice = await this.decide(JSON.stringify(query), this.systemPrompt, criteria);
+      return choice === 'none' ? null : keys.indexOf(choice);
+    }
+
+    // userPrompt 只传入结构化数据
+    const userPrompt = JSON.stringify(matchData, null, 2);
+
+    const aiResponse = await this.ask(userPrompt, { thinking: false });
+    log("info", `[system] [match] AI match response: ${aiResponse}`);
+
+    let parsedResponse;
+    try {
+      const jsonMatch = aiResponse.match(/```json\s*([\s\S]*?)\s*```|```([\s\S]*?)\s*```|({[\s\S]*})/);
+      const jsonString = jsonMatch ? (jsonMatch[1] || jsonMatch[2] || jsonMatch[3]) : aiResponse;
+      parsedResponse = JSON.parse(jsonString.trim());
+    } catch (parseError) {
+      log("error", `[system] [match] Failed to parse AI response: ${parseError.message}`);
+      return null;
+    }
+
+    return parsedResponse.animeIndex;
+  }
+
   async verify() {
     try {
+        if (this.provider !== 'openai') {
+          const reply = await this.decide('OK', 'Choose the matching text.', { ok: 'OK', other: 'Other' });
+          if (reply !== 'ok') throw new Error('AI 决策验证失败');
+          return { ok: true, reply };
+        }
         const result = await this.ask('Reply with OK only.', { maxTokens: 128, thinking: false })
         return { ok: true, reply: result }
     } catch (err) {

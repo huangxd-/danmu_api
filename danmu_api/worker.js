@@ -118,7 +118,7 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
   }
   await judgeRedisValid(path);
   if (path !== '/favicon.ico' && path !== '/robots.txt') {
-    const verification = scheduleAiVerify({ baseURL: globals.aiBaseUrl, model: globals.aiModel, apiKey: globals.aiApiKey });
+    const verification = scheduleAiVerify({ provider: globals.aiProvider, baseURL: globals.aiBaseUrl, model: globals.aiModel, apiKey: globals.aiApiKey });
     if (verification) {
       if (typeof lifecycleContext?.waitUntil === 'function') lifecycleContext.waitUntil(verification);
       else if (!['node', 'huggingface'].includes(deployPlatform)) await verification;

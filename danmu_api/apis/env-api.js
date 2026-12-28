@@ -149,6 +149,7 @@ export async function handleAiVerify(request) {
     
     // 创建 AI 客户端
     const ai = new AIClient({
+      provider: body.aiProvider || globals.aiProvider,
       baseURL: aiBaseUrl,
       model: aiModel,
       apiKey: aiApiKey,
