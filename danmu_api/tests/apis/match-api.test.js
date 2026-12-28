@@ -737,15 +737,16 @@ test('POST /api/v2/match 自动匹配接口（离线）', async t => {
     });
 
     for (const [provider, model, path, baseURL = 'https://ai.example/v1/'] of [
-      ['systemone', 'group/decision', 'systemone', 'https://ai.example/v1/systemone'],
+      [' SystemOne ', 'group/decision', 'systemone', 'https://ai.example/v1/systemone'],
       ['jev', 'jev-latest', 'systemone'],
       ['gemini-decision', 'gemini-decision-2', 'decisions'],
     ]) {
       await t.test(`F ${provider} 决策选择第二项，拒选或越界时回落普通匹配`, async () => {
-        for (const choice of ['anime_1', 'none', 'anime_9']) {
+        for (const choice of ['anime_1', 'none', 'anime_9', 'rate-limit']) {
           const requests = [];
           const { body } = await withMockFetch(async (url, options) => {
             requests.push({ url: String(url), headers: new Headers(options.headers), data: JSON.parse(options.body) });
+            if (choice === 'rate-limit') return Response.json({ error: { message: 'Too many requests' } }, { status: 429 });
             return Response.json({ answers: { match: { type: 'choice', choice } } });
           }, () => runMatch({
             body: { fileName: '决策样本 S01E02' },

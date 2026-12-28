@@ -2,6 +2,7 @@
  * 环境变量管理模块
  * 提供获取和设置环境变量的函数，支持 Cloudflare Workers 和 Node.js
  */
+import { normalizeAiProvider } from '../utils/ai-verify-util.js';
 import { danAnyFormats } from '../utils/dan-any.js';
 import { parseOffsetRules } from '../utils/offset-util.js';
 import { parseAutoMatchMappingRules } from '../utils/auto-match-mapping-util.js';
@@ -699,7 +700,8 @@ export class Envs {
    */
   static load(env = {}) {
     this.env = env;
-    const aiProvider = this.get('AI_PROVIDER', 'openai', 'string');
+    const aiProvider = normalizeAiProvider(this.get('AI_PROVIDER', 'openai', 'string'));
+    this.accessedEnvVars.set('AI_PROVIDER', aiProvider);
     const defaultPrompt = aiProvider === 'openai' ? this.DEFAULT_AI_MATCH_PROMPT
       : '优先匹配 preferAnimeId，否则根据标题及别名、指定季、电影或剧集类型、年份、平台顺序 dynamicPlatformOrder 和集数完整性选择最佳候选。';
     const configuredAiMatchPrompt = this.get('AI_MATCH_PROMPT', defaultPrompt, 'string');

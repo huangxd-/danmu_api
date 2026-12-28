@@ -18,7 +18,12 @@ test('AI prompt defaults for empty values while preserving custom raw text and o
         assert.equal(Envs.load(env).aiMatchPrompt, Envs.DEFAULT_AI_MATCH_PROMPT, `${source}: ${JSON.stringify(value)}`);
       }
     }
-    const decision = Envs.load({ AI_PROVIDER: 'jev', AI_MATCH_PROMPT: '  ' });
+    for (const provider of [' OpenAI ', '   ', '']) {
+      const config = Envs.load({ AI_PROVIDER: provider });
+      assert.equal(config.aiProvider, 'openai');
+      assert.equal(config.aiMatchPrompt, Envs.DEFAULT_AI_MATCH_PROMPT);
+    }
+    const decision = Envs.load({ AI_PROVIDER: ' JeV ', AI_MATCH_PROMPT: '  ' });
     assert.equal(decision.aiProvider, 'jev');
     assert.match(decision.aiMatchPrompt, /preferAnimeId/);
     assert.doesNotMatch(decision.aiMatchPrompt, /animeIndex/);

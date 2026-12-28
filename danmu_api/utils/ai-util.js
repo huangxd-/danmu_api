@@ -1,3 +1,4 @@
+import { normalizeAiProvider } from './ai-verify-util.js';
 import { httpPost } from "./http-util.js";
 import { log } from "./log-util.js";
 
@@ -26,6 +27,24 @@ function getApiErrorMessage(data) {
   if (!error) return '';
   if (typeof error === 'string') return error;
   return error.message || '';
+}
+
+// 只提取错误说明，不回显请求、验证失败的 input 或整个响应对象。
+function decisionErrorMessage(data, apiKey) {
+  const detail = Array.isArray(data?.detail) ? data.detail[0]?.msg : data?.detail;
+  const message = [getApiErrorMessage(data), data?.message, detail, data?.error_description, data]
+    .find(value => typeof value === 'string' && value.trim());
+  if (!message || /^\s*</.test(message)) return '';
+
+  // 先遮罩再截断，避免在截断处泄漏部分密钥。
+  let text = message;
+  if (apiKey) text = text.replaceAll(apiKey, '***').replaceAll(encodeURIComponent(apiKey), '***');
+  return text
+    .replace(/[\x00-\x1f\x7f]/g, ' ')
+    .replace(/https?:\/\/\S+/gi, '[URL]')
+    .replace(/\b(?:Bearer|Basic)\s+\S+/gi, '***')
+    .replace(/\b(?:authorization|x-goog-api-key|(?:x-)?api[-_ ]?key|(?:access[-_])?token|password|secret|cookie|key)["']?\s*[:=]\s*.*/i, '***')
+    .trim().slice(0, 240);
 }
 
 function getApiErrorText(data) {
@@ -91,7 +110,7 @@ function resolveEndpoint(baseURL, path) {
 
 export default class AIClient {
   constructor({ provider = 'openai', apiKey, baseURL = 'https://api.openai.com/v1', model = 'gpt-4o', systemPrompt = '' }) {
-    this.provider = provider
+    this.provider = normalizeAiProvider(provider);
     this.apiKey = apiKey
     this.baseURL = baseURL
     this.model = model
@@ -218,7 +237,9 @@ export default class AIClient {
 
   async decide(input, instructions, criteria) {
     const gemini = this.provider === 'gemini-decision';
-    if (!gemini && this.provider !== 'systemone' && this.provider !== 'jev') throw new Error('未知 AI_PROVIDER');
+    if (!gemini && this.provider !== 'systemone' && this.provider !== 'jev') {
+      throw new Error('不支持的 AI_PROVIDER，请选择 openai、systemone、jev 或 gemini-decision');
+    }
     if (this.baseURL.replace(/\/+$/, '') === 'https://api.openai.com/v1') {
       throw new Error('请设置决策模型对应的 AI_BASE_URL');
     }
@@ -234,9 +255,15 @@ export default class AIClient {
       headers: { 'Content-Type': 'application/json', ...auth },
       timeout: 60000,
       allow_redirects: false,
+      sensitive: true,
+      validStatusCodes: [400, 401, 403, 404, 422, 429],
     });
+    if (status !== 200 || data?.error) {
+      const message = decisionErrorMessage(data, this.apiKey);
+      throw new Error(`AI 决策请求失败 (HTTP ${status})${message ? ': ' + message : ''}`);
+    }
     const answer = data?.answers?.match;
-    if (status !== 200 || data?.error || answer?.type !== 'choice' ||
+    if (answer?.type !== 'choice' ||
         typeof answer.choice !== 'string' || !Object.hasOwn(criteria, answer.choice)) {
       throw new Error(`AI 决策响应无效 (HTTP ${status})`);
     }
