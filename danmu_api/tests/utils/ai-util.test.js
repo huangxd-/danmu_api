@@ -359,6 +359,9 @@ test('decision verification requires a valid choice and never retries as chat', 
 test('协议独立于模型名，验证和匹配共用完整代理端点', async () => {
   for (const [provider, model, baseURL, expected] of [
     ['systemone', 'group/decision', 'https://proxy.example/v1/systemone', 'https://proxy.example/v1/systemone'],
+    ['systemone', 'group/decision', 'https://gateway.example/custom', 'https://gateway.example/custom/systemone'],
+    ['gemini-decision', 'group/decision', 'https://gateway.example/custom', 'https://gateway.example/custom/decisions'],
+    ['openai', 'group/decision', 'https://gateway.example/custom', 'https://gateway.example/custom/chat/completions'],
     ['jev', 'gpt-4o', 'https://proxy.example/v1', 'https://proxy.example/v1/systemone'],
     ['gemini-decision', 'group/decision', 'https://proxy.example/v1/decisions?region=test', 'https://proxy.example/v1/decisions?region=test'],
     ['openai', 'jev-latest', 'https://proxy.example/v1/chat/completions', 'https://proxy.example/v1/chat/completions'],

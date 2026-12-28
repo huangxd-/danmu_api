@@ -631,8 +631,8 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 | ENABLE_ANIME_EPISODE_FILTER    | 【可选】控制手动搜索的时候是否根据ANIME_TITLE_FILTER进行剧名过滤以及根据EPISODE_TITLE_FILTER进行集标题过滤，默认为`false`（禁用），启用后 GET /api/v2/bangumi/{id} 和 GET /api/v2/search/anime 接口会过滤掉预告、花絮等特殊集，以及名称包含特殊关键词的动漫。       |
 | STRICT_TITLE_MATCH    | 【可选】是否启用严格标题匹配模式，默认为`false`（宽松模糊匹配），启用后只匹配标题开头或完全匹配的结果。例如：搜索"遮天"时，`false`会匹配"古惑仔3之只手遮天"，`true`只匹配"遮天"、"遮天 第一季"等。可选值：`true`、`false`       |
 | AI_PROVIDER      | 【可选】AI 接口协议，默认 `openai`（兼容 Chat Completions），另支持 `systemone`（别名 `jev`）和 `gemini-decision`，见下方配置。 |
-| AI_BASE_URL      | 【可选】AI服务的基础URL地址，用于配置AI相关功能的API端点，不填默认为https://api.openai.com/v1       |
-| AI_MODEL      | 【可选】AI模型名称，指定使用的AI模型，不填默认为gpt-4o       |
+| AI_BASE_URL      | 【可选】独立配置服务基础 URL 或包含对应协议路径的完整接口 URL。 |
+| AI_MODEL      | 【可选】服务接受的模型 ID 或代理别名，原样传递，不参与协议选择或地址拼接。 |
 | AI_API_KEY      | 【可选】AI服务的API密钥，用于身份验证，默认为空，需手动填写       |
 | AI_MATCH_PROMPT      | 【可选】AI匹配提示词，用于自定义AI匹配行为，不填提供默认提示词，提示词如下       |
 | USE_BANGUMI_DATA      | 【可选】[Bangumi Data](https://github.com/bangumi-data/bangumi-data) 数据辅助开关，默认值：`false`（关闭），开启后将动画元数据缓存至本地或内存中给源调用，提升动画源的检索速度与匹配精准度并补全特定数据与番剧（本地和Docker部署使用时请先挂载.cache目录获得最佳体验，云部署使用时会将数据缓存至临时内存中如果体验不佳请关闭）       |
@@ -734,15 +734,26 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 /(全体成员|报到|报道|来啦|签到|刷|打卡|我在|来了|考古|爱了|挖坟|留念|你好|回来|哦哦|重温|复习|重刷|再看|在看|前排|沙发|有人看|板凳|末排|我老婆|我老公|撅了|后排|周目|重看|包养|DVD|同上|同样|我也是|俺也|算我|爱豆|我家爱豆|我家哥哥|加我|三连|币|新人|入坑|补剧|冲了|硬了|看完|舔屏|万人|牛逼|煞笔|傻逼|卧槽|tm|啊这|哇哦)/  # 屏蔽常见互动、报到或口语化弹幕词汇
 ```
 
-**AI 决策模型配置**
+**AI 匹配配置**
 
-使用决策模型时，请按同一行填写三项配置，再将对应服务的密钥填入 `AI_API_KEY`。协议由 `AI_PROVIDER` 指定，`AI_MODEL` 原样传给服务，可使用代理自定义的模型名。填基础地址时自动追加协议路径（`/systemone`、`/decisions` 或 `/chat/completions`），也可以直接填写含该路径的完整接口地址。原有 OpenAI 兼容配置无需修改。
+在系统设置的“匹配”分类中填写以下四项，或替换环境变量模板中的占位符。已有 OpenAI 兼容配置无需修改。
 
-| 服务 | AI_PROVIDER | AI_BASE_URL | AI_MODEL 示例 |
-| --- | --- | --- | --- |
-| System One 兼容代理 | `systemone` | `https://proxy.example/v1/systemone` | `group/decision` |
-| [TypeSafe Jev](https://docs.typesafe.ai/introduction/quickstart) | `jev` | `https://api.typesafe.ai/v1` | `jev-latest` |
-| [Gemini Decision 2](https://ai.google.dev/gemini-api/docs/decisions) | `gemini-decision` | `https://generativelanguage.googleapis.com/v1beta` | `gemini-decision-2` |
+```env
+AI_PROVIDER=<接口协议>
+AI_BASE_URL=<你的服务基础 URL 或完整接口 URL>
+AI_MODEL=<你的服务接受的任意模型 ID>
+AI_API_KEY=<你的 API Key>
+```
+
+`AI_PROVIDER` 只指定接口协议。`AI_BASE_URL` 可独立设置为任意支持该协议的服务地址。填写基础 URL 时，系统按下表追加路径。填写包含对应路径的完整接口 URL 时，直接使用该地址。
+
+| AI_PROVIDER | 基础 URL 需追加的路径 |
+| --- | --- |
+| `openai`（默认） | `/chat/completions` |
+| `systemone`（别名 `jev`） | `/systemone` |
+| `gemini-decision` | `/decisions` |
+
+`AI_MODEL` 是服务端定义的标识符，可包含斜杠等字符。连通性验证和自动匹配都会将它原样传给接口，不根据模型 ID 推断协议、域名或路径。
 
 系统设置中的连通性测试和后台验证均使用简单选择题，可能产生 API 费用。启用后，`POST /api/v2/match` 会将解析出的片名、季集、年份、偏好和候选元数据发给所选服务，不上传媒体文件。决策模型只选作品，集数仍由本地规则匹配。模型拒选、返回无效选项、请求失败或候选超过 254 项时，回落常规匹配。
 
