@@ -1057,7 +1057,7 @@ function renderValueInput(item) {
                 <div class="ai-apikey-editor">
                     <label>API Key 值</label>
                     <textarea class="form-group" id="text-value" placeholder="请输入 AI API Key" rows="3">\${escapeHtml(value || '')}</textarea>
-                    <div class="form-help">支持 OpenAI 兼容接口、Jev 和 Gemini Decision，请同时设置 AI_PROVIDER、AI_BASE_URL 和 AI_MODEL</div>
+                    <div class="form-help">支持 OpenAI 兼容接口、System One（Jev）和 Gemini Decision，请同时设置 AI_PROVIDER、AI_BASE_URL 和 AI_MODEL</div>
 
                     <div class="ai-apikey-status" id="ai-apikey-status">
                         <span class="ai-status-icon">\${uiIcon('search')}</span>

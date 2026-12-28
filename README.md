@@ -630,7 +630,7 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 | EPISODE_TITLE_FILTER    | 【可选】剧集标题正则过滤，按正则关键字对剧集或综艺的集标题进行过滤，适用于过滤一些预告或综艺非正式集，只支持match自动匹配，默认值如下 |
 | ENABLE_ANIME_EPISODE_FILTER    | 【可选】控制手动搜索的时候是否根据ANIME_TITLE_FILTER进行剧名过滤以及根据EPISODE_TITLE_FILTER进行集标题过滤，默认为`false`（禁用），启用后 GET /api/v2/bangumi/{id} 和 GET /api/v2/search/anime 接口会过滤掉预告、花絮等特殊集，以及名称包含特殊关键词的动漫。       |
 | STRICT_TITLE_MATCH    | 【可选】是否启用严格标题匹配模式，默认为`false`（宽松模糊匹配），启用后只匹配标题开头或完全匹配的结果。例如：搜索"遮天"时，`false`会匹配"古惑仔3之只手遮天"，`true`只匹配"遮天"、"遮天 第一季"等。可选值：`true`、`false`       |
-| AI_PROVIDER      | 【可选】AI 接口协议，默认 `openai`（兼容 Chat Completions），另支持 `jev` 和 `gemini-decision`，见下方配置。 |
+| AI_PROVIDER      | 【可选】AI 接口协议，默认 `openai`（兼容 Chat Completions），另支持 `systemone`（别名 `jev`）和 `gemini-decision`，见下方配置。 |
 | AI_BASE_URL      | 【可选】AI服务的基础URL地址，用于配置AI相关功能的API端点，不填默认为https://api.openai.com/v1       |
 | AI_MODEL      | 【可选】AI模型名称，指定使用的AI模型，不填默认为gpt-4o       |
 | AI_API_KEY      | 【可选】AI服务的API密钥，用于身份验证，默认为空，需手动填写       |
@@ -736,10 +736,11 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 
 **AI 决策模型配置**
 
-使用决策模型时，请按同一行填写三项配置，再将对应服务的密钥填入 `AI_API_KEY`。基础地址不要追加接口路径。原有 OpenAI 兼容配置无需修改。
+使用决策模型时，请按同一行填写三项配置，再将对应服务的密钥填入 `AI_API_KEY`。协议由 `AI_PROVIDER` 指定，`AI_MODEL` 原样传给服务，可使用代理自定义的模型名。填基础地址时自动追加协议路径（`/systemone`、`/decisions` 或 `/chat/completions`），也可以直接填写含该路径的完整接口地址。原有 OpenAI 兼容配置无需修改。
 
 | 服务 | AI_PROVIDER | AI_BASE_URL | AI_MODEL 示例 |
 | --- | --- | --- | --- |
+| System One 兼容代理 | `systemone` | `https://proxy.example/v1/systemone` | `group/decision` |
 | [TypeSafe Jev](https://docs.typesafe.ai/introduction/quickstart) | `jev` | `https://api.typesafe.ai/v1` | `jev-latest` |
 | [Gemini Decision 2](https://ai.google.dev/gemini-api/docs/decisions) | `gemini-decision` | `https://generativelanguage.googleapis.com/v1beta` | `gemini-decision-2` |
 

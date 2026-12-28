@@ -736,7 +736,8 @@ test('POST /api/v2/match 自动匹配接口（离线）', async t => {
       assert.equal(withAi.body.matches[0].episodeId, 9300031);
     });
 
-    for (const [provider, model, path] of [
+    for (const [provider, model, path, baseURL = 'https://ai.example/v1/'] of [
+      ['systemone', 'group/decision', 'systemone', 'https://ai.example/v1/systemone'],
       ['jev', 'jev-latest', 'systemone'],
       ['gemini-decision', 'gemini-decision-2', 'decisions'],
     ]) {
@@ -750,14 +751,14 @@ test('POST /api/v2/match 自动匹配接口（离线）', async t => {
             body: { fileName: '决策样本 S01E02' },
             scn: 'platform',
             ai: '选择最佳匹配',
-            env: { AI_PROVIDER: provider, AI_BASE_URL: 'https://ai.example/v1/', AI_API_KEY: 'fixture', AI_MODEL: model },
+            env: { AI_PROVIDER: provider, AI_BASE_URL: baseURL, AI_API_KEY: 'fixture', AI_MODEL: model },
           }));
           assert.equal(requests.length, 1);
           const [{ url, headers, data }] = requests;
           assert.equal(url, `https://ai.example/v1/${path}`);
-          assert.equal(headers.get('authorization'), provider === 'jev' ? 'Bearer fixture' : null);
-          assert.equal(headers.get('x-goog-api-key'), provider === 'jev' ? null : 'fixture');
-          const field = provider === 'jev' ? 'state' : 'input';
+          assert.equal(headers.get('authorization'), path === 'systemone' ? 'Bearer fixture' : null);
+          assert.equal(headers.get('x-goog-api-key'), path === 'systemone' ? null : 'fixture');
+          const field = path === 'systemone' ? 'state' : 'input';
           assert.deepStrictEqual(Object.keys(data).sort(), [field, 'model', 'questions'].sort());
           assert.equal(data.model, model);
           assert.equal(JSON.parse(data[field]).episode, 2);

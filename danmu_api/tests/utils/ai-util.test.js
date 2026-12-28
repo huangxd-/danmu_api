@@ -355,3 +355,31 @@ test('decision verification requires a valid choice and never retries as chat', 
     });
   }
 });
+
+test('协议独立于模型名，验证和匹配共用完整代理端点', async () => {
+  for (const [provider, model, baseURL, expected] of [
+    ['systemone', 'group/decision', 'https://proxy.example/v1/systemone', 'https://proxy.example/v1/systemone'],
+    ['jev', 'gpt-4o', 'https://proxy.example/v1', 'https://proxy.example/v1/systemone'],
+    ['gemini-decision', 'group/decision', 'https://proxy.example/v1/decisions?region=test', 'https://proxy.example/v1/decisions?region=test'],
+    ['openai', 'jev-latest', 'https://proxy.example/v1/chat/completions', 'https://proxy.example/v1/chat/completions'],
+  ]) {
+    const ai = new AIClient({ provider, model, baseURL, apiKey: 'fixture', systemPrompt: '选择匹配项' });
+    const calls = [];
+    await withMockFetch(async (url, options) => {
+      calls.push({ url: String(url), body: JSON.parse(options.body) });
+      if (provider === 'openai') return successResponse('{"animeIndex":0}');
+      const choice = calls.length === 1 ? 'ok' : 'anime_0';
+      return Response.json({ answers: { match: { type: 'choice', choice } } });
+    }, async () => {
+      assert.equal((await ai.verify()).ok, true);
+      assert.equal(await ai.selectAnime({ title: '样本', animes: [{ animeTitle: '样本' }] }), 0);
+    });
+    assert.equal(calls.length, 2);
+    for (const { url, body } of calls) {
+      assert.equal(url, expected);
+      assert.equal(body.model, model);
+      const field = provider === 'openai' ? 'messages' : provider === 'gemini-decision' ? 'input' : 'state';
+      assert.ok(body[field]);
+    }
+  }
+});

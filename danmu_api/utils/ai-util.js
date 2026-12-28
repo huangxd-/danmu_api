@@ -80,11 +80,20 @@ function buildChatBody({ model, messages, tokenParam, maxTokens, temperature, in
   return body;
 }
 
+// 代理可直接提供完整端点。仅在基础路径后追加协议路径，保留查询参数。
+function resolveEndpoint(baseURL, path) {
+  const url = new URL(baseURL);
+  const prefix = url.pathname.replace(/\/+$/, '');
+  if (prefix.endsWith('/' + path)) return baseURL;
+  url.pathname = prefix + '/' + path;
+  return url.href;
+}
+
 export default class AIClient {
   constructor({ provider = 'openai', apiKey, baseURL = 'https://api.openai.com/v1', model = 'gpt-4o', systemPrompt = '' }) {
     this.provider = provider
     this.apiKey = apiKey
-    this.baseURL = baseURL.replace(/\/$/, '')
+    this.baseURL = baseURL
     this.model = model
     this.systemPrompt = systemPrompt
   }
@@ -94,7 +103,8 @@ export default class AIClient {
     const maxTokens = options.maxTokens ?? 8192;
     const temperature = options.temperature ?? 0.0;
     const thinking = options.thinking;
-    const cacheKey = buildCacheKey(this.baseURL, model);
+    const endpoint = resolveEndpoint(this.baseURL, 'chat/completions');
+    const cacheKey = buildCacheKey(endpoint, model);
     const cachedParams = modelParamCache.get(cacheKey);
 
     let tokenParam = cachedParams?.tokenParam || MAX_TOKENS_PARAM;
@@ -113,7 +123,7 @@ export default class AIClient {
         thinking,
       });
 
-      const res = await httpPost(`${this.baseURL}/chat/completions`, JSON.stringify(body), {
+      const res = await httpPost(endpoint, JSON.stringify(body), {
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${this.apiKey}`,
@@ -208,9 +218,9 @@ export default class AIClient {
 
   async decide(input, instructions, criteria) {
     const gemini = this.provider === 'gemini-decision';
-    if (!gemini && this.provider !== 'jev') throw new Error('未知 AI_PROVIDER');
-    if (this.baseURL === 'https://api.openai.com/v1' || this.model === 'gpt-4o') {
-      throw new Error('请设置决策模型对应的 AI_BASE_URL 和 AI_MODEL');
+    if (!gemini && this.provider !== 'systemone' && this.provider !== 'jev') throw new Error('未知 AI_PROVIDER');
+    if (this.baseURL.replace(/\/+$/, '') === 'https://api.openai.com/v1') {
+      throw new Error('请设置决策模型对应的 AI_BASE_URL');
     }
 
     const body = {
@@ -220,7 +230,7 @@ export default class AIClient {
     };
     const auth = gemini ? { 'x-goog-api-key': this.apiKey } : { Authorization: `Bearer ${this.apiKey}` };
     const path = gemini ? 'decisions' : 'systemone';
-    const { status, data } = await httpPost(`${this.baseURL}/${path}`, JSON.stringify(body), {
+    const { status, data } = await httpPost(resolveEndpoint(this.baseURL, path), JSON.stringify(body), {
       headers: { 'Content-Type': 'application/json', ...auth },
       timeout: 60000,
       allow_redirects: false,
