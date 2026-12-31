@@ -263,33 +263,34 @@ function buildConvertedResponse(converted, fallbackData) {
 async function convertFormatPayload(danmuData, format, envs, mode) {
   try {
     const converted = await convertDanAny(danmuData, format, envs, { mode });
-    if (converted) return converted;
+    if (converted) return { converted, tier: mode === 'full' ? 'full' : 'lite' };
   } catch (error) {
     if (mode === 'lite' || !/available heap budget/.test(error?.message || '')) throw error;
-    return convertDanAny(danmuData, format, envs, { mode: 'lite' });
   }
-  // Lite JS 作为统一兜底：全环境可跑，替代手写 XML 转换
-  return mode === 'lite' ? null : convertDanAny(danmuData, format, envs, { mode: 'lite' });
+  // Lite JS 作为统一兜底：必须按实际引擎记录 tier，不能将降级结果标为 Full。
+  return { converted: mode === 'lite' ? null : await convertDanAny(danmuData, format, envs, { mode: 'lite' }), tier: 'lite' };
 }
-
 
 function scheduleFormattedCacheUpgrade(cacheKey, formatKey, format, comments, envsSnapshot, expectedGeneration, expectedEpoch) {
   if (!cacheKey || !formatKey || !Array.isArray(comments) || !canFitDanAnyFullTask(comments.length)) return;
-  scheduleDanAnyBackgroundTask(`format:${cacheKey}:${formatKey}`, async () => {
-    const fullConverted = await convertFormatPayload(
+  const entry = getCommentCacheEntry(cacheKey);
+  if (!entry || entry.generation !== expectedGeneration) return;
+  const { revision } = entry;
+  scheduleDanAnyBackgroundTask(`format:${cacheKey}:${formatKey}:${expectedGeneration}`, async () => {
+    const { converted, tier } = await convertFormatPayload(
       { count: comments.length, comments },
       format,
       envsSnapshot,
       'full',
     );
-    if (fullConverted) {
-      const stored = setFormattedCommentCache(cacheKey, formatKey, fullConverted, {
-        tier: 'full',
+    if (converted && tier === 'full') {
+      const stored = setFormattedCommentCache(cacheKey, formatKey, converted, {
+        tier,
         expectedGeneration,
         expectedEpoch,
       });
       if (stored) {
-        await writePersistedFormattedCache(cacheKey, formatKey, fullConverted, { expectedEpoch });
+        await writePersistedFormattedCache(cacheKey, formatKey, converted, { expectedEpoch, tier, revision });
       }
     }
   }, { estimatedCommentCount: comments.length });
@@ -348,8 +349,12 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
     const allowBgFormatUpgrade = engineSetting === 'dual'
       && (globals.danAnyMode === 'dual' || shouldAllowBackgroundFullUpgrade(watermarkedData.comments.length));
     const formatCacheKey = buildFormatCacheKey(format, globals.envs);
-    const cached = await getFormattedCommentCacheWithL2(cacheKey, formatCacheKey);
-    if (cached) {
+    const entry = getCommentCacheEntry(cacheKey);
+    const matchingEntry = entry?.comments === watermarkedData.comments ? entry : null;
+    const cached = matchingEntry
+      ? await getFormattedCommentCacheWithL2(cacheKey, formatCacheKey, { requireFull: engineSetting === 'full' })
+      : null;
+    if (cached && getCommentCacheEntry(cacheKey)?.generation === matchingEntry.generation) {
       if (allowBgFormatUpgrade && cached.tier === 'lite' && cached.commentTier === 'full' && !context.skipFormatUpgrade) {
         const entry = getCommentCacheEntry(cacheKey);
         if (entry) {
@@ -369,26 +374,29 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
 
     const activeFormatMode = engineSetting === 'full' ? 'full' : 'lite';
     let converted;
+    let formatTier;
     try {
-      converted = await convertFormatPayload(watermarkedData, format, globals.envs, activeFormatMode);
+      ({ converted, tier: formatTier } = await convertFormatPayload(watermarkedData, format, globals.envs, activeFormatMode));
     } catch (error) {
       return handleFormatConversionError(format, error, watermarkedData);
     }
 
     if (converted) {
-      const entry = getCommentCacheEntry(cacheKey);
+      const entry = matchingEntry;
       if (entry) {
-        const formatTier = activeFormatMode === 'full' ? 'full' : 'lite';
         const stored = setFormattedCommentCache(cacheKey, formatCacheKey, converted, {
           tier: formatTier,
           expectedGeneration: entry.generation,
           expectedEpoch: cacheEpoch,
         });
-        if (stored && formatTier === 'full') {
-          scheduleDanAnyBackgroundTask(`persist-fmt:${cacheKey}:${formatCacheKey}`, async () => {
-            await writePersistedFormattedCache(cacheKey, formatCacheKey, converted, { expectedEpoch: cacheEpoch });
-          }, { checkMemoryPressure: false, estimatedCommentCount: watermarkedData.comments.length });
-        } else if (allowBgFormatUpgrade && !context.skipFormatUpgrade && entry.tier === 'full') {
+        if (stored && (formatTier === 'full' || globals.danAnyMode !== 'dual')) {
+          scheduleDanAnyBackgroundTask(`persist-fmt:${cacheKey}:${formatCacheKey}:${entry.generation}:${formatTier}`, async () => {
+            await writePersistedFormattedCache(cacheKey, formatCacheKey, converted, {
+              expectedEpoch: cacheEpoch, tier: formatTier, revision: entry.revision,
+            });
+          }, { checkMemoryPressure: false });
+        }
+        if (formatTier === 'lite' && allowBgFormatUpgrade && !context.skipFormatUpgrade && entry.tier === 'full') {
           scheduleFormattedCacheUpgrade(
             cacheKey,
             formatCacheKey,
@@ -408,7 +416,7 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
   const mode = context.danAnyMode || (engineSetting === 'lite' ? 'lite' : engineSetting === 'full' ? 'full' : (cacheKey ? 'lite' : 'full'));
   let converted;
   try {
-    converted = await convertFormatPayload(watermarkedData, format, globals.envs, mode);
+    ({ converted } = await convertFormatPayload(watermarkedData, format, globals.envs, mode));
   } catch (error) {
     return handleFormatConversionError(format, error, watermarkedData);
   }

@@ -554,6 +554,10 @@ export function getCommentCache(videoUrl) {
     return null;
 }
 
+function newCommentRevision() {
+    return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}-${commentCacheGeneration}`;
+}
+
 // 设置弹幕缓存
 export function setCommentCache(videoUrl, comments, options = {}) {
     if (options.expectedEpoch !== undefined && options.expectedEpoch !== commentCacheEpoch) return null;
@@ -567,13 +571,17 @@ export function setCommentCache(videoUrl, comments, options = {}) {
         }
     }
 
-    staleCommentFallbackMap.delete(videoUrl);
     const tier = options.tier === 'lite' ? 'lite' : 'full';
+    const existing = globals.commentCache.get(videoUrl);
+    // A late Lite result cannot displace a still-valid Full result.
+    if (existing?.tier !== 'lite' && existing && tier === 'lite' && isCommentCacheValid(videoUrl)) return null;
+    staleCommentFallbackMap.delete(videoUrl);
     const generation = ++commentCacheGeneration;
     globals.commentCache.set(videoUrl, {
         comments: comments,
-        timestamp: now,
+        timestamp: options.timestamp ?? now,
         tier,
+        revision: options.revision === undefined ? newCommentRevision() : options.revision,
         generation,
         formatted: new Map(),
     });
@@ -608,6 +616,7 @@ export function upgradeCommentCache(videoUrl, comments, options = {}) {
         comments,
         timestamp: Date.now(),
         tier: 'full',
+        revision: newCommentRevision(),
         generation: nextGeneration,
         formatted: new Map(),
     });

@@ -60,16 +60,16 @@ export async function readPersistedCommentCacheState(cacheKey, { allowStale = fa
   if (!fresh && !allowStale) return null;
   const minCount = Math.max(0, globals.commentCacheMinCount || 0);
   if (hit.comments.length === 0 || (fresh && minCount > 0 && hit.comments.length < minCount)) return null;
-  log('info', `[cache] L2 (loon) 命中${fresh ? '全量' : '过期兜底'}弹幕缓存: "${cacheKey}" (${hit.comments.length} 条)`);
-  return { comments: hit.comments, fresh, source: 'loon' };
+  log('info', `[cache] L2 (loon) 命中${fresh ? 'lite' : '过期兜底'}弹幕缓存: "${cacheKey}" (${hit.comments.length} 条)`);
+  return { comments: hit.comments, fresh, source: 'loon', tier: 'lite', revision: hit.revision ?? null, timestamp: hit.ts };
 }
 
-export async function writePersistedCommentCache(cacheKey, comments, { expectedEpoch = getCommentCacheEpoch() } = {}) {
+export async function writePersistedCommentCache(cacheKey, comments, { expectedEpoch = getCommentCacheEpoch(), revision, timestamp = Date.now(), expectedGeneration } = {}) {
   if (!isEnabled() || !cacheKey || !Array.isArray(comments) || comments.length === 0) return false;
-  if (expectedEpoch !== getCommentCacheEpoch()) return false;
+  if (expectedEpoch !== getCommentCacheEpoch() || (expectedGeneration !== undefined && getCommentCacheEntry(cacheKey)?.generation !== expectedGeneration)) return false;
   return writePayload(
     COMMENT_PREFIX + hashKey(cacheKey),
-    { v: 1, ts: Date.now(), comments },
+    { v: 1, ts: timestamp, tier: 'lite', revision, comments },
     retentionSeconds(),
   );
 }
@@ -95,21 +95,29 @@ function deserializeConverted(stored) {
   };
 }
 
+// Loon 始终只有 Lite；使用原始弹幕 revision 隔离不同代的格式产物。
+function formattedKey(cacheKey, formatCacheKey, revision) {
+  return FORMAT_PREFIX + hashKey(cacheKey + '\0' + formatCacheKey + (revision ? '\0' + revision : ''));
+}
+
 export async function readPersistedFormattedCache(cacheKey, formatCacheKey) {
   if (!isEnabled() || !cacheKey || !formatCacheKey || ttlSeconds() <= 0) return null;
-  const hit = readPayload(FORMAT_PREFIX + hashKey(`${cacheKey}\0${formatCacheKey}`));
-  if (!hit || !hit.converted || !isFresh(hit.ts)) return null;
+  const entry = getCommentCacheEntry(cacheKey) || await readPersistedCommentCacheState(cacheKey);
+  if (!entry) return null;
+  const hit = readPayload(formattedKey(cacheKey, formatCacheKey, entry.revision));
+  if (!hit || !hit.converted || !isFresh(hit.ts) || (hit.revision ?? null) !== (entry.revision ?? null)) return null;
+  if (!entry.revision && hit.ts < entry.timestamp) return null;
   return deserializeConverted(hit.converted);
 }
 
-export async function writePersistedFormattedCache(cacheKey, formatCacheKey, converted, { expectedEpoch = getCommentCacheEpoch() } = {}) {
+export async function writePersistedFormattedCache(cacheKey, formatCacheKey, converted, { expectedEpoch = getCommentCacheEpoch(), revision = getCommentCacheEntry(cacheKey)?.revision } = {}) {
   if (!isEnabled() || !cacheKey || !formatCacheKey || !converted) return false;
   if (expectedEpoch !== getCommentCacheEpoch()) return false;
   const serialized = serializeConverted(converted);
   if (!serialized) return false;
   return writePayload(
-    FORMAT_PREFIX + hashKey(`${cacheKey}\0${formatCacheKey}`),
-    { v: 1, ts: Date.now(), converted: serialized },
+    formattedKey(cacheKey, formatCacheKey, revision),
+    { v: 1, ts: Date.now(), tier: 'lite', revision, converted: serialized },
     ttlSeconds(),
   );
 }
@@ -122,7 +130,7 @@ export async function getCommentCacheStateWithL2(cacheKey) {
   const l2 = await readPersistedCommentCacheState(cacheKey, { allowStale: true });
   if (l2) {
     if (l2.fresh) {
-      setCommentCache(cacheKey, l2.comments, { tier: 'full', expectedEpoch: epoch });
+      setCommentCache(cacheKey, l2.comments, { tier: 'lite', expectedEpoch: epoch, revision: l2.revision, timestamp: l2.timestamp });
       return { comments: l2.comments, staleComments: null };
     }
     return { comments: null, staleComments: l1Stale || l2.comments };
@@ -139,14 +147,14 @@ export async function getFormattedCommentCacheWithL2(cacheKey, formatCacheKey) {
   const l1 = getFormattedCommentCache(cacheKey, formatCacheKey);
   if (l1 !== null) return l1;
   const entry = getCommentCacheEntry(cacheKey);
-  if (!entry || entry.tier !== 'full') return null;
+  if (!entry) return null;
   const l2 = await readPersistedFormattedCache(cacheKey, formatCacheKey);
   if (!l2) return null;
-  setFormattedCommentCache(cacheKey, formatCacheKey, l2, {
-    tier: 'full',
+  const stored = setFormattedCommentCache(cacheKey, formatCacheKey, l2, {
+    tier: 'lite',
     expectedGeneration: entry.generation,
   });
-  return { result: l2, tier: 'full', generation: entry.generation };
+  return stored ? { result: l2, tier: 'lite', generation: entry.generation, commentTier: 'lite' } : null;
 }
 
 export async function clearPersistedCommentCache() {

@@ -2,7 +2,6 @@ import { globals } from '../configs/globals.js';
 import { log } from './log-util.js';
 import { base64ToBytes, bytesToBase64 } from './codec-util.js';
 import {
-  getCommentCache,
   getCommentCacheEntry,
   getCommentCacheEpoch,
   getCommentStaleRetentionMs,
@@ -314,39 +313,44 @@ async function writeDiskFile(fileName, bytes) {
   }
 }
 
-async function readLayeredPayload(redisKey, diskFileName, { allowStale = false } = {}) {
-  const checkTs = allowStale ? isTimestampWithinRetention : isTimestampFresh;
+async function readLayeredPayload(redisKey, diskFileName, { allowStale = false, matches = () => true } = {}) {
+  let stale = null;
+  const accept = (parsed, source) => {
+    if (!parsed || !matches(parsed)) return null;
+    if (isTimestampFresh(parsed.ts)) return { payload: parsed, source, fresh: true };
+    if (allowStale && isTimestampWithinRetention(parsed.ts) && (!stale || parsed.ts > stale.payload.ts)) {
+      stale = { payload: parsed, source, fresh: false };
+    }
+    return null;
+  };
 
   if (canUseLocalRedisCommentCache()) {
     const localRedis = await getLocalRedisModule();
     if (localRedis) {
       const raw = await localRedis.getLocalRedisEphemeral(redisKey);
       const parsed = await decodeRedisPayload(raw);
-      if (parsed && checkTs(parsed.ts)) {
-        return { payload: parsed, source: 'localRedis', fresh: isTimestampFresh(parsed.ts) };
-      }
+      const hit = accept(parsed, 'localRedis');
+      if (hit) return hit;
     }
   }
 
   if (canUseDiskCommentCache()) {
     const parsed = await readDiskFile(diskFileName);
-    if (parsed && checkTs(parsed.ts)) {
-      return { payload: parsed, source: 'file', fresh: isTimestampFresh(parsed.ts) };
-    }
+    const hit = accept(parsed, 'file');
+    if (hit) return hit;
   }
 
   if (canUseUpstashCommentCache()) {
     const raw = await getUpstashEphemeral(redisKey);
     const parsed = await decodeRedisPayload(raw);
-    if (parsed && checkTs(parsed.ts)) {
-      return { payload: parsed, source: 'upstash', fresh: isTimestampFresh(parsed.ts) };
-    }
+    const hit = accept(parsed, 'upstash');
+    if (hit) return hit;
   }
 
-  return null;
+  return stale;
 }
 
-async function writeLayeredPayload(redisKey, diskFileName, payload, { ttlSecondsOverride, expectedEpoch } = {}) {
+async function writeLayeredPayload(redisKey, diskFileName, payload, { ttlSecondsOverride, expectedEpoch, stillCurrent = () => true } = {}) {
   const ttlSeconds = ttlSecondsOverride ?? getCacheTtlSeconds();
   if (ttlSeconds <= 0) return false;
   const useLocalRedis = canUseLocalRedisCommentCache();
@@ -355,7 +359,7 @@ async function writeLayeredPayload(redisKey, diskFileName, payload, { ttlSeconds
   if (!useLocalRedis && !useDisk && !useUpstash) return false;
 
   const { diskBytes, redisValue } = await encodePayload(payload);
-  if (expectedEpoch !== undefined && expectedEpoch !== getCommentCacheEpoch()) return false;
+  if ((expectedEpoch !== undefined && expectedEpoch !== getCommentCacheEpoch()) || !stillCurrent()) return false;
   const tasks = [];
 
   if (useLocalRedis) {
@@ -380,55 +384,74 @@ function isCommentCachePersistEnabled() {
   return globals.commentCachePersist !== false;
 }
 
+// Keep the legacy Full physical key and isolate Lite writes by tier. This makes
+// Full precedence safe even for concurrent writers in independent Redis instances.
+function tierKeys(prefix, stem, hash, tier) {
+  const suffix = tier === 'lite' ? '-lite' : '';
+  return { redisKey: `${prefix}${hash}${suffix}`, diskFileName: `${stem}-${hash}${suffix}.gz` };
+}
+
+function payloadTier(payload) {
+  return payload.tier === 'lite' ? 'lite' : 'full';
+}
+
 export async function readPersistedCommentCacheState(cacheKey, { allowStale = false } = {}) {
   const cacheEpoch = getCommentCacheEpoch();
   if (!isCommentCachePersistEnabled() || !cacheKey || getCacheTtlSeconds() <= 0) return null;
-  if (!canUseLocalRedisCommentCache() && !canUseDiskCommentCache() && !canUseUpstashCommentCache()) {
-    return null;
-  }
-
+  if (!canUseLocalRedisCommentCache() && !canUseDiskCommentCache() && !canUseUpstashCommentCache()) return null;
   const hash = await sha256Hex(cacheKey);
-  const redisKey = `${COMMENT_KEY_PREFIX}${hash}`;
-  const diskFileName = `c-${hash}.gz`;
-  const hit = await readLayeredPayload(redisKey, diskFileName, { allowStale });
-  if (cacheEpoch !== getCommentCacheEpoch() || !hit || !Array.isArray(hit.payload?.comments)) return null;
-
-  const comments = hit.payload.comments;
   const minCount = Math.max(0, globals.commentCacheMinCount || 0);
-  if (comments.length === 0 || (hit.fresh && minCount > 0 && comments.length < minCount)) {
-    return null;
+  let selected = null;
+  for (const tier of ['full', 'lite']) {
+    const keys = tierKeys(COMMENT_KEY_PREFIX, 'c', hash, tier);
+    const hit = await readLayeredPayload(keys.redisKey, keys.diskFileName, {
+      allowStale,
+      matches: payload => payloadTier(payload) === tier && Array.isArray(payload.comments)
+        && payload.comments.length > 0 && (!isTimestampFresh(payload.ts) || payload.comments.length >= minCount),
+    });
+    if (!hit) continue;
+    if (hit.fresh) {
+      selected = { ...hit, ...keys, tier };
+      break;
+    }
+    if (!selected || hit.payload.ts > selected.payload.ts) selected = { ...hit, ...keys, tier };
   }
-
-  // Upstash 命中新鲜缓存时顺带回填更快的本地层，避免后续请求再跨公网读 Redis。
+  if (cacheEpoch !== getCommentCacheEpoch() || !selected) return null;
+  const hit = selected;
+  const comments = hit.payload.comments;
+  // Preserve the timestamp and revision when promoting a remote entry to L1/L2.
+  // A remote backfill must never write a Lite payload to the Full namespace.
   if (hit.fresh && hit.source === 'upstash' && (canUseDiskCommentCache() || canUseLocalRedisCommentCache())) {
     const retentionSeconds = getStaleRetentionSeconds();
     trackPersistenceWrite(async () => {
       const { diskBytes, redisValue } = await encodePayload(hit.payload);
       if (cacheEpoch !== getCommentCacheEpoch()) return;
       const tasks = [];
-      if (canUseDiskCommentCache()) tasks.push(writeDiskFile(diskFileName, diskBytes));
+      if (canUseDiskCommentCache()) tasks.push(writeDiskFile(hit.diskFileName, diskBytes));
       if (canUseLocalRedisCommentCache()) {
-        tasks.push(getLocalRedisModule().then(mod => mod?.setLocalRedisEphemeral(redisKey, redisValue, retentionSeconds)));
+        tasks.push(getLocalRedisModule().then(mod => mod?.setLocalRedisEphemeral(hit.redisKey, redisValue, retentionSeconds)));
       }
       await Promise.allSettled(tasks);
     }).catch(() => {});
   }
 
-  log('info', `[cache] L2 (${hit.source}) 命中${hit.fresh ? '全量' : '过期兜底'}弹幕缓存: "${cacheKey}" (${comments.length} 条)`);
-  return { comments, fresh: hit.fresh, source: hit.source };
+  log('info', `[cache] L2 (${hit.source}) 命中${hit.fresh ? hit.tier : '过期兜底'}弹幕缓存: "${cacheKey}" (${comments.length} 条)`);
+  return { comments, fresh: hit.fresh, source: hit.source, tier: hit.tier,
+    timestamp: hit.payload.ts, revision: hit.payload.revision ?? null };
 }
 
-export async function writePersistedCommentCache(cacheKey, comments, { expectedEpoch = getCommentCacheEpoch() } = {}) {
+export async function writePersistedCommentCache(cacheKey, comments, {
+  expectedEpoch = getCommentCacheEpoch(), tier = 'full', revision, timestamp = Date.now(), expectedGeneration,
+} = {}) {
   if (!isCommentCachePersistEnabled() || !cacheKey || !Array.isArray(comments) || comments.length === 0) return false;
   if (expectedEpoch !== getCommentCacheEpoch()) return false;
   const hash = await sha256Hex(cacheKey);
-  // 弹幕本体按兜底保留窗口设置物理过期时间，逻辑过期由 payload.ts 与 COMMENT_CACHE_MINUTES 控制，
-  // 以便 TTL 到期后拉取失败时仍可降级返回旧弹幕。
+  const keys = tierKeys(COMMENT_KEY_PREFIX, 'c', hash, tier);
   return trackPersistenceWrite(() => writeLayeredPayload(
-    `${COMMENT_KEY_PREFIX}${hash}`,
-    `c-${hash}.gz`,
-    { v: 1, ts: Date.now(), comments },
-    { ttlSecondsOverride: getStaleRetentionSeconds(), expectedEpoch },
+    keys.redisKey, keys.diskFileName,
+    { v: 1, ts: timestamp, tier, revision, comments },
+    { ttlSecondsOverride: getStaleRetentionSeconds(), expectedEpoch,
+      stillCurrent: () => expectedGeneration === undefined || getCommentCacheEntry(cacheKey)?.generation === expectedGeneration },
   ));
 }
 
@@ -466,46 +489,72 @@ function deserializeConvertedResult(stored) {
   };
 }
 
-export async function readPersistedFormattedCache(cacheKey, formatCacheKey) {
-  if (!isCommentCachePersistEnabled() || !cacheKey || !formatCacheKey || getCacheTtlSeconds() <= 0) return null;
-  if (!canUseLocalRedisCommentCache() && !canUseDiskCommentCache() && !canUseUpstashCommentCache()) {
-    return null;
-  }
-
-  const hash = await sha256Hex(`${cacheKey}\0${formatCacheKey}`);
-  const hit = await readLayeredPayload(`${FORMAT_KEY_PREFIX}${hash}`, `f-${hash}.gz`);
-  if (!hit || !hit.payload?.converted) return null;
-  const result = deserializeConvertedResult(hit.payload.converted);
-  if (!result) return null;
-  log('info', `[cache] L2 (${hit.source}) 命中全量格式缓存: "${cacheKey}" [${formatCacheKey}]`);
-  return result;
+async function formattedHash(cacheKey, formatCacheKey, revision) {
+  // Revision-specific storage prevents an old asynchronous formatting task from
+  // poisoning a refreshed raw entry (including across application instances).
+  return sha256Hex(`${cacheKey}\0${formatCacheKey}${revision ? `\0${revision}` : ''}`);
 }
 
-export async function writePersistedFormattedCache(cacheKey, formatCacheKey, converted, { expectedEpoch = getCommentCacheEpoch() } = {}) {
+async function readPersistedFormattedState(cacheKey, formatCacheKey, entry, requireFull = false) {
+  const cacheEpoch = getCommentCacheEpoch();
+  if (!isCommentCachePersistEnabled() || !cacheKey || !formatCacheKey || getCacheTtlSeconds() <= 0) return null;
+  if (!canUseLocalRedisCommentCache() && !canUseDiskCommentCache() && !canUseUpstashCommentCache()) return null;
+  const hash = await formattedHash(cacheKey, formatCacheKey, entry?.revision);
+  for (const tier of requireFull ? ['full'] : ['full', 'lite']) {
+    const keys = tierKeys(FORMAT_KEY_PREFIX, 'f', hash, tier);
+    const hit = await readLayeredPayload(keys.redisKey, keys.diskFileName, {
+      matches: payload => payloadTier(payload) === tier && Boolean(payload.converted)
+        && (!entry || ((payload.revision ?? null) === (entry.revision ?? null)
+          && (entry.revision || (entry.tier === 'full' && payload.ts >= entry.timestamp)))),
+    });
+    if (cacheEpoch !== getCommentCacheEpoch()) return null;
+    if (!hit) continue;
+    const result = deserializeConvertedResult(hit.payload.converted);
+    if (!result) continue;
+    log('info', `[cache] L2 (${hit.source}) 命中${tier}格式缓存: "${cacheKey}" [${formatCacheKey}]`);
+    return { result, tier };
+  }
+  return null;
+}
+
+export async function readPersistedFormattedCache(cacheKey, formatCacheKey) {
+  const entry = getCommentCacheEntry(cacheKey) || await readPersistedCommentCacheState(cacheKey);
+  return (await readPersistedFormattedState(cacheKey, formatCacheKey, entry))?.result ?? null;
+}
+
+export async function writePersistedFormattedCache(cacheKey, formatCacheKey, converted, {
+  expectedEpoch = getCommentCacheEpoch(), tier = 'full', revision = getCommentCacheEntry(cacheKey)?.revision,
+} = {}) {
   if (!isCommentCachePersistEnabled() || !cacheKey || !formatCacheKey || !converted) return false;
   if (expectedEpoch !== getCommentCacheEpoch()) return false;
   const serialized = serializeConvertedResult(converted);
   if (!serialized) return false;
-  const hash = await sha256Hex(`${cacheKey}\0${formatCacheKey}`);
+  const hash = await formattedHash(cacheKey, formatCacheKey, revision);
+  const keys = tierKeys(FORMAT_KEY_PREFIX, 'f', hash, tier);
   return trackPersistenceWrite(() => writeLayeredPayload(
-    `${FORMAT_KEY_PREFIX}${hash}`,
-    `f-${hash}.gz`,
-    { v: 1, ts: Date.now(), converted: serialized },
+    keys.redisKey, keys.diskFileName,
+    { v: 1, ts: Date.now(), tier, revision, converted: serialized },
     { expectedEpoch },
   ));
 }
 
 export async function getCommentCacheStateWithL2(cacheKey) {
   const cacheEpoch = getCommentCacheEpoch();
-  const l1Fresh = getCommentCache(cacheKey);
-  if (l1Fresh !== null) {
-    return { comments: l1Fresh, staleComments: null };
-  }
+  const requireFull = globals.danAnyMode === 'full';
+  const l1 = getCommentCacheEntry(cacheKey);
+  if (l1 && (l1.tier === 'full' || !requireFull)) return { comments: l1.comments, staleComments: null };
   const l1Stale = getStaleCommentCache(cacheKey);
   const l2 = await readPersistedCommentCacheState(cacheKey, { allowStale: true });
+  if (cacheEpoch !== getCommentCacheEpoch()) return { comments: null, staleComments: null };
+  // An in-flight request may have populated L1 while L2 was being read.
+  const current = getCommentCacheEntry(cacheKey);
+  if (current && current !== l1 && (current.tier === 'full' || !requireFull)) {
+    return { comments: current.comments, staleComments: null };
+  }
   if (l2) {
-    if (l2.fresh) {
-      setCommentCache(cacheKey, l2.comments, { tier: 'full', expectedEpoch: cacheEpoch });
+    if (l2.fresh && (l2.tier === 'full' || !requireFull)) {
+      setCommentCache(cacheKey, l2.comments, { tier: l2.tier, revision: l2.revision,
+        timestamp: l2.timestamp, expectedEpoch: cacheEpoch });
       return { comments: l2.comments, staleComments: null };
     }
     return { comments: null, staleComments: l1Stale || l2.comments };
@@ -518,22 +567,18 @@ export async function getCommentCacheWithL2(cacheKey) {
   return comments;
 }
 
-export async function getFormattedCommentCacheWithL2(cacheKey, formatCacheKey) {
+export async function getFormattedCommentCacheWithL2(cacheKey, formatCacheKey, { requireFull = false } = {}) {
   const l1 = getFormattedCommentCache(cacheKey, formatCacheKey);
-  if (l1 !== null) return l1;
+  if (l1 && (l1.tier === 'full' || !requireFull)) return l1;
   const entry = getCommentCacheEntry(cacheKey);
-  if (!entry || entry.tier !== 'full') return null;
-  const l2 = await readPersistedFormattedCache(cacheKey, formatCacheKey);
+  if (!entry) return null;
+  const cacheEpoch = getCommentCacheEpoch();
+  const l2 = await readPersistedFormattedState(cacheKey, formatCacheKey, entry, requireFull);
   if (!l2) return null;
-  setFormattedCommentCache(cacheKey, formatCacheKey, l2, {
-    tier: 'full',
-    expectedGeneration: entry.generation,
+  const stored = setFormattedCommentCache(cacheKey, formatCacheKey, l2.result, {
+    tier: l2.tier, expectedGeneration: entry.generation, expectedEpoch: cacheEpoch,
   });
-  return {
-    result: l2,
-    tier: 'full',
-    generation: entry.generation,
-  };
+  return stored ? { ...l2, generation: entry.generation, commentTier: entry.tier } : null;
 }
 
 export async function clearPersistedCommentCache() {

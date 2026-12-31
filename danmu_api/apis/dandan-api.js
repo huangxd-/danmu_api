@@ -6,7 +6,7 @@ import { platformKey, platformTitleKey } from '../utils/platform-util.js';
 import { setRedisKey, updateRedisCaches } from "../utils/redis-util.js";
 import { setLocalRedisKey, updateLocalRedisCaches } from "../utils/local-redis-util.js";
 import {
-    setCommentCache, upgradeCommentCache, getCommentCacheEpoch, isCommentCacheReusable, buildFormatCacheKey, setFormattedCommentCache,
+    setCommentCache, upgradeCommentCache, getCommentCacheEntry, getCommentCacheEpoch, isCommentCacheReusable, buildFormatCacheKey, setFormattedCommentCache,
     addAnime, findAnimeIdByCommentId, findTitleById, findUrlById, getCommentCache, getPreferAnimeId,
     getSearchCache, getExactMatchCache, matchSearchCacheKey, setMatchSearchCache, removeRelatedSearchCaches, relatedAnimeDetails, removeEarliestAnime, resolveAnimeById, resolveAnimeByIdFromDetailStore, setPreferByAnimeId, setPreferForTitle, setSearchCache, storeAnimeIdsToMap, writeCacheToFile,
     updateLocalCaches, setLastSearch, getLastSearch, findAnimeTitleById, findIndexById, hasSeasonSpecificPreference, hasLegacySeasonPreference, getAddAnimeError, mergeAddAnimeError,
@@ -181,6 +181,8 @@ async function runSingleFlightCommentFetch(flightKey, fetchFn) {
     const result = await fetchFn();
     return { ...result, shared: false };
   }
+  // A Full request must not join an in-flight Lite fetch during a mode change.
+  flightKey += `:${resolveEffectiveDanAnyMode(globals.danAnyMode)}:${getCommentCacheEpoch()}`;
   const existing = IN_FLIGHT_COMMENT_FETCHES.get(flightKey);
   if (existing) {
     log('info', `[cache] 合并并发弹幕请求 (single-flight): ${flightKey}`);
@@ -218,19 +220,20 @@ async function runCommentFetchWithoutBackgroundUpgrade(fetchFn) {
   return { result: await runWithDanAnyMode(mode, fetchFn), mode };
 }
 
-function scheduleDirectFullCachePersist(cacheKey, comments, expectedEpoch) {
-  if (!cacheKey || !Array.isArray(comments) || !isCommentCacheReusable(comments.length)) return;
-  scheduleDanAnyBackgroundTask(`persist:${cacheKey}`, async () => {
-    await writePersistedCommentCache(cacheKey, comments, { expectedEpoch });
-  }, { checkMemoryPressure: false });
-}
-
 function resolveCommentCacheTier(fetchMode) {
   return fetchMode === 'full' ? 'full' : 'lite';
 }
 
-function persistFullOnly(fetchMode, cacheKey, comments, expectedEpoch) {
-  if (fetchMode === 'full') scheduleDirectFullCachePersist(cacheKey, comments, expectedEpoch);
+function persistCommentResult(fetchMode, cacheKey, comments, expectedEpoch, generation) {
+  const tier = resolveCommentCacheTier(fetchMode);
+  if (tier === 'lite' && globals.danAnyMode === 'dual') return;
+  if (!cacheKey || !Array.isArray(comments) || !isCommentCacheReusable(comments.length)) return;
+  const entry = getCommentCacheEntry(cacheKey);
+  if (!entry || entry.generation !== generation || entry.comments !== comments) return;
+  const { revision, timestamp } = entry;
+  scheduleDanAnyBackgroundTask(`persist:${cacheKey}:${generation}`, async () => {
+    await writePersistedCommentCache(cacheKey, comments, { expectedEpoch, tier, revision, timestamp, expectedGeneration: generation });
+  }, { checkMemoryPressure: false });
 }
 
 function buildSegmentCacheKey(segment) {
@@ -286,7 +289,10 @@ function scheduleCommentFullUpgrade({
     if (!Array.isArray(fullDanmus) || fullDanmus.length === 0) return;
     const nextGeneration = upgradeCommentCache(cacheKey, fullDanmus, { expectedGeneration: generation, expectedEpoch });
     if (!nextGeneration) return;
-    await writePersistedCommentCache(cacheKey, fullDanmus, { expectedEpoch });
+    const entry = getCommentCacheEntry(cacheKey);
+    if (!entry || entry.generation !== nextGeneration) return;
+    const { revision, timestamp } = entry;
+    await writePersistedCommentCache(cacheKey, fullDanmus, { expectedEpoch, tier: 'full', revision, timestamp, expectedGeneration: nextGeneration });
     if (!formatCacheKey) return;
     try {
       const converted = await convertDanAny(
@@ -302,7 +308,7 @@ function scheduleCommentFullUpgrade({
           expectedEpoch,
         });
         if (stored) {
-          await writePersistedFormattedCache(cacheKey, formatCacheKey, converted, { expectedEpoch });
+          await writePersistedFormattedCache(cacheKey, formatCacheKey, converted, { expectedEpoch, tier: 'full', revision });
         }
       }
     } catch (error) {
@@ -4922,6 +4928,7 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
   });
 
   if (!segmentFlag && !usedStaleFallback && !sharedFlight && danmus.length > 0) {
+    persistCommentResult(fetchMode, cacheKey, danmus, cacheEpoch, cacheGeneration);
     if (canUpgrade) {
       const isMergedUrl = Boolean(url && url.includes(MERGE_DELIMITER));
       scheduleCommentFullUpgrade({
@@ -4950,7 +4957,7 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
           return adjusted;
         },
       });
-    } else persistFullOnly(fetchMode, cacheKey, danmus, cacheEpoch);
+    }
   }
   return response;
 }
@@ -5255,6 +5262,7 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
     });
 
     if (!segmentFlag && !usedStaleFallback && !sharedFlight && Array.isArray(danmus) && danmus.length > 0) {
+      persistCommentResult(fetchMode, cacheKey, danmus, cacheEpoch, cacheGeneration);
       if (canUpgrade) {
         scheduleCommentFullUpgrade({
           cacheKey,
@@ -5272,7 +5280,7 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
             return applyOffset(fullList, singleUrlOffset);
           },
         });
-      } else persistFullOnly(fetchMode, cacheKey, danmus, cacheEpoch);
+      }
     }
     return response;
   } catch (error) {
@@ -5488,6 +5496,7 @@ export async function getSegmentComment(segment, queryFormat) {
     });
 
     if (!usedStaleFallback && !sharedFlight && danmus.length > 0) {
+      persistCommentResult(fetchMode, cacheKey, danmus, cacheEpoch, cacheGeneration);
       if (canUpgrade) {
         scheduleCommentFullUpgrade({
           cacheKey,
@@ -5497,7 +5506,7 @@ export async function getSegmentComment(segment, queryFormat) {
           expectedEpoch: cacheEpoch,
           estimatedCommentCount: danmus.length,
         });
-      } else persistFullOnly(fetchMode, cacheKey, danmus, cacheEpoch);
+      }
     }
     return response;
   } catch (error) {

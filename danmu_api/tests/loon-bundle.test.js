@@ -155,7 +155,7 @@ test('Loon bundle: ping, token, UI and search-to-comment flow', async () => {
 
   const comment = await runBundle(bundle, {
     request: get(`http://danmu.loon/testtoken/api/v2/comment/${episodeId}`),
-    store, requests,
+    store, requests, argument: { COMMENT_CACHE_MIN_COUNT: "0" },
   });
   assert.strictEqual(comment.response.status, 200, comment.response.body);
   const commentData = JSON.parse(comment.response.body);
@@ -163,17 +163,31 @@ test('Loon bundle: ping, token, UI and search-to-comment flow', async () => {
 
   const xml = await runBundle(bundle, {
     request: get(`http://danmu.loon/testtoken/api/v2/comment/${episodeId}?format=xml`),
-    store, requests,
+    store, requests, argument: { COMMENT_CACHE_MIN_COUNT: "0" },
   });
   assert.strictEqual(xml.response.status, 200, xml.response.body);
   assert.match(xml.response.body, /<d p=/);
 
   const ass = await runBundle(bundle, {
     request: get(`http://danmu.loon/testtoken/api/v2/comment/${episodeId}?format=ass`),
-    store, requests,
+    store, requests, argument: { COMMENT_CACHE_MIN_COUNT: "0" },
   });
   assert.strictEqual(ass.response.status, 200, ass.response.body);
   assert.match(ass.response.body, /\[Script Info\]/);
+
+  // 每次 runBundle 都是冷启动；同一视频与格式应复用 Lite L2。
+  const xmlAgain = await runBundle(bundle, {
+    request: get('http://danmu.loon/testtoken/api/v2/comment/' + episodeId + '?format=xml'),
+    store, requests, argument: { COMMENT_CACHE_MIN_COUNT: '0' },
+  });
+  assert.equal(xmlAgain.response.body, xml.response.body);
+  assert.equal(requests.filter(path => path === '/api/v2/comment/900101').length, 1);
+  const l2 = [...store.entries()].filter(([key]) => key.startsWith('danmu-loon:eph:comment-cache:'))
+    .map(([, value]) => JSON.parse(value));
+  const raw = l2.find(value => Array.isArray(value.comments));
+  assert.equal(raw?.tier, 'lite');
+  assert.ok(raw?.revision);
+  assert.ok(l2.some(value => value.converted && value.tier === 'lite' && value.revision === raw.revision));
 
   const binary = await runBundle(bundle, {
     request: get(`http://danmu.loon/testtoken/api/v2/comment/${episodeId}?format=bili.pb`),
