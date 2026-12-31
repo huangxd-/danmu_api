@@ -1139,6 +1139,16 @@ export default class BilibiliSource extends BaseSource {
         });
 
         let success = false;
+        // 无有效 cid 的元数据不能用于弹幕请求，继续尝试下一条轨道。
+        const acceptEpisode = (ep, episodeTitle) => {
+          const candidateCid = normalizeBilibiliId(ep?.cid);
+          if (!candidateCid) return false;
+          cid = candidateCid;
+          aid = normalizeBilibiliId(ep.aid) || bvidToAid(ep.bvid);
+          duration = ep.duration ? ep.duration / 1000 : 0;
+          title = episodeTitle;
+          return true;
+        };
 
         // 轨道一：直连模式 (非港澳台标记)
         if (!isOversea) {
@@ -1149,7 +1159,7 @@ export default class BilibiliSource extends BaseSource {
             const data = parseBilibiliVideoMetadata(res.data);
             if (data.code === 0 && data.result) {
                const ep = data.result.episodes.find(e => e.id == epid);
-               if (ep) { cid = normalizeBilibiliId(ep.cid); aid = normalizeBilibiliId(ep.aid) || bvidToAid(ep.bvid); duration = ep.duration / 1000; title = ep.share_copy; success = true; }
+               success = acceptEpisode(ep, ep?.share_copy);
             }
         }
 
@@ -1162,7 +1172,7 @@ export default class BilibiliSource extends BaseSource {
                 const data = parseBilibiliVideoMetadata(res.data);
                 if (data.code === 0 && data.result) {
                     const ep = (data.result.episodes || data.result.main_section?.episodes || []).find(e => e.id == epid);
-                    if (ep) { cid = normalizeBilibiliId(ep.cid); aid = normalizeBilibiliId(ep.aid) || bvidToAid(ep.bvid); duration = ep.duration / 1000; title = ep.long_title; success = true; }
+                    success = acceptEpisode(ep, ep?.long_title);
                 }
             } catch(e) {}
         }
@@ -1174,7 +1184,7 @@ export default class BilibiliSource extends BaseSource {
                 const data = parseBilibiliVideoMetadata(res.data);
                 if (data.code === 0 && data.result?.main_section?.episodes) {
                     const ep = data.result.main_section.episodes.find(e => e.id == epid);
-                    if (ep) { cid = normalizeBilibiliId(ep.cid); aid = normalizeBilibiliId(ep.aid) || bvidToAid(ep.bvid); duration = ep.duration ? ep.duration / 1000 : 0; title = ep.long_title; success = true; }
+                    success = acceptEpisode(ep, ep?.long_title);
                 }
             } catch(e) {}
         }
@@ -1414,10 +1424,12 @@ export default class BilibiliSource extends BaseSource {
       const view = await fetchDmViewConfig();
       const segmentSize = view?.segmentSize || 360;
       // dm/web/view 缺少 pid（aid）时可能返回默认 total=100，而非实际分段数。
-      const maxLen = aid && view?.total > 0
+      const trustedTotal = aid && view?.total > 0;
+      const maxLen = trustedTotal
         ? view.total
         : (duration > 0 ? Math.ceil(duration / segmentSize) : (view?.total || 36));
-      log("info", `[bilibili] ${channel} 分段: segmentSize=${segmentSize}, maxLen=${maxLen}`);
+      const countSource = trustedTotal ? "view.total (pid)" : duration > 0 ? "duration" : view?.total ? "view.total (fallback)" : "default (fallback)";
+      log("info", `[bilibili] ${channel} 分段: segmentSize=${segmentSize}, maxLen=${maxLen}, source=${countSource}`);
       return buildSegments(channel, segmentSize, maxLen);
     };
 

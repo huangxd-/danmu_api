@@ -672,3 +672,62 @@ test('BilibiliSource 未登录 nav(code=-101) 仍用 wbi_img 真实密钥而非�
   assert.notEqual(mixinKey, 'dba4a5925b345b4598b7452c75070bca');
   assert.equal(BilibiliSource.WBI_MIXIN_KEY_CACHE.key, expected);
 });
+
+for (const proxy of [false, true]) {
+  test(`BilibiliSource 番剧无效 cid 继续回退到 Section (proxy=${proxy})`, async () => {
+    Globals.init({ SOURCE_CHANNELS: 'bilibili:web' });
+    const source = new BilibiliSource();
+    source._hasBilibiliProxy = () => proxy;
+    source._makeProxyUrl = (url) => url;
+    const seen = [];
+    const result = await withMockFetch(async (url) => {
+      const target = new URL(url);
+      seen.push(target.pathname);
+      if (target.pathname === '/pgc/view/web/season') {
+        const cid = target.searchParams.has('ep_id') ? undefined : 'invalid';
+        return mockJsonResponse({ code: 0, result: { episodes: [{ id: 123, cid, aid: 999, duration: 1000 }] } }, url);
+      }
+      if (target.pathname === '/pgc/web/season/section') {
+        return mockJsonResponse({ code: 0, result: { main_section: { episodes: [
+          { id: 123, cid: '9007199254740993', aid: '9007199254740995', duration: 721000, long_title: '正确集' },
+        ] } } }, url);
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    }, () => source._extractVideoInfo('https://www.bilibili.com/bangumi/play/ep123?season_id=456'));
+    assert.deepEqual(result, { cid: '9007199254740993', aid: '9007199254740995', duration: 721, title: '正确集' });
+    assert.deepEqual(seen, [
+      '/pgc/view/web/season',
+      ...(proxy ? ['/pgc/view/web/season'] : []),
+      '/pgc/web/season/section',
+    ]);
+  });
+}
+
+test('BilibiliSource 直连无效 cid 后接受有效代理元数据，不请求 Section', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'bilibili:web' });
+  const source = new BilibiliSource();
+  source._hasBilibiliProxy = () => true;
+  source._makeProxyUrl = (url) => url;
+  const seen = [];
+  const result = await withMockFetch(async (url) => {
+    const target = new URL(url);
+    seen.push(target.pathname);
+    assert.equal(target.pathname, '/pgc/view/web/season');
+    const ep = target.searchParams.has('ep_id')
+      ? { id: 123, cid: '0', aid: 999 }
+      : { id: 123, cid: '456', aid: '789', duration: 360000, long_title: '代理集' };
+    return mockJsonResponse({ code: 0, result: { episodes: [ep] } }, url);
+  }, () => source._extractVideoInfo('https://www.bilibili.com/bangumi/play/ep123?season_id=456'));
+  assert.deepEqual(result, { cid: '456', aid: '789', duration: 360, title: '代理集' });
+  assert.equal(seen.length, 2);
+});
+
+test('BilibiliSource 无 aid 和时长时记录分段数兜底来源', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'bilibili:web', LOG_LEVEL: 'info' });
+  const source = new BilibiliSource();
+  source._extractVideoInfo = async () => ({ cid: '456', duration: 0 });
+  const result = await withMockFetch(async () => dmViewResponse(100),
+    () => source.getEpisodeDanmuSegments('https://www.bilibili.com/bangumi/play/ep123'));
+  assert.equal(result.segmentList.length, 100);
+  assert.ok(globals.logBuffer.some(entry => entry.message.includes('maxLen=100, source=view.total (fallback)')));
+});
