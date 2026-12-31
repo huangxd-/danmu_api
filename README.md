@@ -399,7 +399,7 @@ search/match 软截止（Loon 版专属，固定预算不可配置）：search �
        restart: unless-stopped
    ```
 
-   **内存限制**：未配置 `DAN_ANY_MODE` 时默认使用 `lite`（不会自动后台升级 Full）。上面的 Docker 命令及 Compose 示例对默认 Lite 设置 256 MiB 的容器内存上限。按实际使用模式和负载，可调整 `DANMU_MEMORY_LIMIT`（Docker 启动参数/Compose 插值变量，不是容器内应用配置项）：
+   **内存限制**：未配置 `DAN_ANY_MODE` 时默认使用 `lite`（不会自动后台升级 Full；普通弹幕 L1 缓存仍可用，但现有 L2 持久化仅写入 Full 级产物，需要该行为时请显式选择支持 Full 的模式）。上面的 Docker 命令及 Compose 示例对默认 Lite 设置 256 MiB 的容器内存上限。按实际使用模式和负载，可调整 `DANMU_MEMORY_LIMIT`（Docker 启动参数/Compose 插值变量，不是容器内应用配置项）：
 
    | DAN_ANY_MODE | 推荐容器内存上限 |
    | --- | --- |
@@ -716,7 +716,7 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 | SSRF_CHECK_MODE | 【可选】SSRF 出站校验模式，默认 `auto`：`auto` 按部署环境自动选择策略（本地/Docker 自建环境默认对 DNS 解析结果放行标准透明代理 FakeIP 网段 `198.18.0.0/15`、`fc00::/18`、`fdfe:dcba:9876::/64` 且跳过 IP 固定，Vercel/Netlify/EdgeOne/Cloudflare/HuggingFace 等云与 Serverless 容器自动收紧为纯严格模式）；`strict` 始终严格校验 DNS（不附带默认 FakeIP 白名单）；`host-only` 保留 URL 与重定向主机校验但跳过 DNS IP 校验（适合自定义透明代理/内网分流 DNS）。另：设置 `NODE_USE_ENV_PROXY=1`（或 `true`）会读取 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY` 走环境代理，此时目标域名不再做 SSRF DNS 解析与公网 IP 固定校验（由代理解析 DNS），请确保代理本身可信，且不要把服务暴露给不可信调用方 |
 | SSRF_ALLOW_CIDRS | 【可选】SSRF DNS 解析结果额外放行的 IP/CIDR 列表（仅作用于域名 DNS 解析结果，绝不放行 URL 中的 IP 字面量；命中时跳过 IP 固定）。支持逗号/分号/换行分隔，例如：`100.64.0.0/10,198.18.0.0/15,fc00::/18`；填写 `none` 可在 `auto` 模式下关闭默认 FakeIP 放行 |
 
-> `dan-any` 的 Lite 引擎以低内存和低延迟为优先，部分平台格式可能只保留有损/默认字段；Full 引擎可能额外写入 `dan_any` 无损还原元数据或不同的默认字段。`DAN_ANY_MODE=dual` 在后台 Full 升级完成后，同一 URL 的 JSON/XML 等导出结果可能从 Lite 形态切换为 Full 形态，这是双线热升级的预期行为；需要固定产物形态时请显式使用 `lite` 或 `full`。
+> `dan-any` 的 Lite 引擎以低内存和低延迟为优先，部分平台格式可能只保留有损/默认字段；复杂 ASS/SSA 文件（例如绘图和复杂样式覆盖）可在资源充足时显式选择 `full` 以获得 Full 解析能力。Full 引擎可能额外写入 `dan_any` 无损还原元数据或不同的默认字段。`DAN_ANY_MODE=dual` 在后台 Full 升级完成后，同一 URL 的 JSON/XML 等导出结果可能从 Lite 形态切换为 Full 形态，这是双线热升级的预期行为；需要固定产物形态时请显式使用 `lite` 或 `full`。
 
 ```regex
 # EPISODE_TITLE_FILTER 默认值

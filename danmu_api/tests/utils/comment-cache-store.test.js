@@ -58,6 +58,7 @@ test('通用文件缓存 L2：仅持久化 Full 级 gzip 弹幕与格式产物�
 
   const videoUrl = 'https://v.qq.com/x/cover/filel2test/ep1.html';
   const env = {
+    DAN_ANY_MODE: 'dual', // 测试 Full 后台升级及 L2 持久化，显式选择 dual。
     LOG_LEVEL: 'error',
     RATE_LIMIT_MAX_REQUESTS: '0',
     COMMENT_CACHE_MIN_COUNT: '0',
@@ -207,6 +208,7 @@ test('Upstash Redis L2：仅持久化 Full 级 gzip+EX 缓存，跨实例命中�
 
   const videoUrl = 'https://v.qq.com/x/cover/upstashl2/ep1.html';
   const env = {
+    DAN_ANY_MODE: 'dual', // 测试 Full 后台升级及 L2 持久化，显式选择 dual。
     LOG_LEVEL: 'error',
     RATE_LIMIT_MAX_REQUESTS: '0',
     COMMENT_CACHE_MIN_COUNT: '0',
@@ -381,6 +383,7 @@ test('弹幕缓存过期后先保留，上游异常/空/低条数时回退旧弹
 
   const videoUrl = 'https://v.qq.com/x/cover/stalefallback/ep1.html';
   const env = {
+    DAN_ANY_MODE: 'dual', // 测试 Full 后台升级及 L2 持久化，显式选择 dual。
     LOG_LEVEL: 'error',
     RATE_LIMIT_MAX_REQUESTS: '0',
     COMMENT_CACHE_MIN_COUNT: '100',
