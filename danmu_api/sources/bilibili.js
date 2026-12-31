@@ -51,7 +51,28 @@ export function bvidToAid(bvid) {
     encoded = encoded * 58n + BigInt(digit);
   }
   if (encoded < markerBit || encoded >= markerBit * 2n) return undefined;
-  return Number((encoded - markerBit) ^ 23442827791579n) || undefined;
+  const aid = (encoded - markerBit) ^ 23442827791579n;
+  return aid > 0n ? aid.toString() : undefined;
+}
+
+// aid/cid 是标识符；先保留原始 JSON 中的整数，再解析其余字段。
+// 匹配完整字符串 token，避免误改标题等字符串内出现的 JSON 片段。
+function parseBilibiliVideoMetadata(raw) {
+  if (typeof raw !== 'string') return raw;
+  return JSON.parse(raw.replace(/("(?:\\.|[^"\\])*")(?:(\s*:\s*)(-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?))?/g,
+    (token, key, separator, number) => {
+      if ((key === '"aid"' || key === '"cid"') && number && /^\d+$/.test(number)) {
+        return key + separator + '"' + number + '"';
+      }
+      return token;
+    }));
+}
+
+function normalizeBilibiliId(value) {
+  if (typeof value === 'number' && !Number.isSafeInteger(value)) return undefined;
+  if (!['number', 'bigint', 'string'].includes(typeof value)) return undefined;
+  const id = String(value);
+  return /^[1-9]\d*$/.test(id) ? id : undefined;
 }
 
 // 解析 DmWebViewReply.dmSge (field 4) → DmSegConfig{ pageSize(1, ms), total(2) }
@@ -1077,26 +1098,27 @@ export default class BilibiliSource extends BaseSource {
         if (id.includes("BV")) {
           videoInfoUrl = `${api_video_info}?bvid=${path[2]}`;
         } else {
-          aid = path[2].substring(2)
+          aid = normalizeBilibiliId(path[2].substring(2));
           videoInfoUrl = `${api_video_info}?aid=${path[2].substring(2)}`;
         }
 
         const res = await httpGet(videoInfoUrl, {
+          rawData: true,
           headers: {
             "Content-Type": "application/json",
             "User-Agent": BILIBILI_WEB_USER_AGENT,
           },
         });
 
-        const data = typeof res.data === "string" ? JSON.parse(res.data) : res.data;
+        const data = parseBilibiliVideoMetadata(res.data);
         if (data.code !== 0) {
           log("error", "[bilibili] 获取普通投稿视频信息失败:", data.message);
           return null;
         }
 
         duration = data.data.pages[p - 1].duration;
-        cid = data.data.pages[p - 1].cid;
-        aid = data.data.aid || aid || bvidToAid(data.data.bvid) || bvidToAid(path[2]);
+        cid = normalizeBilibiliId(data.data.pages[p - 1].cid);
+        aid = normalizeBilibiliId(data.data.aid) || aid || bvidToAid(data.data.bvid) || bvidToAid(path[2]);
       } catch (error) {
         log("error", "[bilibili] 请求普通投稿视频信息失败:", error);
         return null;
@@ -1121,12 +1143,13 @@ export default class BilibiliSource extends BaseSource {
         // 轨道一：直连模式 (非港澳台标记)
         if (!isOversea) {
             const res = await httpGet(`${api_epid_cid}?ep_id=${epid}`, {
+               rawData: true,
                headers: { "Content-Type": "application/json", "User-Agent": "Mozilla/5.0" }
             });
-            const data = typeof res.data === "string" ? JSON.parse(res.data) : res.data;
+            const data = parseBilibiliVideoMetadata(res.data);
             if (data.code === 0 && data.result) {
                const ep = data.result.episodes.find(e => e.id == epid);
-               if (ep) { cid = ep.cid; aid = ep.aid || bvidToAid(ep.bvid); duration = ep.duration / 1000; title = ep.share_copy; success = true; }
+               if (ep) { cid = normalizeBilibiliId(ep.cid); aid = normalizeBilibiliId(ep.aid) || bvidToAid(ep.bvid); duration = ep.duration / 1000; title = ep.share_copy; success = true; }
             }
         }
 
@@ -1135,11 +1158,11 @@ export default class BilibiliSource extends BaseSource {
             // 尝试 View 接口 (必须走代理)
             try {
                 const proxyUrl = this._makeProxyUrl(`https://api.bilibili.com/pgc/view/web/season?season_id=${seasonId}`);
-                const res = await httpGet(proxyUrl, { headers: { "Cookie": globals.bilibliCookie || "", "User-Agent": "Mozilla/5.0" } });
-                const data = typeof res.data === "string" ? JSON.parse(res.data) : res.data;
+                const res = await httpGet(proxyUrl, { rawData: true, headers: { "Cookie": globals.bilibliCookie || "", "User-Agent": "Mozilla/5.0" } });
+                const data = parseBilibiliVideoMetadata(res.data);
                 if (data.code === 0 && data.result) {
                     const ep = (data.result.episodes || data.result.main_section?.episodes || []).find(e => e.id == epid);
-                    if (ep) { cid = ep.cid; aid = ep.aid || bvidToAid(ep.bvid); duration = ep.duration / 1000; title = ep.long_title; success = true; }
+                    if (ep) { cid = normalizeBilibiliId(ep.cid); aid = normalizeBilibiliId(ep.aid) || bvidToAid(ep.bvid); duration = ep.duration / 1000; title = ep.long_title; success = true; }
                 }
             } catch(e) {}
         }
@@ -1147,11 +1170,11 @@ export default class BilibiliSource extends BaseSource {
         // 尝试 Section 接口作为回退，直连不走代理，无代理时也能覆盖 Bangumi Data 补充的港澳台条目
         if (!success && seasonId) {
             try {
-                const res = await httpGet(`https://api.bilibili.com/pgc/web/season/section?season_id=${seasonId}`, { headers: { "User-Agent": "Mozilla/5.0", "Cookie": globals.bilibliCookie||"" } });
-                const data = typeof res.data === "string" ? JSON.parse(res.data) : res.data;
+                const res = await httpGet(`https://api.bilibili.com/pgc/web/season/section?season_id=${seasonId}`, { rawData: true, headers: { "User-Agent": "Mozilla/5.0", "Cookie": globals.bilibliCookie||"" } });
+                const data = parseBilibiliVideoMetadata(res.data);
                 if (data.code === 0 && data.result?.main_section?.episodes) {
                     const ep = data.result.main_section.episodes.find(e => e.id == epid);
-                    if (ep) { cid = ep.cid; aid = ep.aid || bvidToAid(ep.bvid); duration = ep.duration ? ep.duration / 1000 : 0; title = ep.long_title; success = true; }
+                    if (ep) { cid = normalizeBilibiliId(ep.cid); aid = normalizeBilibiliId(ep.aid) || bvidToAid(ep.bvid); duration = ep.duration ? ep.duration / 1000 : 0; title = ep.long_title; success = true; }
                 }
             } catch(e) {}
         }
@@ -1178,13 +1201,14 @@ export default class BilibiliSource extends BaseSource {
         log("info", `[bilibili] 获取番剧信息: season_id=${ssid}`);
 
         const res = await httpGet(ssInfoUrl, {
+          rawData: true,
           headers: {
             "Content-Type": "application/json",
             "User-Agent": BILIBILI_WEB_USER_AGENT,
           },
         });
 
-        const data = typeof res.data === "string" ? JSON.parse(res.data) : res.data;
+        const data = parseBilibiliVideoMetadata(res.data);
         if (data.code !== 0) {
           log("error", "[bilibili] 获取番剧视频信息失败:", data.message);
           return null;
@@ -1198,8 +1222,8 @@ export default class BilibiliSource extends BaseSource {
 
         // 默认获取第一集的弹幕
         const firstEpisode = data.result.episodes[0];
-        cid = firstEpisode.cid;
-        aid = firstEpisode.aid || bvidToAid(firstEpisode.bvid);
+        cid = normalizeBilibiliId(firstEpisode.cid);
+        aid = normalizeBilibiliId(firstEpisode.aid) || bvidToAid(firstEpisode.bvid);
         duration = firstEpisode.duration / 1000;
         title = firstEpisode.share_copy;
 
@@ -1217,6 +1241,7 @@ export default class BilibiliSource extends BaseSource {
 
     log("info", `[bilibili] 提取视频信息完成: cid=${cid}, aid=${aid}, duration=${duration}`);
 
+    if (!cid) return null;
     return { cid, aid, duration, title };
   }
 
