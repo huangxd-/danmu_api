@@ -1,12 +1,14 @@
 import { globals } from '../configs/globals.js';
 import { log } from './log-util.js';
 import { base64ToBytes, bytesToBase64 } from './codec-util.js';
+import { encodeCachedComments, decodeCachedComments } from './comment-cache-bundle.js';
 import {
+  getCommentCacheBudgetBytes,
   getCommentCacheEntry,
   getCommentCacheEpoch,
   getCommentStaleRetentionMs,
   getFormattedCommentCache,
-  getStaleCommentCache,
+  getStaleCommentCacheEntry,
   setCommentCache,
   setFormattedCommentCache,
 } from './cache-util.js';
@@ -18,14 +20,13 @@ const FORMAT_KEY_PREFIX = `${CACHE_KEY_PREFIX}f:`;
 const GZIP_REDIS_PREFIX = 'gz:';
 const RAW_REDIS_PREFIX = 'raw:';
 const MAX_DISK_CACHE_FILES = 200;
-const DISK_SWEEP_INTERVAL_MS = 30_000;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
 let nodeModulesPromise = null;
 let localRedisModulePromise = null;
-let lastDiskSweepAt = 0;
+let diskWrites = Promise.resolve();
 let fileSeq = 0;
 const pendingPersistenceWrites = new Set();
 const persistenceWritesByKey = new Map();
@@ -97,15 +98,19 @@ async function sha256Hex(value) {
   return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
-async function readStreamToBytes(stream) {
+async function readStreamToBytes(stream, maxBytes = Infinity) {
   const reader = stream.getReader();
   const chunks = [];
   let total = 0;
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
-    chunks.push(value);
     total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
   }
   const out = new Uint8Array(total);
   let offset = 0;
@@ -131,13 +136,14 @@ async function gzipBytes(bytes) {
 
 async function gunzipBytes(bytes) {
   const nodeMods = await getNodeModules();
+  const maxBytes = getCommentCacheBudgetBytes();
   if (nodeMods) {
-    const buf = await nodeMods.gunzipAsync(bytes);
+    const buf = await nodeMods.gunzipAsync(bytes, { maxOutputLength: maxBytes });
     return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
   }
   if (typeof DecompressionStream === 'function') {
     const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
-    return readStreamToBytes(stream);
+    return readStreamToBytes(stream, maxBytes);
   }
   return null;
 }
@@ -149,6 +155,7 @@ function isGzipMagic(bytes) {
 async function encodePayload(obj) {
   const json = JSON.stringify(obj);
   const rawBytes = textEncoder.encode(json);
+  if (rawBytes.byteLength > getCommentCacheBudgetBytes()) return null;
   try {
     const compressed = await gzipBytes(rawBytes);
     if (compressed && compressed.byteLength < rawBytes.byteLength) {
@@ -254,8 +261,17 @@ async function readDiskFile(fileName) {
   if (!nodeMods || !dir) return null;
   const target = nodeMods.path.join(dir, fileName);
   try {
-    const buf = await nodeMods.fs.readFile(target);
-    return decodeDiskPayload(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength));
+    const file = await nodeMods.fs.open(target, 'r');
+    try {
+      const info = await file.stat();
+      if (info.size > getCommentCacheBudgetBytes()) return null;
+      const buf = await file.readFile();
+      const payload = await decodeDiskPayload(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength));
+      if (payload && isTimestampWithinRetention(payload.ts)) await file.utimes(new Date(), info.mtime).catch(() => {});
+      return payload;
+    } finally {
+      await file.close();
+    }
   } catch (error) {
     if (error?.code !== 'ENOENT') {
       log('warn', `[cache] 读取磁盘弹幕缓存失败 (${fileName}): ${error.message}`);
@@ -264,10 +280,8 @@ async function readDiskFile(fileName) {
   }
 }
 
-async function sweepDiskCacheIfNeeded(dir, nodeMods) {
+async function sweepDiskCache(dir, nodeMods) {
   const now = Date.now();
-  if (now - lastDiskSweepAt < DISK_SWEEP_INTERVAL_MS) return;
-  lastDiskSweepAt = now;
   const commentRetentionMs = Math.max(60_000, getCommentStaleRetentionMs() || ((Number(globals.commentCacheMinutes) || 3) * 60_000));
   const formatTtlMs = Math.max(60_000, (Number(globals.commentCacheMinutes) || 3) * 60_000);
   try {
@@ -282,22 +296,28 @@ async function sweepDiskCacheIfNeeded(dir, nodeMods) {
         if (now - st.mtimeMs > expiryMs) {
           await nodeMods.fs.unlink(fullPath).catch(() => {});
         } else {
-          stats.push({ fullPath, mtimeMs: st.mtimeMs });
+          stats.push({ fullPath, lastUsed: Math.max(st.atimeMs, st.mtimeMs), size: st.size });
         }
       } catch {}
     }
-    if (stats.length > MAX_DISK_CACHE_FILES) {
-      stats.sort((a, b) => a.mtimeMs - b.mtimeMs);
-      const excess = stats.length - MAX_DISK_CACHE_FILES;
-      for (let i = 0; i < excess; i++) {
-        await nodeMods.fs.unlink(stats[i].fullPath).catch(() => {});
-      }
+    stats.sort((a, b) => a.lastUsed - b.lastUsed);
+    let bytes = stats.reduce((sum, entry) => sum + entry.size, 0);
+    const budget = getCommentCacheBudgetBytes();
+    for (let i = 0; i < stats.length && (stats.length - i > MAX_DISK_CACHE_FILES || bytes > budget); i++) {
+      await nodeMods.fs.unlink(stats[i].fullPath).catch(() => {});
+      bytes -= stats[i].size;
     }
   } catch {}
 }
 
-async function writeDiskFile(fileName, bytes) {
-  if (!canUseDiskCommentCache()) return false;
+function writeDiskFile(fileName, bytes) {
+  const write = diskWrites.then(() => writeDiskFileAndEvict(fileName, bytes));
+  diskWrites = write.catch(() => {});
+  return write;
+}
+
+async function writeDiskFileAndEvict(fileName, bytes) {
+  if (!canUseDiskCommentCache() || bytes.byteLength > getCommentCacheBudgetBytes()) return false;
   const nodeMods = await getNodeModules();
   const dir = await getDiskCacheDir();
   if (!nodeMods || !dir) return false;
@@ -311,7 +331,7 @@ async function writeDiskFile(fileName, bytes) {
     } finally {
       await nodeMods.fs.unlink(tmp).catch(() => {});
     }
-    await sweepDiskCacheIfNeeded(dir, nodeMods);
+    await sweepDiskCache(dir, nodeMods);
     return true;
   } catch (error) {
     log('warn', `[cache] 写入磁盘弹幕缓存失败 (${fileName}): ${error.message}`);
@@ -365,7 +385,9 @@ async function writeLayeredPayload(redisKey, diskFileName, payload, { ttlSeconds
   if (!useLocalRedis && !useDisk && !useUpstash) return false;
 
   if ((expectedEpoch !== undefined && expectedEpoch !== getCommentCacheEpoch()) || !stillCurrent()) return false;
-  const { diskBytes, redisValue } = await encodePayload(payload);
+  const encoded = await encodePayload(payload);
+  if (!encoded) return false;
+  const { diskBytes, redisValue } = encoded;
   if ((expectedEpoch !== undefined && expectedEpoch !== getCommentCacheEpoch()) || !stillCurrent()) return false;
   const tasks = [];
 
@@ -408,24 +430,35 @@ export async function readPersistedCommentCacheState(cacheKey, { allowStale = fa
   if (!canUseLocalRedisCommentCache() && !canUseDiskCommentCache() && !canUseUpstashCommentCache()) return null;
   const hash = await sha256Hex(cacheKey);
   const minCount = Math.max(0, globals.commentCacheMinCount || 0);
+  const decoded = new WeakMap();
   let selected = null;
   for (const tier of ['full', 'lite']) {
     const keys = tierKeys(COMMENT_KEY_PREFIX, 'c', hash, tier);
     const hit = await readLayeredPayload(keys.redisKey, keys.diskFileName, {
       allowStale,
-      matches: payload => payloadTier(payload) === tier && Array.isArray(payload.comments)
-        && payload.comments.length > 0 && (!isTimestampFresh(payload.ts) || payload.comments.length >= minCount),
+      matches: payload => {
+        if (payloadTier(payload) !== tier || !isTimestampWithinRetention(payload.ts)) return false;
+        if (tier === 'lite' && selected?.fresh) {
+          // A forced refresh may supersede Full; a background Full upgrade of that refresh wins the tie.
+          const full = selected.payload;
+          if (payload.replacesRevision === undefined || payload.ts < full.ts
+            || (payload.ts === full.ts && payload.replacesRevision !== (full.revision ?? null))) return false;
+        }
+        const comments = Array.isArray(payload.comments) ? payload.comments
+          : payload.v === 2 && typeof payload.bundle === 'string' ? decodeCachedComments(payload.bundle, payload.legacy) : null;
+        if (!comments?.length || (isTimestampFresh(payload.ts) && comments.length < minCount)) return false;
+        decoded.set(payload, comments);
+        return true;
+      },
     });
     if (!hit) continue;
-    if (hit.fresh) {
+    if (hit.fresh || (!selected?.fresh && (!selected || hit.payload.ts > selected.payload.ts))) {
       selected = { ...hit, ...keys, tier };
-      break;
     }
-    if (!selected || hit.payload.ts > selected.payload.ts) selected = { ...hit, ...keys, tier };
   }
   if (cacheEpoch !== getCommentCacheEpoch() || !selected) return null;
   const hit = selected;
-  const comments = hit.payload.comments;
+  const comments = decoded.get(hit.payload);
   // Preserve the timestamp and revision when promoting a remote entry to L1/L2.
   // A remote backfill must never write a Lite payload to the Full namespace.
   if (hit.fresh && hit.source === 'upstash' && (canUseDiskCommentCache() || canUseLocalRedisCommentCache())) {
@@ -438,8 +471,9 @@ export async function readPersistedCommentCacheState(cacheKey, { allowStale = fa
             || (current.timestamp === hit.payload.ts && (current.revision ?? null) === (hit.payload.revision ?? null)));
       };
       if (!canPromote()) return;
-      const { diskBytes, redisValue } = await encodePayload(hit.payload);
-      if (!canPromote()) return;
+      const encoded = await encodePayload(hit.payload);
+      if (!encoded || !canPromote()) return;
+      const { diskBytes, redisValue } = encoded;
       const tasks = [];
       if (canUseDiskCommentCache()) tasks.push(writeDiskFile(hit.diskFileName, diskBytes));
       if (canUseLocalRedisCommentCache()) {
@@ -451,22 +485,30 @@ export async function readPersistedCommentCacheState(cacheKey, { allowStale = fa
 
   log('info', `[cache] L2 (${hit.source}) 命中${hit.fresh ? hit.tier : '过期兜底'}弹幕缓存: "${cacheKey}" (${comments.length} 条)`);
   return { comments, fresh: hit.fresh, source: hit.source, tier: hit.tier,
-    timestamp: hit.payload.ts, revision: hit.payload.revision ?? null };
+    timestamp: hit.payload.ts, revision: hit.payload.revision ?? null, videoDuration: hit.payload.videoDuration };
 }
 
 export async function writePersistedCommentCache(cacheKey, comments, {
-  expectedEpoch = getCommentCacheEpoch(), tier = 'full', revision, timestamp = Date.now(), expectedGeneration,
+  expectedEpoch = getCommentCacheEpoch(), tier = 'full', revision, timestamp = Date.now(), expectedGeneration, videoDuration, replacesRevision,
 } = {}) {
   if (!isCommentCachePersistEnabled() || !cacheKey || !Array.isArray(comments) || comments.length === 0) return false;
   if (expectedEpoch !== getCommentCacheEpoch()) return false;
   const hash = await sha256Hex(cacheKey);
   const keys = tierKeys(COMMENT_KEY_PREFIX, 'c', hash, tier);
-  return trackPersistenceWrite(keys.redisKey, () => writeLayeredPayload(
-    keys.redisKey, keys.diskFileName,
-    { v: 1, ts: timestamp, tier, revision, comments },
-    { ttlSecondsOverride: getStaleRetentionSeconds(), expectedEpoch,
-      stillCurrent: () => expectedGeneration === undefined || getCommentCacheEntry(cacheKey)?.generation === expectedGeneration },
-  ));
+  return trackPersistenceWrite(keys.redisKey, () => {
+    const stillCurrent = () => expectedGeneration === undefined || getCommentCacheEntry(cacheKey)?.generation === expectedGeneration;
+    if (expectedEpoch !== getCommentCacheEpoch() || !stillCurrent()) return false;
+    const metadata = { ts: timestamp, tier, revision, videoDuration, replacesRevision };
+    let payload = { v: 1, ...metadata, comments };
+    try {
+      const cached = encodeCachedComments(comments);
+      if (cached) payload = { v: 2, ...metadata, bundle: bytesToBase64(cached.bundle), legacy: cached.legacy };
+    } catch (error) {
+      log('warn', `[cache] V3 缓存编码失败，保留原始弹幕: ${error?.message || error}`);
+    }
+    return writeLayeredPayload(keys.redisKey, keys.diskFileName, payload,
+      { ttlSecondsOverride: getStaleRetentionSeconds(), expectedEpoch, stillCurrent });
+  });
 }
 
 function serializeConvertedResult(converted) {
@@ -556,24 +598,25 @@ export async function getCommentCacheStateWithL2(cacheKey) {
   const cacheEpoch = getCommentCacheEpoch();
   const requireFull = globals.danAnyMode === 'full';
   const l1 = getCommentCacheEntry(cacheKey);
-  if (l1 && (l1.tier === 'full' || !requireFull)) return { comments: l1.comments, staleComments: null };
-  const l1Stale = getStaleCommentCache(cacheKey);
+  if (l1 && (l1.tier === 'full' || !requireFull)) return { comments: l1.comments, staleComments: null, videoDuration: l1.videoDuration, revision: l1.revision };
+  const l1Stale = getStaleCommentCacheEntry(cacheKey);
   const l2 = await readPersistedCommentCacheState(cacheKey, { allowStale: true });
   if (cacheEpoch !== getCommentCacheEpoch()) return { comments: null, staleComments: null };
   // An in-flight request may have populated L1 while L2 was being read.
   const current = getCommentCacheEntry(cacheKey);
   if (current && current !== l1 && (current.tier === 'full' || !requireFull)) {
-    return { comments: current.comments, staleComments: null };
+    return { comments: current.comments, staleComments: null, videoDuration: current.videoDuration, revision: current.revision };
   }
   if (l2) {
     if (l2.fresh && (l2.tier === 'full' || !requireFull)) {
       setCommentCache(cacheKey, l2.comments, { tier: l2.tier, revision: l2.revision,
-        timestamp: l2.timestamp, expectedEpoch: cacheEpoch });
-      return { comments: l2.comments, staleComments: null };
+        timestamp: l2.timestamp, expectedEpoch: cacheEpoch, videoDuration: l2.videoDuration });
+      return { comments: l2.comments, staleComments: null, videoDuration: l2.videoDuration, revision: l2.revision };
     }
-    return { comments: null, staleComments: l1Stale || l2.comments };
   }
-  return { comments: null, staleComments: l1Stale };
+  const stale = l1Stale && (!l2 || l1Stale.timestamp >= l2.timestamp) ? l1Stale : l2;
+  return { comments: null, staleComments: stale?.comments ?? null, videoDuration: stale?.videoDuration, revision: stale?.revision,
+    expired: Boolean(stale && !isTimestampFresh(stale.timestamp)) };
 }
 
 export async function getCommentCacheWithL2(cacheKey) {

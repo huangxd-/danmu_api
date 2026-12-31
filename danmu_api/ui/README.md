@@ -87,7 +87,8 @@ UI 系统需要通过在 URL 中添加 TOKEN 来访问，以确保安全性：
 - 弹幕列表：支持全部/滚动/顶部/底部过滤，显示颜色和类型标签，首次加载及每次加载更多500条
 - 导出功能：支持导出JSON和XML格式弹幕文件
 - 时长处理：优先请求 `/api/v2/comment/:commentId?format=json&duration=true` 返回的 `videoDuration`，没有真实时长时再回退到尾部裁剪算法
-- dan-any 统计加载：Node / Docker / Hugging Face（Node 服务）且浏览器资源可用时，单集 JSON 请求使用 `statsbundle=inline` 同时附带 Base64 编码的 `danuni.v3.bundle`，不重复请求上游、不改变缓存策略；浏览器 Worker 优先 WASM Full，失败回退 Lite JS 或主线程。原有 `statsbundle=true` 独立二进制接口保持兼容。其他云部署（Vercel/Netlify/EdgeOne/Cloudflare）及 Loon/Surge/Forward 等插件暂时隐藏详细统计区块，保留普通统计和热力图；云静态资产路由将在分别验证后单独启用。红果合集分片仅保留热力图。
+- 强制刷新缓存：单集详情按钮跳过有效弹幕缓存、重新向源请求；如果刷新失败，仍可保留已有弹幕。普通打开不触发强制刷新。
+- dan-any 统计加载：Node / Docker / Hugging Face（Node 服务）在普通弹幕列表显示后用 `statsbundle=cached` 读取缓存中的二进制 DanUni V3，只转换缓存数据，不再次请求上游；缓存不可用时保留原热力图。浏览器 Worker 优先 WASM Full，失败回退 Lite JS 或主线程。`statsbundle=true` 和 `statsbundle=inline` 保持兼容。其他云部署、插件以及红果合集不展示详细统计。
 - 本地资源：`npm start` 会构建统计资源；直接运行 `node danmu_api/server.js` 时，先执行 `npm run build-dan-any-web`
 - 视图导航优化：搜索结果/剧集详情/弹幕详情逐级切换，带返回按钮和加载动画
 

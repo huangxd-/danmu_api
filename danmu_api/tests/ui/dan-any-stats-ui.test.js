@@ -19,7 +19,8 @@ function extractFunction(source, name) {
 test('弹幕详情注入 dan-any 统计桥接脚本与统计容器', () => {
     assert.match(HTML_TEMPLATE, /<!-- DAN_ANY_WEB_SCRIPT -->/);
     assert.match(apitestJsContent, /dan-any-stats-bridge|loadDanAnyAnalyticsForTest/);
-    assert.match(apitestJsContent, /statsbundle=inline/);
+    assert.match(apitestJsContent, /statsbundle=cached/);
+    assert.doesNotMatch(apitestJsContent, /statsbundle=inline/);
     assert.match(apitestJsContent, /id="danmu-analytics"/);
     assert.match(apitestJsContent, /renderDanAnyAnalytics/);
     assert.doesNotMatch(apitestJsContent, /高能时刻|彩色占比/);
@@ -160,8 +161,13 @@ test('未验证的云与插件部署不注入统计脚本', async () => {
 });
 
 test('缺少统计运行时时不会注入统计容器或再次请求弹幕', () => {
-    assert.match(apitestJsContent, /supportsDetailedStats && data\.statsBundle/);
+    const view = extractFunction(apitestJsContent, 'fetchDanmuForTest');
+    assert.match(view, /supportsDetailedStats = .*Boolean\(window\.danAnyStatsRuntime\)/);
+    assert.match(view, /forceRefresh \? '&refresh_cache=1' : ''/);
+    assert.match(view, /onclick="refreshDanmuForTest\(\)"/);
+    assert.match(view, /renderDanmuList\(\);[\s\S]*if \(supportsDetailedStats && cacheRevision\) \{\s*void loadDanAnyAnalyticsForTest/);
     const source = extractFunction(apitestJsContent, 'loadDanAnyAnalyticsForTest');
-    assert.doesNotMatch(source, /fetch\(/);
-    assert.match(source, /if \(!runtime \|\| !statsBundle\) return/);
+    assert.match(source, /if \(!runtime\) return/);
+    assert.match(source, /statsbundle=cached/);
+    assert.match(source, /response\.arrayBuffer\(\)/);
 });

@@ -501,6 +501,12 @@ test('双线格式导出：首次 XML 走轻量极速输出，后台同步升级
   assert.match(assText, /腾讯双线格式测试/);
 
   const assKey = buildFormatCacheKey('ass', Globals.envs);
+  assert.equal(getFormattedCommentCache(cacheKey, assKey), null, '未预热的格式第一次请求只转换');
+  const repeatedAss = await handleRequestWithTrace(
+    new MockRequest(`${urlPrefix}/api/v2/comment?url=${encodeURIComponent(videoUrl)}&format=ass`),
+    env, 'node', 'fmt-dual-ip',
+  );
+  assert.match(await repeatedAss.text(), /腾讯双线格式测试/);
   assert.equal(getFormattedCommentCache(cacheKey, assKey)?.tier, 'lite');
 
   await waitForPendingDanAnyUpgrades();

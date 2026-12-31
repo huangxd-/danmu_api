@@ -100,6 +100,7 @@ let danmuTestState = {
     displayedCount: 0,
     pageSize: 500,
     currentEpisodeId: null,
+    currentMatchSource: '',
     currentTitle: '',
     currentDuration: 0,
     currentCollectionEpisodeCount: 0,
@@ -1551,7 +1552,14 @@ async function fetchHongguoCollectionDanmu(episodeId, resultArea, requestId) {
     };
 }
 
-async function fetchDanmuForTest(episodeId, title, source, traceBase, sourceUrl, collectionEpisodeCount) {
+function refreshDanmuForTest() {
+    const state = danmuTestState;
+    if (state.currentEpisodeId == null || state.currentCollectionEpisodeCount > 1) return;
+    void fetchDanmuForTest(state.currentEpisodeId, state.currentTitle, state.currentMatchSource,
+        null, state.currentSourceUrl, state.currentCollectionEpisodeCount, true);
+}
+
+async function fetchDanmuForTest(episodeId, title, source, traceBase, sourceUrl, collectionEpisodeCount, forceRefresh = false) {
     const normalizedCollectionCount = Math.max(0, Number(collectionEpisodeCount) || 0);
     if (normalizedCollectionCount > 1) {
         const confirmed = await customConfirm(
@@ -1576,6 +1584,7 @@ async function fetchDanmuForTest(episodeId, title, source, traceBase, sourceUrl,
         danmuTestState.currentCallTrace = requestTrace;
     }
     danmuTestState.currentEpisodeId = episodeId;
+    danmuTestState.currentMatchSource = source;
     danmuTestState.currentTitle = title;
     danmuTestState.currentDuration = 0;
     danmuTestState.currentCollectionEpisodeCount = normalizedCollectionCount;
@@ -1597,12 +1606,13 @@ async function fetchDanmuForTest(episodeId, title, source, traceBase, sourceUrl,
     const startTime = performance.now();
     try {
         const supportsDetailedStats = normalizedCollectionCount <= 1 && Boolean(window.danAnyStatsRuntime);
-        const commentUrl = '/api/v2/comment/' + episodeId + '?format=json&duration=true' +
-            (supportsDetailedStats ? '&statsbundle=inline' : '');
+        const commentUrl = '/api/v2/comment/' + episodeId + '?format=json&duration=true' + (forceRefresh ? '&refresh_cache=1' : '');
+        let cacheRevision;
         const data = normalizedCollectionCount > 1
             ? await fetchHongguoCollectionDanmu(episodeId, resultArea, requestId)
-            : await fetch(buildApiUrl(commentUrl)).then(resp => {
+            : await fetch(buildApiUrl(commentUrl), forceRefresh ? { cache: 'no-store' } : undefined).then(resp => {
                 if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                cacheRevision = resp.headers.get('x-danmu-cache-revision');
                 return resp.json();
             });
         const requestParams = normalizedCollectionCount > 1
@@ -1648,6 +1658,7 @@ async function fetchDanmuForTest(episodeId, title, source, traceBase, sourceUrl,
             toolbarHtml += backBtnHtml('返回列表', 'backToEpisodeList()');
         }
         toolbarHtml += '<div class="danmu-export-btns">' +
+                (normalizedCollectionCount <= 1 ? '<button type="button" class="btn btn-sm" onclick="refreshDanmuForTest()">强制刷新缓存</button>' : '') +
                 '<select id="danmu-export-format" class="danmu-export-select" aria-label="导出格式">' +
                     '<optgroup label="通用格式">' +
                         '<option value="json">通用 JSON</option>' +
@@ -1666,7 +1677,7 @@ async function fetchDanmuForTest(episodeId, title, source, traceBase, sourceUrl,
             '<div class="danmu-stats" id="danmu-stats"></div>' +
             renderDanmuCallTrace(requestTrace) +
             '<div class="danmu-heatmap-container"><h3 class="danmu-section-title">弹幕热力图</h3><div class="danmu-heatmap" id="danmu-heatmap"></div></div>' +
-            (supportsDetailedStats && data.statsBundle
+            (supportsDetailedStats && cacheRevision
                 ? '<div class="danmu-analytics" id="danmu-analytics"><div class="danmu-analytics-status">正在加载 dan-any 统计…</div></div>'
                 : '') +
             '<div class="danmu-list-area"><h3 class="danmu-section-title">弹幕列表</h3>' +
@@ -1687,8 +1698,8 @@ async function fetchDanmuForTest(episodeId, title, source, traceBase, sourceUrl,
         renderDanmuHeatmap(data.comments, durationSeconds);
         renderDanmuList();
         if (!isCurrentDanmuRequest(requestId)) return;
-        if (supportsDetailedStats && data.statsBundle) {
-            void loadDanAnyAnalyticsForTest(data.statsBundle, requestId, durationSeconds);
+        if (supportsDetailedStats && cacheRevision) {
+            void loadDanAnyAnalyticsForTest(episodeId, cacheRevision, requestId, durationSeconds);
         }
 
         setTimeout(() => resultArea.scrollIntoView({ behavior: 'smooth', block: 'start' }), 10);
@@ -1905,16 +1916,25 @@ function renderDanAnyAnalytics(reports, engine) {
         '</div>';
 }
 
-async function loadDanAnyAnalyticsForTest(statsBundle, requestId, durationSeconds) {
+async function loadDanAnyAnalyticsForTest(episodeId, cacheRevision, requestId, durationSeconds) {
     if (!isCurrentDanmuRequest(requestId)) return;
     const runtime = window.danAnyStatsRuntime;
-    if (!runtime || !statsBundle) return;
+    if (!runtime) return;
     const maxTime = durationSeconds > 0 ? Math.round(durationSeconds * 1000) : undefined;
     const controller = new AbortController();
     danmuTestState.analyticsRequest = controller;
     try {
+        const statsUrl = '/api/v2/comment/' + episodeId + '?format=json&statsbundle=cached&statsrevision=' + encodeURIComponent(cacheRevision);
+        const response = await fetch(buildApiUrl(statsUrl), { signal: controller.signal });
+        if (response.status === 404) {
+            if (isCurrentDanmuRequest(requestId)) document.getElementById('danmu-analytics')?.remove();
+            return;
+        }
+        if (!response.ok || !response.headers.get('content-type')?.startsWith('application/octet-stream')) {
+            throw new Error('未取得弹幕统计数据');
+        }
         runtime.warmUpDanAnyWeb();
-        const bundleBytes = Uint8Array.from(atob(statsBundle), char => char.charCodeAt(0));
+        const bundleBytes = new Uint8Array(await response.arrayBuffer());
         if (!isCurrentDanmuRequest(requestId)) return;
         const { engine, reports } = await runtime.computeDanAnyStats(bundleBytes, {
             videoDurationMs: maxTime,

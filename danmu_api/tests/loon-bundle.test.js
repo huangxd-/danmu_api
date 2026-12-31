@@ -184,7 +184,7 @@ test('Loon bundle: ping, token, UI and search-to-comment flow', async () => {
   assert.equal(requests.filter(path => path === '/api/v2/comment/900101').length, 1);
   const l2 = [...store.entries()].filter(([key]) => key.startsWith('danmu-loon:eph:comment-cache:'))
     .map(([, value]) => JSON.parse(value));
-  const raw = l2.find(value => Array.isArray(value.comments));
+  const raw = l2.find(value => value.v === 2 && typeof value.bundle === 'string');
   assert.equal(raw?.tier, 'lite');
   assert.ok(raw?.revision);
   assert.ok(l2.some(value => value.converted && value.tier === 'lite' && value.revision === raw.revision));

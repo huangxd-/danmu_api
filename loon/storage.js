@@ -120,7 +120,12 @@ export function getEphemeral(key) {
     writeEphemeralIndex(index);
     return null;
   }
-  return readRaw(`eph:${key}`);
+  const value = readRaw(`eph:${key}`);
+  if (value !== null) {
+    meta.at = Date.now();
+    writeEphemeralIndex(index);
+  }
+  return value;
 }
 
 export function setEphemeral(key, value, ttlSeconds) {
@@ -132,7 +137,7 @@ export function setEphemeral(key, value, ttlSeconds) {
   const index = readEphemeralIndex();
   pruneEphemeralIndex(index);
 
-  // 总量/条数超限时按写入时间淘汰最旧条目（当前键除外）
+  // 总量/条数超限时淘汰最近最少访问的条目（当前键除外）
   const entries = Object.entries(index)
     .filter(([k]) => k !== key)
     .sort((a, b) => (a[1].at || 0) - (b[1].at || 0));

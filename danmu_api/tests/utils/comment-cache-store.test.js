@@ -5,6 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
+import { decodeCachedComments } from '../../utils/comment-cache-bundle.js';
 import { createHash } from 'node:crypto';
 import { Globals } from '../../configs/globals.js';
 import { handleRequestWithTrace } from '../../worker.js';
@@ -94,7 +95,7 @@ test('显式 dual 通用文件缓存 L2：仅持久化 Full 级 gzip 弹幕与�
   await waitForPendingDanAnyUpgrades();
 
   const filesAfterUpgrade = (await fs.readdir(cacheSubDir)).filter(f => f.endsWith('.gz'));
-  assert.equal(filesAfterUpgrade.length, 2, '应落盘 1 份全量弹幕 + 1 份全量 XML 格式缓存');
+  assert.equal(filesAfterUpgrade.length, 4, '应落盘 Full 原始缓存及 V3、JSON、XML 预热结果');
 
   // 校验落盘文件确实经过 gzip 压缩（0x1f 0x8b）
   for (const name of filesAfterUpgrade) {
@@ -223,6 +224,7 @@ test('显式 dual Upstash Redis L2：仅持久化 Full 级 gzip+EX 缓存，跨�
     RATE_LIMIT_MAX_REQUESTS: '0',
     COMMENT_CACHE_MIN_COUNT: '0',
     COMMENT_CACHE_MINUTES: '4',
+    COMMENT_CACHE_PREWARM_FORMATS: 'ass',
     LOCAL_CACHE_ENABLED: 'false',
     UPSTASH_REDIS_REST_URL: redisUrl,
     UPSTASH_REDIS_REST_TOKEN: 'test-token',
@@ -248,7 +250,7 @@ test('显式 dual Upstash Redis L2：仅持久化 Full 级 gzip+EX 缓存，跨�
   await waitForPendingDanAnyUpgrades();
 
   const danmuEntriesAfter = [...store.entries()].filter(([k]) => k.startsWith('danmu:v1:'));
-  assert.equal(danmuEntriesAfter.length, 2, 'Full 完成后应写入 1 条弹幕键 + 1 条 ASS 格式键');
+  assert.equal(danmuEntriesAfter.length, 3, 'Full 完成后应写入弹幕、V3 与配置为预热的 ASS');
   for (const [key, entry] of danmuEntriesAfter) {
     assert.ok(key.startsWith('danmu:v1:'), key);
     if (key.startsWith('danmu:v1:c:')) {
@@ -301,7 +303,7 @@ test('显式 dual Upstash Redis L2：仅持久化 Full 级 gzip+EX 缓存，跨�
   assert.equal(fetchCount, 2);
   assert.equal(getCommentCacheEntry(cacheKey).tier, 'lite');
   assert.equal(getFormattedCommentCache(cacheKey, assKey).tier, 'lite');
-  assert.equal([...store.keys()].filter(k => k.startsWith('danmu:v1:') && k.endsWith('-lite')).length, 2);
+  assert.equal([...store.keys()].filter(k => k.startsWith('danmu:v1:') && k.endsWith('-lite')).length, 3);
   Globals.commentCache = new Map();
   await tierRequest('lite');
   assert.equal(fetchCount, 2, 'Lite 冷启动无需重抓');
@@ -405,6 +407,8 @@ test('弹幕缓存过期后先保留，上游异常/空/低条数时回退旧弹
 
   let mode = 'initial';
   let fetches = 0;
+  let resumeRefresh;
+  const refreshGate = new Promise(resolve => { resumeRefresh = resolve; });
   context.mock.method(TencentSource.prototype, 'getEpisodeDanmu', async () => {
     fetches += 1;
     if (mode === 'initial') {
@@ -417,6 +421,7 @@ test('弹幕缓存过期后先保留，上游异常/空/低条数时回退旧弹
       }));
     }
     if (mode === 'error') {
+      await refreshGate;
       throw new Error('upstream timeout');
     }
     if (mode === 'low') {
@@ -437,6 +442,7 @@ test('弹幕缓存过期后先保留，上游异常/空/低条数时回退旧弹
     }));
   });
 
+  context.mock.method(TencentSource.prototype, 'getEpisodeDanmuSegments', async () => ({ duration: 90, segmentList: [] }));
   const videoUrl = 'https://v.qq.com/x/cover/stalefallback/ep1.html';
   const env = {
     DAN_ANY_MODE: 'dual', // 测试 Full 后台升级及 L2 持久化，显式选择 dual。
@@ -465,27 +471,34 @@ test('弹幕缓存过期后先保留，上游异常/空/低条数时回退旧弹
   const entry = Globals.commentCache.get(cacheKey);
   const expiredTs = Date.now() - 10 * 60_000;
   entry.timestamp = expiredTs;
+  entry.videoDuration = 90;
   const cacheSubDir = path.join(tempDir, '.cache', 'comment-cache');
   const { gzipSync, gunzipSync } = await import('node:zlib');
   for (const name of (await fs.readdir(cacheSubDir)).filter(f => f.startsWith('c-') && f.endsWith('.gz'))) {
     const filePath = path.join(cacheSubDir, name);
     const decoded = JSON.parse(gunzipSync(await fs.readFile(filePath)).toString('utf8'));
     decoded.ts = expiredTs;
+    decoded.videoDuration = 90;
     await fs.writeFile(filePath, gzipSync(Buffer.from(JSON.stringify(decoded))));
   }
   mode = 'error';
 
-  const resErr = await handleRequestWithTrace(
-    new MockRequest(`${urlPrefix}/api/v2/comment?url=${encodeURIComponent(videoUrl)}&format=json`),
-    env,
-    'node',
-    'stale-ip',
-  );
-  const bodyErr = await resErr.json();
-  assert.equal(resErr.status, 200);
-  assert.equal(fetches, 2);
-  assert.equal(bodyErr.comments.length, 120);
-  assert.match(bodyErr.comments[0].m, /旧版可靠弹幕/);
+  try {
+    const responses = await Promise.all([1, 2].map(() => handleRequestWithTrace(
+      new MockRequest(`${urlPrefix}/api/v2/comment?url=${encodeURIComponent(videoUrl)}&format=json&duration=true`), env, 'node', 'stale-ip',
+    )));
+    for (const response of responses) {
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.equal(body.count, 120);
+      assert.equal(body.videoDuration, 90);
+      assert.match(body.comments[0].m, /旧版可靠弹幕/);
+    }
+  } finally {
+    resumeRefresh();
+  }
+  await waitForPendingDanAnyUpgrades();
+  assert.equal(fetches, 2, '先返回旧快照，并发命中只触发一次刷新');
 
   // 3. 上游仅返回 1 条（低于 COMMENT_CACHE_MIN_COUNT=100）时也回退旧弹幕，且不覆盖旧快照
   mode = 'low';
@@ -496,6 +509,7 @@ test('弹幕缓存过期后先保留，上游异常/空/低条数时回退旧弹
     'stale-ip',
   );
   const bodyLow = await resLow.json();
+  await waitForPendingDanAnyUpgrades();
   assert.equal(fetches, 3);
   assert.equal(bodyLow.comments.length, 120);
   assert.match(bodyLow.comments[0].m, /旧版可靠弹幕/);
@@ -509,10 +523,9 @@ test('弹幕缓存过期后先保留，上游异常/空/低条数时回退旧弹
     'stale-ip',
   );
   const bodyFresh = await resFresh.json();
-  assert.equal(fetches, 4);
-  assert.equal(bodyFresh.comments.length, 130);
-  assert.match(bodyFresh.comments[0].m, /全新刷新弹幕/);
+  assert.equal(bodyFresh.comments.length, 120, '刷新成功前仍返回旧数据');
   await waitForPendingDanAnyUpgrades();
+  assert.equal(fetches, 4);
 
   // 后续请求命中新缓存，不再触发上游请求
   const resHit = await handleRequestWithTrace(
@@ -623,7 +636,7 @@ test('Lite/auto 文件 L2 重启复用，显式 Full 重抓且 Full 在 Lite 模
   assert.equal(getFormattedCommentCache(key, 'xml').tier, 'lite');
   const cacheDir = path.join(tempDir, '.cache', 'comment-cache');
   const liteFiles = (await fs.readdir(cacheDir)).filter(f => f.endsWith('.gz'));
-  assert.equal(liteFiles.length, 2);
+  assert.equal(liteFiles.length, 4);
   for (const file of liteFiles) {
     const payload = JSON.parse(gunzipSync(await fs.readFile(path.join(cacheDir, file))));
     assert.equal(payload.tier, 'lite');
@@ -805,5 +818,6 @@ test('同 tier L2 写入按物理 key 排队，较旧 generation 不会迟到覆
   const stored = store.get(liteKey);
   const result = JSON.parse(stored.startsWith('gz:') ? gunzipSync(Buffer.from(stored.slice(3), 'base64')) : stored.slice(4));
   assert.equal(result.revision, 'new');
-  assert.deepEqual(result.comments, newComments);
+  assert.equal(result.v, 2);
+  assert.deepEqual(decodeCachedComments(Buffer.from(result.bundle, 'base64'), result.legacy), newComments);
 });

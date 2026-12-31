@@ -527,7 +527,10 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
     const includeDuration = durationParam === 'true' || durationParam === '1';
     const statsBundle = url.searchParams.get('statsbundle');
     const isStatsJson = !segmentFlag && (!queryFormat || queryFormat.toLowerCase() === 'json');
-    const commentFormat = isStatsJson && ['true', '1'].includes(statsBundle)
+    const cacheOnly = isStatsJson && statsBundle === 'cached';
+    const forceRefresh = !segmentFlag && !cacheOnly && url.searchParams.get('refresh_cache') === '1';
+    const requestedRevision = cacheOnly ? url.searchParams.get('statsrevision') : null;
+    const commentFormat = isStatsJson && ['true', '1', 'cached'].includes(statsBundle)
       ? 'danuni.v3.bundle'
       : isStatsJson && statsBundle === 'inline' && ['node', 'huggingface'].includes(deployPlatform)
         ? 'json+statsbundle'
@@ -542,8 +545,9 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
     if (videoUrl) {
       // 先检查缓存（含 L2 持久化弹幕缓存）
       const cacheKey = resolveCommentCacheKey(videoUrl);
-      const cacheState = { ...(await getCommentCacheStateWithL2(cacheKey)), cacheKey };
-      if (cacheState.comments !== null) {
+      const cacheState = { ...(await getCommentCacheStateWithL2(cacheKey)), cacheKey, cacheOnly, requestedRevision, forceRefresh,
+        canRefresh: () => !isRateLimited(clientIp) };
+      if (!forceRefresh && (cacheOnly || cacheState.comments !== null || (!segmentFlag && cacheState.expired))) {
         log("info", `[system] [Rate Limit] Cache hit for URL: ${videoUrl}, skipping rate limit check`);
         return getCommentByUrl(videoUrl, commentFormat, segmentFlag, includeDuration, cacheState);
       }
@@ -576,12 +580,15 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
     if (urlForComment) {
       // 检查弹幕缓存（含 L2 持久化弹幕缓存） - 缓存命中时直接返回，不计入限流
       const cacheKey = resolveCommentCacheKey(urlForComment, globals.envs?.danmuOffset);
-      cacheState = { ...(await getCommentCacheStateWithL2(cacheKey)), cacheKey };
-      if (cacheState.comments !== null) {
+      cacheState = { ...(await getCommentCacheStateWithL2(cacheKey)), cacheKey, cacheOnly, requestedRevision, forceRefresh,
+        canRefresh: () => !isRateLimited(clientIp) };
+      if (!forceRefresh && (cacheOnly || cacheState.comments !== null || (!segmentFlag && cacheState.expired))) {
         log("info", `[system] [Rate Limit] Cache hit for URL: ${urlForComment}, skipping rate limit check`);
         return getComment(path, commentFormat, segmentFlag, clientIp, includeDuration, false, cacheState);
       }
     }
+
+    if (cacheOnly) return jsonResponse({ success: false, count: 0, comments: [] }, 404);
 
     // 缓存未命中，执行限流检查
     if (isRateLimited(clientIp)) {

@@ -62,10 +62,18 @@ test('statsbundle 复用 V3 导出，不影响普通 JSON 或分片响应', asyn
     assert.equal(fromInline[1].colorRgb, 16711680);
     const idBinary = await byId('format=json&statsbundle=true');
     assert.equal(idBinary.headers.get('content-type'), 'application/octet-stream');
-    assert.equal((await byId('format=json').then(r => r.json())).statsBundle, undefined);
+    const idJson = await byId('format=json');
+    assert.equal((await idJson.json()).statsBundle, undefined);
     const idSegments = await byId('format=json&segmentflag=1&statsbundle=inline');
     assert.equal((await idSegments.json()).statsBundle, undefined);
-
+    const revision = idJson.headers.get('x-danmu-cache-revision');
+    assert.ok(revision);
+    const localRead = t.mock.method(getSourceByKey('local'), 'getComments', async () => {
+        assert.fail('缓存专用统计不应再次读取本地弹幕');
+    });
+    const cached = await byId(`statsbundle=cached&statsrevision=${revision}`);
+    assert.equal(cached.headers.get('content-type'), 'application/octet-stream');
+    assert.equal(localRead.mock.callCount(), 0);
 });
 
 test('Vercel 和 Netlify 始终以二进制返回统计 Bundle', async (t) => {
@@ -99,7 +107,7 @@ test('未缓存的小弹幕 commentId 仅抓取一次，inline Bundle 与 JSON �
     const env = {
         SOURCE_ORDER: 'tencent', DAN_ANY_MODE: 'lite', LOG_LEVEL: 'error',
         COMMENT_CACHE_MIN_COUNT: '100', COMMENT_CACHE_MINUTES: '0', RATE_LIMIT_MAX_REQUESTS: '0',
-        DANMU_LIMIT: '0', GROUP_MINUTE: '0',
+        DANMU_LIMIT: '0', GROUP_MINUTE: '0', COMMENT_CACHE_PERSIST: 'false',
     };
     Globals.init(env);
     Globals.animes = [];
@@ -113,7 +121,7 @@ test('未缓存的小弹幕 commentId 仅抓取一次，inline Bundle 与 JSON �
             return { duration: 90, segmentList: [] };
         }
         fullFetches++;
-        return [{ p: '1,1,16777215', m: '单次抓取' }];
+        return [{ p: '1,1,16777215', m: `抓取 ${fullFetches}` }];
     });
     const request = new Request('http://localhost/api/v2/comment/930002?format=json&duration=true&statsbundle=inline');
     const response = await handleRequest(request, env, 'node', '127.0.0.1');
@@ -126,4 +134,35 @@ test('未缓存的小弹幕 commentId 仅抓取一次，inline Bundle 与 JSON �
     const lite = createLiteClient().use(danuniV3BundleComponent);
     const records = lite.import(Buffer.from(payload.statsBundle, 'base64'), danuniV3BundleComponent.find(entry => entry.kind === 'adapter').id);
     assert.equal(records[0].text, payload.comments[0].m);
+
+    const cachedRequest = new Request('http://localhost/api/v2/comment/930002?statsbundle=cached');
+    const miss = await handleRequest(cachedRequest, env, 'node', '127.0.0.1');
+    assert.equal(miss.status, 404);
+    assert.equal(fullFetches, 1, '缓存专用接口不得补抓缺失的上游数据');
+
+    const caching = { ...env, COMMENT_CACHE_MINUTES: '3' };
+    const json = await handleRequest(new Request('http://localhost/api/v2/comment/930002?format=json'), caching, 'node', '127.0.0.1');
+    assert.equal((await json.json()).count, 1);
+    const revision = json.headers.get('x-danmu-cache-revision');
+    assert.ok(revision);
+    const hit = await handleRequest(new Request(`${cachedRequest.url}&statsrevision=${revision}`), caching, 'node', '127.0.0.1');
+    assert.equal(hit.status, 200);
+    const mismatch = await handleRequest(new Request(`${cachedRequest.url}&statsrevision=other`), caching, 'node', '127.0.0.1');
+    assert.equal(mismatch.status, 404);
+    assert.equal(hit.headers.get('content-type'), 'application/octet-stream');
+    assert.equal(fullFetches, 2, '低于最少缓存条数的本次快照仍可用于统计');
+
+    const regularCache = { ...caching, COMMENT_CACHE_MIN_COUNT: '0' };
+    const base = 'http://localhost/api/v2/comment/930002?format=json';
+    const get = suffix => handleRequest(new Request(base + suffix), regularCache, 'node', '127.0.0.1');
+    const before = await get('');
+    const beforeRevision = before.headers.get('x-danmu-cache-revision');
+    assert.equal((await before.json()).comments[0].m, '抓取 3');
+    assert.equal((await (await get('')).json()).comments[0].m, '抓取 3');
+    const refreshed = await get('&refresh_cache=1');
+    assert.notEqual(refreshed.headers.get('x-danmu-cache-revision'), beforeRevision);
+    assert.equal((await refreshed.json()).comments[0].m, '抓取 4');
+    assert.equal((await (await get('')).json()).comments[0].m, '抓取 4');
+    assert.equal((await get(`&statsbundle=cached&refresh_cache=1&statsrevision=${beforeRevision}`)).status, 404);
+    assert.equal(fullFetches, 4);
 });

@@ -205,7 +205,7 @@ export async function getLocalRedisEphemeral(key, { timeoutMs = 1000 } = {}) {
 
 export async function setLocalRedisEphemeral(key, value, expirySeconds, { maxBytes = 8 * 1024 * 1024, timeoutMs = 5000 } = {}) {
   if (!globals.localRedisUrl) return false;
-  if (typeof value !== 'string' || !value || value.length > maxBytes) return false;
+  if (typeof value !== 'string' || !value || Buffer.byteLength(value) > maxBytes) return false;
   const ttl = Math.max(60, Math.trunc(Number(expirySeconds) || 0));
   try {
     if (!(await checkLocalRedisConnection())) {

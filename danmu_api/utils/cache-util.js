@@ -453,6 +453,52 @@ const MAX_STALE_COMMENT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const MIN_STALE_COMMENT_RETENTION_MS = 24 * 60 * 60 * 1000;
 const MAX_STALE_COMMENT_ENTRIES = 200;
 const staleCommentFallbackMap = new Map();
+let commentCacheAccess = 0;
+
+export function getCommentCacheBudgetBytes() {
+    return (Number(globals.commentCacheMaxMb) || 64) * 1024 * 1024;
+}
+
+function estimateCommentCacheBytes(value) {
+    if (value instanceof Uint8Array) return value.byteLength;
+    if (typeof value === 'string') return value.length * 2;
+    return (JSON.stringify(value)?.length || 0) * 2;
+}
+
+function touchCommentCache(map, key, entry) {
+    entry.lastUsed = ++commentCacheAccess;
+    map.delete(key);
+    map.set(key, entry);
+}
+
+function trimCommentCache() {
+    for (const [key, entry] of staleCommentFallbackMap) {
+        if (!isCommentEntryStaleRetainable(entry)) staleCommentFallbackMap.delete(key);
+    }
+    const maps = [globals.commentCache, staleCommentFallbackMap];
+    let size = 0;
+    for (const map of maps) {
+        for (const entry of map.values()) {
+            entry.cacheBytes ??= estimateCommentCacheBytes(entry.comments);
+            size += entry.cacheBytes;
+        }
+    }
+    const limit = getCommentCacheBudgetBytes();
+    while (size > limit || maps[0].size > 500 || maps[1].size > MAX_STALE_COMMENT_ENTRIES) {
+        const first = maps.map(map => {
+            let leastUsed;
+            for (const entry of map) {
+                if (!leastUsed || (entry[1].lastUsed ?? 0) < (leastUsed[1].lastUsed ?? 0)) leastUsed = entry;
+            }
+            return leastUsed;
+        });
+        const index = maps[0].size > 500 ? 0 : maps[1].size > MAX_STALE_COMMENT_ENTRIES ? 1
+            : !first[0] || (first[1] && (first[1][1].lastUsed ?? 0) < (first[0][1].lastUsed ?? 0)) ? 1 : 0;
+        const [key, entry] = first[index];
+        size -= entry.cacheBytes;
+        maps[index].delete(key);
+    }
+}
 
 export function getCommentStaleRetentionMs() {
     const ttlMs = Math.max(0, Number(globals.commentCacheMinutes) || 0) * 60_000;
@@ -469,15 +515,7 @@ function isCommentEntryStaleRetainable(entry) {
 
 function rememberStaleCommentEntry(videoUrl, entry) {
     if (!videoUrl || !isCommentEntryStaleRetainable(entry)) return;
-    staleCommentFallbackMap.delete(videoUrl);
-    staleCommentFallbackMap.set(videoUrl, {
-        comments: entry.comments,
-        timestamp: entry.timestamp,
-    });
-    if (staleCommentFallbackMap.size > MAX_STALE_COMMENT_ENTRIES) {
-        const oldestKey = staleCommentFallbackMap.keys().next().value;
-        staleCommentFallbackMap.delete(oldestKey);
-    }
+    staleCommentFallbackMap.set(videoUrl, entry);
 }
 
 export function getCommentCacheEpoch() {
@@ -493,7 +531,7 @@ export function clearCommentCache() {
 
 // 检查弹幕缓存是否有效（未过期）
 export function isCommentCacheValid(videoUrl) {
-    if (!globals.commentCache.has(videoUrl)) {
+    if (!(globals.commentCacheMinutes > 0) || !globals.commentCache.has(videoUrl)) {
         return false;
     }
 
@@ -502,7 +540,9 @@ export function isCommentCacheValid(videoUrl) {
     const minCount = Math.max(0, globals.commentCacheMinCount || 0);
 
     if (minCount > 0 && commentCount < minCount) {
+        rememberStaleCommentEntry(videoUrl, cached);
         globals.commentCache.delete(videoUrl);
+        trimCommentCache();
         log("info", `[cache] Comment cache for "${videoUrl}" has only ${commentCount} comments (minimum ${minCount}), refreshing`);
         return false;
     }
@@ -514,6 +554,7 @@ export function isCommentCacheValid(videoUrl) {
         // 过期条目移出主缓存（保持原有删除语义），同时暂存至兜底池供刷新失败时回退
         rememberStaleCommentEntry(videoUrl, cached);
         globals.commentCache.delete(videoUrl);
+        trimCommentCache();
         log("info", `[cache] Comment cache for "${videoUrl}" expired after ${cacheAgeMinutes.toFixed(2)} minutes`);
         return false;
     }
@@ -521,18 +562,20 @@ export function isCommentCacheValid(videoUrl) {
     return true;
 }
 
-export function getStaleCommentCache(videoUrl) {
-    if (globals.commentCache.has(videoUrl)) {
-        const cached = globals.commentCache.get(videoUrl);
-        if (isCommentEntryStaleRetainable(cached)) return cached.comments;
-    }
+export function getStaleCommentCacheEntry(videoUrl) {
+    const cached = globals.commentCache.get(videoUrl);
+    if (isCommentEntryStaleRetainable(cached)) return cached;
     const stale = staleCommentFallbackMap.get(videoUrl);
-    if (!stale) return null;
     if (!isCommentEntryStaleRetainable(stale)) {
         staleCommentFallbackMap.delete(videoUrl);
         return null;
     }
-    return stale.comments;
+    touchCommentCache(staleCommentFallbackMap, videoUrl, stale);
+    return stale;
+}
+
+export function getStaleCommentCache(videoUrl) {
+    return getStaleCommentCacheEntry(videoUrl)?.comments ?? null;
 }
 
 export function getCommentCacheEntry(videoUrl) {
@@ -542,6 +585,7 @@ export function getCommentCacheEntry(videoUrl) {
     const entry = globals.commentCache.get(videoUrl);
     if (!entry.tier) entry.tier = 'full';
     if (!(entry.formatted instanceof Map)) entry.formatted = new Map();
+    touchCommentCache(globals.commentCache, videoUrl, entry);
     return entry;
 }
 
@@ -549,7 +593,9 @@ export function getCommentCacheEntry(videoUrl) {
 export function getCommentCache(videoUrl) {
     if (isCommentCacheValid(videoUrl)) {
         log("info", `[cache] Using comment cache for "${videoUrl}"`);
-        return globals.commentCache.get(videoUrl).comments;
+        const entry = globals.commentCache.get(videoUrl);
+        touchCommentCache(globals.commentCache, videoUrl, entry);
+        return entry.comments;
     }
     return null;
 }
@@ -560,6 +606,7 @@ function newCommentRevision() {
 
 // 设置弹幕缓存
 export function setCommentCache(videoUrl, comments, options = {}) {
+    if (!(globals.commentCacheMinutes > 0)) return null;
     if (options.expectedEpoch !== undefined && options.expectedEpoch !== commentCacheEpoch) return null;
     // 写入前先清理主缓存中的过期条目（过期条目自动转入兜底池）
     const now = Date.now();
@@ -573,25 +620,27 @@ export function setCommentCache(videoUrl, comments, options = {}) {
 
     const tier = options.tier === 'lite' ? 'lite' : 'full';
     const existing = globals.commentCache.get(videoUrl);
+    if (options.replaceRevision !== undefined && existing && existing.revision !== options.replaceRevision) return null;
     // A late Lite result cannot displace a still-valid Full result.
-    if (existing?.tier !== 'lite' && existing && tier === 'lite' && isCommentCacheValid(videoUrl)) return null;
+    if (options.replaceRevision === undefined && existing?.tier !== 'lite' && existing && tier === 'lite' && isCommentCacheValid(videoUrl)) return null;
+    const cacheBytes = estimateCommentCacheBytes(comments);
+    if (cacheBytes > getCommentCacheBudgetBytes()) return null;
+    const formatHits = existing?.formatHits ?? staleCommentFallbackMap.get(videoUrl)?.formatHits;
     staleCommentFallbackMap.delete(videoUrl);
     const generation = ++commentCacheGeneration;
-    globals.commentCache.set(videoUrl, {
-        comments: comments,
+    touchCommentCache(globals.commentCache, videoUrl, {
+        comments,
         timestamp: options.timestamp ?? now,
+        videoDuration: options.videoDuration,
         tier,
         revision: options.revision === undefined ? newCommentRevision() : options.revision,
+        replacesRevision: options.replaceRevision,
         generation,
         formatted: new Map(),
+        formatHits: formatHits ?? new Map(),
+        cacheBytes,
     });
-
-    // TTL 清理后仍未降回上限，则按插入顺序移除最早条目作为安全兜底
-    if (globals.commentCache.size > 500) {
-        const oldestKey = globals.commentCache.keys().next().value;
-        globals.commentCache.delete(oldestKey);
-        log("info", `[cache] commentCache TTL清理后仍达上限，已移除最早条目: ${oldestKey}`);
-    }
+    trimCommentCache();
 
     log("info", `[cache] Cached comments for "${videoUrl}" (${comments.length} comments, tier=${tier})`);
     return generation;
@@ -612,14 +661,20 @@ export function upgradeCommentCache(videoUrl, comments, options = {}) {
     }
 
     const nextGeneration = ++commentCacheGeneration;
-    globals.commentCache.set(videoUrl, {
+    const cacheBytes = estimateCommentCacheBytes(comments);
+    if (cacheBytes > getCommentCacheBudgetBytes()) return null;
+    touchCommentCache(globals.commentCache, videoUrl, {
         comments,
-        timestamp: Date.now(),
+        timestamp: existing.timestamp,
+        videoDuration: existing.videoDuration,
         tier: 'full',
         revision: newCommentRevision(),
         generation: nextGeneration,
         formatted: new Map(),
+        formatHits: existing.formatHits ?? new Map(),
+        cacheBytes,
     });
+    trimCommentCache();
     log("info", `[cache] Upgraded comment cache for "${videoUrl}" from ${existing.tier || 'lite'} to full (${comments.length} comments)`);
     return nextGeneration;
 }
@@ -630,6 +685,8 @@ export function getFormattedCommentCache(videoUrl, formatKey) {
     if (!entry) return null;
     const cached = entry.formatted.get(formatKey);
     if (!cached) return null;
+    entry.formatted.delete(formatKey);
+    entry.formatted.set(formatKey, cached);
     return {
         result: cached.result,
         tier: cached.tier,
@@ -651,12 +708,37 @@ export function setFormattedCommentCache(videoUrl, formatKey, result, options = 
     const current = entry.formatted.get(formatKey);
     if (current?.tier === 'full' && tier === 'lite') return false;
 
-    if (!entry.formatted.has(formatKey) && entry.formatted.size >= MAX_FORMATTED_CACHE_ENTRIES) {
-        const oldestFormat = entry.formatted.keys().next().value;
-        entry.formatted.delete(oldestFormat);
-    }
-    entry.formatted.set(formatKey, { result, tier });
+    const bytes = estimateCommentCacheBytes(result.data);
+    const baseBytes = entry.cacheBytes ?? estimateCommentCacheBytes(entry.comments);
+    const nextBytes = baseBytes - (current?.bytes ?? 0) + bytes;
+    const oldestFormat = !current && entry.formatted.size >= MAX_FORMATTED_CACHE_ENTRIES
+        ? entry.formatted.keys().next().value : null;
+    const evictedBytes = oldestFormat === null ? 0 : entry.formatted.get(oldestFormat)?.bytes ?? 0;
+    if (nextBytes - evictedBytes > getCommentCacheBudgetBytes()) return false;
+    if (oldestFormat !== null) entry.formatted.delete(oldestFormat);
+    entry.formatted.delete(formatKey);
+    entry.formatted.set(formatKey, { result, tier, bytes });
+    entry.cacheBytes = nextBytes - evictedBytes;
+    touchCommentCache(globals.commentCache, videoUrl, entry);
+    trimCommentCache();
     return true;
+}
+
+export function getPrewarmedCommentFormats() {
+    return ['danuni.v3.bundle', ...new Set(String(globals.commentCachePrewarmFormats ?? 'json,xml')
+        .split(',').map(format => format.trim().toLowerCase()).filter(format => format && !['none', 'danuni.v3.bundle'].includes(format)))]
+        .slice(0, MAX_FORMATTED_CACHE_ENTRIES);
+}
+
+export function trackCommentFormatRequest(entry, format) {
+    if (format.length > 64 || !/^[a-z0-9._-]+$/.test(format)) return false;
+    if (getPrewarmedCommentFormats().includes(format)) return true;
+    entry.formatHits ??= new Map();
+    const count = (entry.formatHits.get(format) ?? 0) + 1;
+    entry.formatHits.delete(format);
+    entry.formatHits.set(format, Math.min(count, 2));
+    if (entry.formatHits.size > 32) entry.formatHits.delete(entry.formatHits.keys().next().value);
+    return count >= 2;
 }
 
 // 清理计数器时也要保留仍被索引或详情引用的 ID 上界。

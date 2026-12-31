@@ -1,15 +1,16 @@
 // Loon 版 comment-cache-store：构建时替换 danmu_api/utils/comment-cache-store.js。
 // 二级弹幕缓存落 $persistentStore 临时存储（storage.js ephemeral，
-// 总 1.5M 字符 / 40 条上限、按旧淘汰）；无 gzip，单条超 700K 字符不缓存，
+// 总 1.5M 字符 / 40 条上限、按最近访问淘汰）；无 gzip，单条超 700K 字符不缓存，
 // 大弹幕结果宁可每次现抓也不挤爆存储（与 danmu-lite 同一取舍）。
 import { globals } from '../danmu_api/configs/globals.js';
 import { log } from '../danmu_api/utils/log-util.js';
 import {
-  getCommentCache, getFormattedCommentCache, getStaleCommentCache,
+  getFormattedCommentCache, getStaleCommentCacheEntry,
   getCommentCacheEntry, getCommentCacheEpoch, getCommentStaleRetentionMs,
   setCommentCache, setFormattedCommentCache,
 } from '../danmu_api/utils/cache-util.js';
 import { sha256, bytesToBase64, base64ToBytes } from '../danmu_api/utils/codec-util.js';
+import { encodeCachedComments, decodeCachedComments } from '../danmu_api/utils/comment-cache-bundle.js';
 import { getEphemeral, setEphemeral, deleteEphemeralByPrefix } from './storage.js';
 
 const COMMENT_PREFIX = 'comment-cache:c:';
@@ -55,23 +56,29 @@ export async function readPersistedCommentCacheState(cacheKey, { allowStale = fa
   const epoch = getCommentCacheEpoch();
   if (!isEnabled() || !cacheKey || ttlSeconds() <= 0) return null;
   const hit = readPayload(COMMENT_PREFIX + hashKey(cacheKey));
-  if (epoch !== getCommentCacheEpoch() || !hit || !Array.isArray(hit.comments)) return null;
+  if (epoch !== getCommentCacheEpoch() || !hit) return null;
   const fresh = isFresh(hit.ts);
-  if (!fresh && !allowStale) return null;
+  if (!fresh && (!allowStale || !Number.isFinite(hit.ts) || Date.now() - hit.ts > getCommentStaleRetentionMs())) return null;
+  const comments = Array.isArray(hit.comments) ? hit.comments
+    : hit.v === 2 && typeof hit.bundle === 'string' ? decodeCachedComments(hit.bundle, hit.legacy) : null;
   const minCount = Math.max(0, globals.commentCacheMinCount || 0);
-  if (hit.comments.length === 0 || (fresh && minCount > 0 && hit.comments.length < minCount)) return null;
-  log('info', `[cache] L2 (loon) 命中${fresh ? 'lite' : '过期兜底'}弹幕缓存: "${cacheKey}" (${hit.comments.length} 条)`);
-  return { comments: hit.comments, fresh, source: 'loon', tier: 'lite', revision: hit.revision ?? null, timestamp: hit.ts };
+  if (!comments?.length || (fresh && minCount > 0 && comments.length < minCount)) return null;
+  log('info', `[cache] L2 (loon) 命中${fresh ? 'lite' : '过期兜底'}弹幕缓存: "${cacheKey}" (${comments.length} 条)`);
+  return { comments, fresh, source: 'loon', tier: 'lite', revision: hit.revision ?? null, timestamp: hit.ts, videoDuration: hit.videoDuration };
 }
 
-export async function writePersistedCommentCache(cacheKey, comments, { expectedEpoch = getCommentCacheEpoch(), revision, timestamp = Date.now(), expectedGeneration } = {}) {
+export async function writePersistedCommentCache(cacheKey, comments, { expectedEpoch = getCommentCacheEpoch(), revision, timestamp = Date.now(), expectedGeneration, videoDuration } = {}) {
   if (!isEnabled() || !cacheKey || !Array.isArray(comments) || comments.length === 0) return false;
   if (expectedEpoch !== getCommentCacheEpoch() || (expectedGeneration !== undefined && getCommentCacheEntry(cacheKey)?.generation !== expectedGeneration)) return false;
-  return writePayload(
-    COMMENT_PREFIX + hashKey(cacheKey),
-    { v: 1, ts: timestamp, tier: 'lite', revision, comments },
-    retentionSeconds(),
-  );
+  const key = COMMENT_PREFIX + hashKey(cacheKey);
+  const meta = { ts: timestamp, tier: 'lite', revision, videoDuration };
+  try {
+    const cached = encodeCachedComments(comments);
+    if (cached && writePayload(key, { ...meta, v: 2, bundle: bytesToBase64(cached.bundle), legacy: cached.legacy }, retentionSeconds())) return true;
+  } catch (error) {
+    log('warn', `[cache] V3 缓存编码失败，保留原始弹幕: ${error?.message || error}`);
+  }
+  return writePayload(key, { ...meta, v: 1, comments }, retentionSeconds());
 }
 
 function serializeConverted(converted) {
@@ -124,18 +131,20 @@ export async function writePersistedFormattedCache(cacheKey, formatCacheKey, con
 
 export async function getCommentCacheStateWithL2(cacheKey) {
   const epoch = getCommentCacheEpoch();
-  const l1Fresh = getCommentCache(cacheKey);
-  if (l1Fresh !== null) return { comments: l1Fresh, staleComments: null };
-  const l1Stale = getStaleCommentCache(cacheKey);
+  const l1Fresh = getCommentCacheEntry(cacheKey);
+  if (l1Fresh) return { comments: l1Fresh.comments, staleComments: null, revision: l1Fresh.revision, videoDuration: l1Fresh.videoDuration };
+  const l1Stale = getStaleCommentCacheEntry(cacheKey);
   const l2 = await readPersistedCommentCacheState(cacheKey, { allowStale: true });
-  if (l2) {
-    if (l2.fresh) {
-      setCommentCache(cacheKey, l2.comments, { tier: 'lite', expectedEpoch: epoch, revision: l2.revision, timestamp: l2.timestamp });
-      return { comments: l2.comments, staleComments: null };
-    }
-    return { comments: null, staleComments: l1Stale || l2.comments };
+  if (epoch !== getCommentCacheEpoch()) return { comments: null, staleComments: null };
+  const current = getCommentCacheEntry(cacheKey);
+  if (current) return { comments: current.comments, staleComments: null, revision: current.revision, videoDuration: current.videoDuration };
+  if (l2?.fresh) {
+    setCommentCache(cacheKey, l2.comments, { tier: 'lite', expectedEpoch: epoch, revision: l2.revision, timestamp: l2.timestamp, videoDuration: l2.videoDuration });
+    return { comments: l2.comments, staleComments: null, revision: l2.revision, videoDuration: l2.videoDuration };
   }
-  return { comments: null, staleComments: l1Stale };
+  const stale = l1Stale && (!l2 || l1Stale.timestamp >= l2.timestamp) ? l1Stale : l2;
+  return { comments: null, staleComments: stale?.comments ?? null, revision: stale?.revision,
+    videoDuration: stale?.videoDuration, expired: Boolean(stale && !isFresh(stale.timestamp)) };
 }
 
 export async function getCommentCacheWithL2(cacheKey) {

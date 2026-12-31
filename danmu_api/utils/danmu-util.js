@@ -6,6 +6,7 @@ import { simplized, traditionalized } from './zh-util.js';
 import {
   canFitDanAnyFullTask,
   convertDanAny,
+  danAnyFormats,
   resolveEffectiveDanAnyMode,
   scheduleDanAnyBackgroundTask,
   shouldAllowBackgroundFullUpgrade,
@@ -17,7 +18,11 @@ import {
   buildFormatCacheKey,
   getCommentCacheEntry,
   getCommentCacheEpoch,
+  getFormattedCommentCache,
+  getPrewarmedCommentFormats,
+  getStaleCommentCacheEntry,
   setFormattedCommentCache,
+  trackCommentFormatRequest,
 } from './cache-util.js';
 import {
   getFormattedCommentCacheWithL2,
@@ -250,6 +255,13 @@ function buildConvertedResponse(converted, fallbackData) {
   if (converted?.type === 'ass') return new Response(converted.data, {
     headers: { 'Content-Type': 'text/x-ssa; charset=utf-8', 'Access-Control-Allow-Origin': '*' }
   });
+  if (converted?.type === 'json-comments') {
+    const { comments, ...meta } = fallbackData;
+    const prefix = JSON.stringify(meta).slice(0, -1);
+    return new Response(`${prefix}${prefix.length > 1 ? ',' : ''}"comments":${converted.data}}`, {
+      headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
+    });
+  }
   if (converted?.type === 'json') return jsonResponse(converted.data);
   if (converted?.type === 'xml') return xmlResponse(converted.data);
   if (converted?.type === 'text') return new Response(converted.data, {
@@ -261,6 +273,9 @@ function buildConvertedResponse(converted, fallbackData) {
 
 
 async function convertFormatPayload(danmuData, format, envs, mode) {
+  if (format === 'json' && Array.isArray(danmuData?.comments)) {
+    return { converted: { type: 'json-comments', data: JSON.stringify(danmuData.comments) }, tier: mode };
+  }
   try {
     const converted = await convertDanAny(danmuData, format, envs, { mode });
     if (converted) return { converted, tier: mode === 'full' ? 'full' : 'lite' };
@@ -296,6 +311,34 @@ function scheduleFormattedCacheUpgrade(cacheKey, formatKey, format, comments, en
   }, { estimatedCommentCount: comments.length });
 }
 
+const cacheableFormats = new Set(['json', 'xml', 'ass', ...danAnyFormats]);
+
+export function prewarmCommentFormats(cacheKey, entry, expectedEpoch, mode = entry.tier) {
+  if (resolveWatermarkConfig(globals.envs).enabled) return;
+  const envs = { ...globals.envs };
+  const persistLite = globals.danAnyMode !== 'dual';
+  const formats = [...new Set([...getPrewarmedCommentFormats(), ...[...(entry.formatHits ?? [])]
+    .filter(([, count]) => count >= 2).map(([format]) => format)])].filter(format => cacheableFormats.has(format)).slice(0, 8);
+  scheduleDanAnyBackgroundTask(`prewarm:${cacheKey}:${entry.generation}`, async () => {
+    for (const format of formats) {
+      if (getCommentCacheEpoch() !== expectedEpoch || getCommentCacheEntry(cacheKey)?.generation !== entry.generation) return;
+      const key = buildFormatCacheKey(format, envs);
+      if (getFormattedCommentCache(cacheKey, key)) continue;
+      try {
+        const { converted, tier } = await convertFormatPayload({ comments: entry.comments }, format, envs, mode);
+        if (!converted || !setFormattedCommentCache(cacheKey, key, converted, {
+          tier, expectedGeneration: entry.generation, expectedEpoch,
+        })) continue;
+        if (tier === 'full' || persistLite) {
+          await writePersistedFormattedCache(cacheKey, key, converted, { tier, revision: entry.revision, expectedEpoch });
+        }
+      } catch (error) {
+        log('warn', `[cache] 格式预热失败 (${format}): ${error?.message || error}`);
+      }
+    }
+  }, mode === 'full' ? { estimatedCommentCount: entry.comments.length } : {});
+}
+
 function handleFormatConversionError(format, error, watermarkedData) {
   if (format === 'xml') {
     log("error", `[system] [danmu] Failed to convert to XML: ${error?.message || error}`);
@@ -309,8 +352,17 @@ function handleFormatConversionError(format, error, watermarkedData) {
   return jsonResponse(watermarkedData);
 }
 
-// 根据格式参数返回弹幕数据
 export async function formatDanmuResponse(danmuData, queryFormat, context = {}) {
+  const response = await formatDanmuPayload(danmuData, queryFormat, context);
+  if (context.cacheKey && response.ok && (queryFormat || globals.danmuOutputFormat).toLowerCase() === 'json') {
+    const entry = globals.commentCache.get(context.cacheKey) ?? getStaleCommentCacheEntry(context.cacheKey);
+    const revision = context.cacheRevision ?? (entry?.comments === danmuData.comments ? entry.revision : null);
+    if (typeof revision === 'string' && /^[\w.-]{1,128}$/.test(revision)) response.headers.set('X-Danmu-Cache-Revision', revision);
+  }
+  return response;
+}
+
+async function formatDanmuPayload(danmuData, queryFormat, context) {
   const cacheEpoch = context.cacheEpoch ?? getCommentCacheEpoch();
   // 确定最终使用的格式：查询参数 > 环境变量 > 默认值
   let format = queryFormat || globals.danmuOutputFormat;
@@ -320,7 +372,6 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
 
   log("info", `[system] [danmu] [format] Using format: ${format}`);
 
-  if (format === 'json') return jsonResponse(watermarkedData);
   if (format === 'json+statsbundle') {
     // The optional dashboard bundle is derived from this exact response, without another
     // upstream request or changing the user's cache policy. Conversion failure must not
@@ -329,7 +380,7 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
     try {
       const engine = resolveEffectiveDanAnyMode(globals.danAnyMode);
       const mode = context.danAnyMode || (engine === 'full' ? 'full' : 'lite');
-      const bundle = await convertFormatPayload(watermarkedData, 'danuni.v3.bundle', globals.envs, mode);
+      const { converted: bundle } = await convertFormatPayload(watermarkedData, 'danuni.v3.bundle', globals.envs, mode);
       if (bundle?.type === 'binary') {
         return jsonResponse({ ...watermarkedData, statsBundle: Buffer.from(bundle.data).toString('base64') });
       }
@@ -351,7 +402,14 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
     const formatCacheKey = buildFormatCacheKey(format, globals.envs);
     const entry = getCommentCacheEntry(cacheKey);
     const matchingEntry = entry?.comments === watermarkedData.comments ? entry : null;
-    const cached = matchingEntry
+    const stale = context.stale ? getStaleCommentCacheEntry(cacheKey) : null;
+    if (stale?.comments === watermarkedData.comments) {
+      const saved = stale.formatted?.get(formatCacheKey);
+      if (saved) return buildConvertedResponse(saved.result, watermarkedData);
+    }
+    if (format === 'json' && !matchingEntry) return jsonResponse(watermarkedData);
+    const popular = matchingEntry && cacheableFormats.has(format) && trackCommentFormatRequest(matchingEntry, format);
+    const cached = matchingEntry && cacheableFormats.has(format)
       ? await getFormattedCommentCacheWithL2(cacheKey, formatCacheKey, { requireFull: engineSetting === 'full' })
       : null;
     if (cached && getCommentCacheEntry(cacheKey)?.generation === matchingEntry.generation) {
@@ -383,7 +441,7 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
 
     if (converted) {
       const entry = matchingEntry;
-      if (entry) {
+      if (entry && popular) {
         const stored = setFormattedCommentCache(cacheKey, formatCacheKey, converted, {
           tier: formatTier,
           expectedGeneration: entry.generation,
@@ -412,6 +470,7 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
     return buildConvertedResponse(converted, watermarkedData);
   }
 
+  if (format === 'json') return jsonResponse(watermarkedData);
   const engineSetting = resolveEffectiveDanAnyMode(globals.danAnyMode);
   const mode = context.danAnyMode || (engineSetting === 'lite' ? 'lite' : engineSetting === 'full' ? 'full' : (cacheKey ? 'lite' : 'full'));
   let converted;

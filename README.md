@@ -672,9 +672,11 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 | DANMU_PUSH_URL    | 【可选】弹幕推送地址，示例 `http://127.0.0.1:9978/action?do=refresh&type=danmaku&path=`       |
 | LOCAL_CACHE_ENABLED    | 【可选】Node/Docker 通用文件缓存开关，默认为 `true`，需已有 `.cache` 目录；设置 `false` 后不读取或写入通用文件缓存，包括收藏与定时计划；已配置 Upstash 时仍可持久化。不影响本地弹幕文件、Bangumi Data、内存缓存或 Redis。运行中开启时保存当前内存，不自动导入旧文件。       |
 | SEARCH_CACHE_MINUTES    | 【可选】搜索结果缓存时间（分钟），默认为`3`，避免短期内重复的不必要API请求，同时保证获取最新的结果列表，可根据需要调整：Vercel/Cloudflare建议`1-5`分钟，Docker可设置`5-30`分钟，设置为`0`表示不缓存       |
-| COMMENT_CACHE_MINUTES    | 【可选】弹幕缓存时间（分钟），默认为`3`，弹幕数据的缓存时间，独立于搜索结果缓存，设置为`0`表示不缓存       |
-| COMMENT_CACHE_MIN_COUNT    | 【可选】弹幕缓存最少条数，默认为`100`。低于该条数时重新获取；若旧缓存比新结果更多，则请求失败或结果不足时回退旧缓存。设置为`0`可关闭条数下限       |
-| COMMENT_CACHE_PERSIST    | 【可选】弹幕与 `dan-any` 全量格式二级持久化开关，默认为`true`。开启后在已启用 Redis 或 `.cache` 通用文件缓存时将全量结果 Gzip 压缩持久化，跨重启与多实例复用       |
+| COMMENT_CACHE_MINUTES    | 【可选】弹幕缓存新鲜期（分钟），默认 `3`；过期但尚在保留窗口内的非空缓存先返回旧数据，再合并并发刷新。设置 `0` 停用缓存 |
+| COMMENT_CACHE_PREWARM_FORMATS | 【可选】与 DanUni V3 一起预热的输出格式，逗号分隔，默认 `json,xml`，填写 `none` 仅预热 V3。未列出的格式按同一资源第 2 次请求晋升；首次只转换，不缓存转换结果或重抓弹幕 |
+| COMMENT_CACHE_MAX_MB | 【可选】弹幕缓存容量（MiB），默认 `64`。进程内与本地文件各自按最近最少使用（LRU）淘汰，不延长有效期；Redis 总容量由 Redis 服务管理，建议为缓存实例设置适用的 LRU 淘汰策略 |
+| COMMENT_CACHE_MIN_COUNT    | 【可选】弹幕缓存最少条数，默认为`100`。低于该条数时重新获取；若旧缓存比新结果更多，则请求失败或结果不足时保留旧缓存。设置为`0`可关闭条数下限 |
+| COMMENT_CACHE_PERSIST    | 【可选】弹幕与热门转换格式的二级持久化开关，默认 `true`。Redis 或 `.cache` 文件缓存可保存 Gzip 压缩的 DanUni V3 及兼容字段，既有缓存仍可读取。有效 Full 通常优先，但不会盖过更新的强刷结果；显式 `dual` 通常只持久化 Full，强刷时也可写入 Lite |
 | BANGUMI_DATA_CACHE_DAYS    | 【可选】指定 Bangumi Data 数据有效期(天)，默认为：`7`，超过有效期后会下载更新，设置0则每次请求时强制异步更新（需开启`USE_BANGUMI_DATA`）'       |
 | REMEMBER_LAST_SELECT    | 【可选】是否记住明确手动选择的结果，用于match自动匹配时优选上次的选择，默认为`true`。自动匹配后直接获取其返回结果不会写入偏好，选择不同结果时才会记录；如不需要，请关闭       |
 | MAX_LAST_SELECT_MAP    | 【可选】最后选择映射缓存大小限制，默认为`100`，lastSelectMap最多保存的条目数，超过限制时删除最早的条目（FIFO），用于存储查询关键字上次选择的animeId，最小值100，最大值1000       |
