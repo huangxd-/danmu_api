@@ -272,7 +272,7 @@ function scheduleCommentFullUpgrade({
   const resolvedFormat = String(queryFormat || globals.danmuOutputFormat || 'json').toLowerCase();
   const envsSnapshot = { ...(globals.envs || {}) };
   const watermarkEnabled = resolveWatermarkConfig(envsSnapshot).enabled;
-  const formatCacheKey = (resolvedFormat !== 'json' && !watermarkEnabled)
+  const formatCacheKey = (!['json', 'json+statsbundle'].includes(resolvedFormat) && !watermarkEnabled)
     ? buildFormatCacheKey(resolvedFormat, envsSnapshot)
     : null;
 
@@ -341,7 +341,7 @@ function normalizeDurationValue(rawValue) {
 function shouldIncludeVideoDuration(queryFormat, includeDuration = false) {
   if (!includeDuration) return false;
   const format = String(queryFormat || globals.danmuOutputFormat || 'json').toLowerCase();
-  return format === 'json';
+  return ['json', 'json+statsbundle'].includes(format);
 }
 
 // 从本步骤尚未归并的配置生效记录中取最早的弹幕条数，作为处理前数量；无记录时返回 null

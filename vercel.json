@@ -4,15 +4,9 @@
     {
       "src": "danmu_api/worker.js",
       "use": "@vercel/node"
-    },
-    {
-      "src": "package.json",
-      "use": "@vercel/static-build",
-      "config": { "distDir": "danmu_api/ui/web" }
     }
   ],
   "routes": [
-    { "handle": "filesystem" },
     {
       "src": "/",
       "dest": "/danmu_api/worker.js"

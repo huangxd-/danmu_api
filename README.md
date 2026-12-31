@@ -97,6 +97,7 @@ LogVar 弹幕 API 服务器
   - 优先级：查询参数 > 环境变量 > 默认值
   - 示例：`GET /api/v2/comment/10001?format=xml` 返回 XML 格式弹幕
   - **XML 格式说明**：完全遵循 Bilibili 标准格式，8字段标准弹幕属性
+  - **管理面板详细统计**：Node / Docker / Hugging Face 的 Node 服务可选使用浏览器 dan-any 统计资源（构建失败仅告警，不影响 API 启动）。Vercel、Netlify、EdgeOne、Cloudflare 和 Loon/Surge/Forward 等插件暂不提供详细统计，普通统计和热力图仍可使用。
   - **ASS 格式说明**：`?format=ass` 返回 `text/x-ssa; charset=utf-8` 字幕文本，使用 dan-any v3 内置 `generic-ass` 导出器，支持滚动、顶部和底部弹幕；画布可选 720p、1080p 或 4K，默认 1080p，字号、描边、行距和边距按 1080p 基准自动等比缩放，内置字宽估算与轨道碰撞避让，轨道满时跳过溢出弹幕，不嵌入 RAW 注释。样式仅通过 `ASS_*` 环境变量配置，非法值回退默认值；不支持样式查询参数。缓存只保存弹幕，配置变化后会重新渲染。分片地址列表及转换失败时保持 JSON；管理页可导出 `.ass`，Forward widget 不支持 ASS，保持 JSON。
 - **日志记录**：捕获 `console.log`（info 级别）和 `console.error`（error 级别），JSON 内容格式化输出。
 - **永久收藏缓存**：适合《火影忍者》《名侦探柯南》等集数较多、重复搜索耗时较长的剧集。只缓存剧集搜索结果，不缓存弹幕。

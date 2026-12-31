@@ -1,6 +1,6 @@
 [build]
-  command = "npm run build-dan-any-web"
-  publish = "danmu_api/ui/web"
+  command = "mkdir -p netlify/functions"
+  publish = "."
 
 [functions]
   node_bundler = "esbuild"

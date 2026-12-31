@@ -382,7 +382,7 @@ function createServer() {
       });
 
       // 调用核心处理函数，并标识当前部署平台
-      const webResponse = await handleDanAnyWebAsset(req.method, new URL(fullUrl))
+      const webResponse = await handleDanAnyWebAsset(req.method, new URL(fullUrl), webRequest.headers)
         ?? await handleRequestWithTrace(webRequest, process.env, detectNodeDeployPlatform(), clientIp);
 
       // 将 Web API Response 对象转换为 Node.js 响应

@@ -1,12 +1,7 @@
 {
   "name": "danmu-api",
-  "buildCommand": "npm run build-dan-any-web",
   "outputDirectory": "./",
   "rewrites": [
-    {
-      "source": "/ui/dan-any/*",
-      "destination": "/danmu_api/ui/web/ui/dan-any/:splat"
-    },
     {
       "source": "/",
       "destination": "/node-functions/index.js"

@@ -8,7 +8,7 @@ import { apitestJsContent } from '../../ui/js/apitest.js';
 import { handleDanAnyWebAsset } from '../../ui/web-assets.js';
 import { handleRequest } from '../../worker.js';
 
-const getAsset = (path, method = 'GET') => handleDanAnyWebAsset(method, new URL(path, 'http://localhost'));
+const getAsset = (path, method = 'GET', headers) => handleDanAnyWebAsset(method, new URL(path, 'http://localhost'), headers);
 
 function extractFunction(source, name) {
     const match = source.match(new RegExp(`function ${name}\\([^)]*\\) \\{[\\s\\S]*?\\n\\}`));
@@ -17,9 +17,9 @@ function extractFunction(source, name) {
 }
 
 test('弹幕详情注入 dan-any 统计桥接脚本与统计容器', () => {
-    assert.match(HTML_TEMPLATE, /<script defer src="\/ui\/dan-any\/dan-any-stats-bridge\.js"><\/script>/);
+    assert.match(HTML_TEMPLATE, /<!-- DAN_ANY_WEB_SCRIPT -->/);
     assert.match(apitestJsContent, /dan-any-stats-bridge|loadDanAnyAnalyticsForTest/);
-    assert.match(apitestJsContent, /statsbundle=true/);
+    assert.match(apitestJsContent, /statsbundle=inline/);
     assert.match(apitestJsContent, /id="danmu-analytics"/);
     assert.match(apitestJsContent, /renderDanAnyAnalytics/);
     assert.doesNotMatch(apitestJsContent, /高能时刻|彩色占比/);
@@ -79,6 +79,18 @@ test('dan-any 统计渲染覆盖 dan-any analytics 维度', () => {
     assert.match(fallbackHtml, /Lite 不提供标签与平台统计/);
     assert.match(fallbackHtml, /<h4>来源<\/h4>/);
     assert.doesNotMatch(fallbackHtml, /<h4>(标签|平台)<\/h4>/);
+    // Untrusted text, attributes, colors and counts cannot create elements or event handlers.
+    const attack = '<img src=x onerror="alert(1)">';
+    context.renderDanAnyAnalytics({
+        heatmap: { points: [] },
+        content_stats: { entries: [{ text: attack, count: attack }] },
+        field_stats: { authors: [{ key: attack, count: 1 }], colors: [{ key: '#000000; malicious', count: 1 }] },
+        daily_heatmap: { days: [{ date: attack, count: 1 }] },
+    }, 'full');
+    const escapedHtml = elements.get('danmu-analytics').innerHTML;
+    assert.doesNotMatch(escapedHtml, /<img|style="background:#000000; malicious"/);
+    assert.match(escapedHtml, /&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt;/);
+
 });
 
 test('返回剧集列表时取消统计请求', () => {
@@ -115,6 +127,12 @@ test('dan-any web 运行时资源按白名单提供', async () => {
     assert.equal(await getAsset('/ui/dan-any/dan-any-full.js', 'POST'), null);
     const lite = await getAsset('/ui/dan-any/dan-any-lite.js');
     assert.ok((await lite.arrayBuffer()).byteLength < 500000);
+    const etag = lite.headers.get('etag');
+    assert.ok(etag);
+    const notModified = await getAsset('/ui/dan-any/dan-any-lite.js', 'GET', new Headers({ 'If-None-Match': etag }));
+    assert.equal(notModified.status, 304);
+    assert.equal((await notModified.arrayBuffer()).byteLength, 0);
+    assert.equal((await getAsset('/ui/dan-any/dan-any-lite.js', 'GET', new Headers({ 'If-None-Match': '"wrong"' }))).status, 200);
 });
 
 test('面板生成不携带凭据的统计脚本地址，路径可公开加载', async () => {
@@ -131,4 +149,19 @@ test('面板生成不携带凭据的统计脚本地址，路径可公开加载',
     for (const script of inlineScripts) {
         assert.doesNotThrow(() => new Function(script));
     }
+});
+
+test('未验证的云与插件部署不注入统计脚本', async () => {
+    const env = { TOKEN: 'dashboard-no-assets', LOG_LEVEL: 'error' };
+    for (const platform of ['loon', 'surge', 'forward', 'vercel', 'netlify', 'cloudflare', 'edgeone']) {
+        const html = await (await handleRequest(new Request('http://localhost/dashboard-no-assets'), env, platform, '127.0.0.1')).text();
+        assert.doesNotMatch(html, /<script defer src="\/ui\/dan-any\/dan-any-stats-bridge\.js"/, platform);
+    }
+});
+
+test('缺少统计运行时时不会注入统计容器或再次请求弹幕', () => {
+    assert.match(apitestJsContent, /supportsDetailedStats && data\.statsBundle/);
+    const source = extractFunction(apitestJsContent, 'loadDanAnyAnalyticsForTest');
+    assert.doesNotMatch(source, /fetch\(/);
+    assert.match(source, /if \(!runtime \|\| !statsBundle\) return/);
 });

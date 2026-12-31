@@ -18,7 +18,7 @@ test('statsbundle 复用 V3 导出，不影响普通 JSON 或分片响应', asyn
         process.chdir(cwd);
         await rm(root, { recursive: true, force: true });
     });
-    const env = { SOURCE_ORDER: 'local', DAN_ANY_MODE: 'lite', LOG_LEVEL: 'error' };
+    const env = { SOURCE_ORDER: 'local', DAN_ANY_MODE: 'lite', LOG_LEVEL: 'error', RATE_LIMIT_MAX_REQUESTS: '0' };
     Globals.init(env);
     Globals.deployPlatform = 'node';
     const fields = { title: '统计测试', year: 2026, type: 'tv', episode: 1 };
@@ -48,6 +48,24 @@ test('statsbundle 复用 V3 导出，不影响普通 JSON 或分片响应', asyn
     const segments = await get('&format=json&statsbundle=1&segmentflag=1');
     assert.equal(segments.headers.get('content-type'), 'application/json');
     assert.equal((await segments.json()).segmentList.length, 1);
+    Globals.episodeIds = [{ id: 930001, url: 'local:' + resourceKey, title: '第1集' }];
+    const byId = query => handleRequest(new Request('http://localhost/api/v2/comment/930001?' + query), env, 'node', '127.0.0.1');
+    // The exact commentId route used by the dashboard.
+    const inlineResponse = await byId('format=json&duration=true&statsbundle=inline');
+    assert.equal(inlineResponse.headers.get('content-type'), 'application/json');
+    const inline = await inlineResponse.json();
+    assert.equal(inlineResponse.status, 200, JSON.stringify(inline));
+    assert.equal(inline.count, 2);
+    const fromInline = client.import(Buffer.from(inline.statsBundle, 'base64'), danuniV3BundleComponent.find(entry => entry.kind === 'adapter').id);
+    assert.equal(fromInline.length, 2);
+    assert.equal(fromInline[0].text, '前方高能');
+    assert.equal(fromInline[1].colorRgb, 16711680);
+    const idBinary = await byId('format=json&statsbundle=true');
+    assert.equal(idBinary.headers.get('content-type'), 'application/octet-stream');
+    assert.equal((await byId('format=json').then(r => r.json())).statsBundle, undefined);
+    const idSegments = await byId('format=json&segmentflag=1&statsbundle=inline');
+    assert.equal((await idSegments.json()).statsBundle, undefined);
+
 });
 
 test('Vercel 和 Netlify 始终以二进制返回统计 Bundle', async (t) => {
@@ -76,4 +94,36 @@ test('Vercel 和 Netlify 始终以二进制返回统计 Bundle', async (t) => {
     assert.equal(netlify.statusCode, 200);
     assert.equal(netlify.isBase64Encoded, true);
     assert.deepEqual(Buffer.from(netlify.body, 'base64'), captured.body);
+});
+test('未缓存的小弹幕 commentId 仅抓取一次，inline Bundle 与 JSON 同源且保留 duration', async (t) => {
+    const env = {
+        SOURCE_ORDER: 'tencent', DAN_ANY_MODE: 'lite', LOG_LEVEL: 'error',
+        COMMENT_CACHE_MIN_COUNT: '100', COMMENT_CACHE_MINUTES: '0', RATE_LIMIT_MAX_REQUESTS: '0',
+        DANMU_LIMIT: '0', GROUP_MINUTE: '0',
+    };
+    Globals.init(env);
+    Globals.animes = [];
+    Globals.episodeIds = [{ id: 930002, url: 'https://v.qq.com/x/cover/stats-fixture.html', title: '【qq】第1集' }];
+    Globals.commentCache = new Map();
+    let fullFetches = 0;
+    let durationFetches = 0;
+    t.mock.method(getSourceByKey('tencent'), 'getComments', async (_url, _plat, segmentFlag) => {
+        if (segmentFlag) {
+            durationFetches++;
+            return { duration: 90, segmentList: [] };
+        }
+        fullFetches++;
+        return [{ p: '1,1,16777215', m: '单次抓取' }];
+    });
+    const request = new Request('http://localhost/api/v2/comment/930002?format=json&duration=true&statsbundle=inline');
+    const response = await handleRequest(request, env, 'node', '127.0.0.1');
+    const payload = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(payload));
+    assert.equal(payload.count, 1);
+    assert.equal(payload.videoDuration, 90);
+    assert.equal(fullFetches, 1);
+    assert.equal(durationFetches, 1);
+    const lite = createLiteClient().use(danuniV3BundleComponent);
+    const records = lite.import(Buffer.from(payload.statsBundle, 'base64'), danuniV3BundleComponent.find(entry => entry.kind === 'adapter').id);
+    assert.equal(records[0].text, payload.comments[0].m);
 });

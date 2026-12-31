@@ -5,11 +5,10 @@
   "description": "A danmu Node.js Express API server",
   "main": "danmu_api/server.js",
   "scripts": {
-    "prestart": "node build-dan-any-web.js",
+    "prestart": "node build-dan-any-web.js --optional",
     "start": "node danmu_api/server.js",
     "pretest": "node build-dan-any-web.js",
     "build-dan-any-web": "node build-dan-any-web.js",
-    "vercel-build": "node build-dan-any-web.js",
     "test": "node --test --test-concurrency=1",
     "watermark:verify": "node scripts/verify-watermark.js",
     "test:rex-jsc": "node forward/rex-jsc-check.mjs",

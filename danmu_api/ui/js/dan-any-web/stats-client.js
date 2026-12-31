@@ -7,6 +7,7 @@ const state = {
     liteModule: null,
     liteClient: null,
     fullPromise: null,
+    fullUnavailable: null,
     litePromise: null,
     warmPromise: null,
 };
@@ -34,6 +35,7 @@ export function warmUpDanAnyWeb() {
 
 async function getFullClient() {
     if (state.fullClient) return { mod: state.fullModule, client: state.fullClient };
+    if (state.fullUnavailable) throw state.fullUnavailable;
     if (!state.fullPromise) {
         state.fullPromise = loadModule('dan-any-full.js')
             .then(async mod => {
@@ -44,6 +46,8 @@ async function getFullClient() {
             })
             .catch(error => {
                 state.fullPromise = null;
+                // Initialization failures (WASM/MIME/CSP) are usually persistent for this page.
+                state.fullUnavailable = error;
                 throw error;
             });
     }
@@ -183,8 +187,7 @@ export async function computeDanAnyStats(bundleBytes, options = {}) {
         return { engine: 'full', reports };
     } catch (error) {
         lastError = error;
-        state.fullClient = null;
-        state.fullPromise = null;
+        // A per-bundle plugin error does not invalidate an initialized client.
     }
     try {
         const { mod, client } = await getLiteClient();

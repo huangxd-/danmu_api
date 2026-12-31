@@ -14,7 +14,7 @@ RUN npm install
 COPY danmu_api/ ./danmu_api/
 COPY config/ ./config_example/
 COPY build-dan-any-web.js ./
-RUN npm run build-dan-any-web
+RUN npm run build-dan-any-web -- --optional
 
 # 暴露端口
 EXPOSE 9321

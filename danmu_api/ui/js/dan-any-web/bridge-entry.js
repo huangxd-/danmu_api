@@ -19,10 +19,21 @@ if (typeof document === 'undefined') {
     let worker;
     let nextId = 0;
 
+    function abortReason(signal) {
+        return signal?.reason ?? new DOMException('统计已取消', 'AbortError');
+    }
+
+    async function computeOnMain(bytes, options, signal) {
+        if (signal?.aborted) throw abortReason(signal);
+        const result = await computeDanAnyStats(bytes, options);
+        if (signal?.aborted) throw abortReason(signal);
+        return result;
+    }
+
     function stopWorker(error, fallback = false) {
-        worker.terminate();
+        worker?.terminate();
         worker = fallback ? null : undefined;
-        for (const settle of pending.values()) settle(error);
+        for (const settle of pending.values()) settle(error, undefined, fallback);
     }
 
     function getWorker() {
@@ -37,7 +48,8 @@ if (typeof document === 'undefined') {
         target.onmessage = ({ data }) => {
             if (worker === target) pending.get(data.id)?.(data.error ? new Error(data.error) : null, data.result);
         };
-        target.onerror = () => {
+        target.onerror = event => {
+            event?.preventDefault?.();
             if (worker === target) stopWorker(new Error('弹幕统计组件加载失败'), true);
         };
         return target;
@@ -47,27 +59,36 @@ if (typeof document === 'undefined') {
         warmUpDanAnyWeb() {
             const target = getWorker();
             if (!target) return warmUpDanAnyWeb();
-            target.postMessage({ warmUp: true });
+            try {
+                target.postMessage({ warmUp: true });
+            } catch (error) {
+                stopWorker(error, true);
+                return warmUpDanAnyWeb();
+            }
         },
         computeDanAnyStats(bytes, options, signal) {
-            if (signal?.aborted) return Promise.reject(signal.reason);
+            if (signal?.aborted) return Promise.reject(abortReason(signal));
             const target = getWorker();
-            if (!target) return computeDanAnyStats(bytes, options);
+            if (!target) return computeOnMain(bytes, options, signal);
             return new Promise((resolve, reject) => {
                 const id = ++nextId;
-                const abort = () => stopWorker(signal.reason ?? new DOMException('统计已取消', 'AbortError'));
-                const settle = (error, result) => {
+                const abort = () => stopWorker(abortReason(signal));
+                const settle = (error, result, fallback = false) => {
                     pending.delete(id);
                     signal?.removeEventListener('abort', abort);
-                    if (error) reject(error);
+                    if (fallback) {
+                        computeOnMain(bytes, options, signal).then(resolve, reject);
+                    } else if (error) reject(error);
                     else resolve(result);
                 };
                 pending.set(id, settle);
                 signal?.addEventListener('abort', abort, { once: true });
+                // Transfer a copy: the original is needed for an immediate main-thread fallback.
+                const transferred = bytes.slice();
                 try {
-                    target.postMessage({ id, bytes, options }, [bytes.buffer]);
+                    target.postMessage({ id, bytes: transferred, options }, [transferred.buffer]);
                 } catch (error) {
-                    settle(error);
+                    stopWorker(error, true);
                 }
             });
         },

@@ -1596,7 +1596,9 @@ async function fetchDanmuForTest(episodeId, title, source, traceBase, sourceUrl,
 
     const startTime = performance.now();
     try {
-        const commentUrl = '/api/v2/comment/' + episodeId + '?format=json&duration=true';
+        const supportsDetailedStats = normalizedCollectionCount <= 1 && Boolean(window.danAnyStatsRuntime);
+        const commentUrl = '/api/v2/comment/' + episodeId + '?format=json&duration=true' +
+            (supportsDetailedStats ? '&statsbundle=inline' : '');
         const data = normalizedCollectionCount > 1
             ? await fetchHongguoCollectionDanmu(episodeId, resultArea, requestId)
             : await fetch(buildApiUrl(commentUrl)).then(resp => {
@@ -1664,7 +1666,9 @@ async function fetchDanmuForTest(episodeId, title, source, traceBase, sourceUrl,
             '<div class="danmu-stats" id="danmu-stats"></div>' +
             renderDanmuCallTrace(requestTrace) +
             '<div class="danmu-heatmap-container"><h3 class="danmu-section-title">弹幕热力图</h3><div class="danmu-heatmap" id="danmu-heatmap"></div></div>' +
-            '<div class="danmu-analytics" id="danmu-analytics"><div class="danmu-analytics-status">正在加载 dan-any 统计…</div></div>' +
+            (supportsDetailedStats && data.statsBundle
+                ? '<div class="danmu-analytics" id="danmu-analytics"><div class="danmu-analytics-status">正在加载 dan-any 统计…</div></div>'
+                : '') +
             '<div class="danmu-list-area"><h3 class="danmu-section-title">弹幕列表</h3>' +
                 '<div class="danmu-list-tools">' +
                     '<div class="preview-search danmu-search">' +
@@ -1683,10 +1687,8 @@ async function fetchDanmuForTest(episodeId, title, source, traceBase, sourceUrl,
         renderDanmuHeatmap(data.comments, durationSeconds);
         renderDanmuList();
         if (!isCurrentDanmuRequest(requestId)) return;
-        if (normalizedCollectionCount > 1) {
-            document.getElementById('danmu-analytics').innerHTML = '<div class="danmu-analytics-status">合集分片保留弹幕热力图；可选择单集查看详细统计。</div>';
-        } else {
-            void loadDanAnyAnalyticsForTest(episodeId, requestId, durationSeconds);
+        if (supportsDetailedStats && data.statsBundle) {
+            void loadDanAnyAnalyticsForTest(data.statsBundle, requestId, durationSeconds);
         }
 
         setTimeout(() => resultArea.scrollIntoView({ behavior: 'smooth', block: 'start' }), 10);
@@ -1838,7 +1840,7 @@ function renderDanAnyFieldCard(title, buckets, colorFormatter = null) {
             return '<div class="danmu-analytics-row">' +
                 '<span class="danmu-analytics-dot" style="background:' + safeColor + '"></span>' +
                 '<span class="danmu-analytics-label" title="' + escapeAnalyticsText(item.label) + '">' + escapeAnalyticsText(item.label) + '</span>' +
-                '<span class="danmu-analytics-count">' + item.count + '</span>' +
+                '<span class="danmu-analytics-count">' + escapeAnalyticsText(item.count) + '</span>' +
             '</div>';
         }).join('')
         : '<div class="danmu-empty-text">无数据</div>';
@@ -1864,13 +1866,13 @@ function renderDanAnyAnalytics(reports, engine) {
         '<div class="danmu-analytics-row">' +
             '<span class="danmu-analytics-rank">' + (index + 1) + '</span>' +
             '<span class="danmu-analytics-label" title="' + escapeAnalyticsText(item.text) + '">' + escapeAnalyticsText(item.text) + '</span>' +
-            '<span class="danmu-analytics-count">' + item.count + '</span>' +
+            '<span class="danmu-analytics-count">' + escapeAnalyticsText(item.count) + '</span>' +
         '</div>').join('') || '<div class="danmu-empty-text">无数据</div>';
 
     const dailyRows = (daily.days || []).slice(-30).map(day =>
         '<div class="danmu-analytics-row">' +
             '<span class="danmu-analytics-label">' + escapeAnalyticsText(day.date) + '</span>' +
-            '<span class="danmu-analytics-count">' + day.count + '</span>' +
+            '<span class="danmu-analytics-count">' + escapeAnalyticsText(day.count) + '</span>' +
         '</div>').join('') || '<div class="danmu-empty-text">缺少发送时间</div>';
 
     const colorBuckets = (fields.colors || []).map(item => ({ label: item.key, count: item.count, color: item.key }));
@@ -1903,26 +1905,16 @@ function renderDanAnyAnalytics(reports, engine) {
         '</div>';
 }
 
-async function loadDanAnyAnalyticsForTest(episodeId, requestId, durationSeconds) {
+async function loadDanAnyAnalyticsForTest(statsBundle, requestId, durationSeconds) {
     if (!isCurrentDanmuRequest(requestId)) return;
     const runtime = window.danAnyStatsRuntime;
-    if (!runtime) {
-        const container = document.getElementById('danmu-analytics');
-        if (container) container.innerHTML = '<div class="danmu-analytics-status">dan-any 统计组件未加载</div>';
-        return;
-    }
+    if (!runtime || !statsBundle) return;
     const maxTime = durationSeconds > 0 ? Math.round(durationSeconds * 1000) : undefined;
     const controller = new AbortController();
     danmuTestState.analyticsRequest = controller;
     try {
         runtime.warmUpDanAnyWeb();
-        const statsUrl = '/api/v2/comment/' + episodeId + '?format=json&statsbundle=true';
-        const response = await fetch(buildApiUrl(statsUrl), { signal: controller.signal });
-        if (!response.ok) throw new Error('HTTP ' + response.status);
-        if (response.headers.get('content-type')?.split(';')[0] !== 'application/octet-stream') {
-            throw new Error('服务端未返回弹幕统计数据');
-        }
-        const bundleBytes = new Uint8Array(await response.arrayBuffer());
+        const bundleBytes = Uint8Array.from(atob(statsBundle), char => char.charCodeAt(0));
         if (!isCurrentDanmuRequest(requestId)) return;
         const { engine, reports } = await runtime.computeDanAnyStats(bundleBytes, {
             videoDurationMs: maxTime,

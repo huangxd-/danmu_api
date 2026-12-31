@@ -320,6 +320,23 @@ export async function formatDanmuResponse(danmuData, queryFormat, context = {}) 
   log("info", `[system] [danmu] [format] Using format: ${format}`);
 
   if (format === 'json') return jsonResponse(watermarkedData);
+  if (format === 'json+statsbundle') {
+    // The optional dashboard bundle is derived from this exact response, without another
+    // upstream request or changing the user's cache policy. Conversion failure must not
+    // prevent ordinary JSON/preview from being returned.
+    if (!['node', 'huggingface'].includes(globals.deployPlatform)) return jsonResponse(watermarkedData);
+    try {
+      const engine = resolveEffectiveDanAnyMode(globals.danAnyMode);
+      const mode = context.danAnyMode || (engine === 'full' ? 'full' : 'lite');
+      const bundle = await convertFormatPayload(watermarkedData, 'danuni.v3.bundle', globals.envs, mode);
+      if (bundle?.type === 'binary') {
+        return jsonResponse({ ...watermarkedData, statsBundle: Buffer.from(bundle.data).toString('base64') });
+      }
+    } catch (error) {
+      log('warn', '[system] [danmu] Optional statistics bundle unavailable:', error?.message || error);
+    }
+    return jsonResponse(watermarkedData);
+  }
 
   const cacheKey = context.cacheKey;
   const canUseFormatCache = Boolean(cacheKey)

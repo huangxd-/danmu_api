@@ -104,3 +104,41 @@ test('Full WASM 与 Lite JS 保留片尾时间桶、位置和颜色', async (t) 
         assert.deepEqual(reports.field_stats.colors, [{ key: '#ff0000', count: 1 }]);
     }
 });
+
+test('Worker 首次崩溃时立即使用保留的 Bundle 在主线程回退，并记住 Full 初始化失败', async (t) => {
+    const previousWorker = globalThis.Worker;
+    const workers = [];
+    globalThis.Worker = class {
+        constructor() { workers.push(this); }
+        postMessage(data, transfer) {
+            if (transfer) this.request = structuredClone(data, { transfer });
+        }
+        terminate() { this.terminated = true; }
+    };
+    t.after(() => {
+        if (previousWorker === undefined) delete globalThis.Worker;
+        else globalThis.Worker = previousWorker;
+    });
+    let wasmAttempts = 0;
+    t.mock.method(globalThis, 'fetch', async () => {
+        wasmAttempts++;
+        throw new Error('WASM blocked by CSP');
+    });
+    await import(webUrl + 'dan-any-stats-bridge.js?worker-error');
+    const runtime = globalThis.window.danAnyStatsRuntime;
+    const lite = await import(webUrl + 'dan-any-lite.js');
+    const client = lite.createLiteClient().use(lite.danuniV3BundleComponent);
+    const bytes = client.export([{ positionMs: 1000, placement: 1, text: 'fallback', colorRgb: 0xffffff }], 'dan_any.adapter.danuni-v3-bundle');
+    const byteLength = bytes.byteLength;
+    const pending = runtime.computeDanAnyStats(bytes, { targetBuckets: 5 });
+    assert.equal(bytes.byteLength, byteLength, '调用方的 Bundle 不应被 transfer detach');
+    assert.equal(workers[0].request.bytes.byteLength, byteLength);
+    workers[0].onerror({ preventDefault() {} });
+    const result = await pending;
+    assert.equal(workers[0].terminated, true);
+    assert.equal(result.engine, 'lite');
+    assert.equal(result.reports.content_stats.entries[0].text, 'fallback');
+    assert.equal((await runtime.computeDanAnyStats(bytes, { targetBuckets: 5 })).engine, 'lite');
+    assert.equal(workers.length, 1);
+    assert.equal(wasmAttempts, 1, 'Full 初始化失败后不重复加载 WASM');
+});

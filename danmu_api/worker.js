@@ -525,10 +525,13 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
     const durationParam = url.searchParams.get('duration');
     const segmentFlag = segmentFlagParam === 'true' || segmentFlagParam === '1';
     const includeDuration = durationParam === 'true' || durationParam === '1';
-    const statsBundle = ['true', '1'].includes(url.searchParams.get('statsbundle'));
-    const commentFormat = !segmentFlag && statsBundle && (!queryFormat || queryFormat.toLowerCase() === 'json')
+    const statsBundle = url.searchParams.get('statsbundle');
+    const isStatsJson = !segmentFlag && (!queryFormat || queryFormat.toLowerCase() === 'json');
+    const commentFormat = isStatsJson && ['true', '1'].includes(statsBundle)
       ? 'danuni.v3.bundle'
-      : queryFormat;
+      : isStatsJson && statsBundle === 'inline' && ['node', 'huggingface'].includes(deployPlatform)
+        ? 'json+statsbundle'
+        : queryFormat;
 
     // ⚠️ 限流设计说明：
     // 1. 先检查缓存，缓存命中时直接返回，不计入限流次数
