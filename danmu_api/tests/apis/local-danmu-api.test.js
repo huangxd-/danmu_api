@@ -20,6 +20,7 @@ import { addAnime } from '../../utils/cache-util.js';
 import { convertToAsciiSum } from '../../utils/codec-util.js';
 import { buildLegacyLocalDanmuResourceKey, buildLocalDanmuResourceKey } from '../../utils/local-danmu-parser.js';
 import { saveLocalDanmu, getLocalDanmu, listLocalDanmu, findLocalDanmu, removeLocalDanmu } from '../../utils/local-danmu-store.js';
+import { createTrace, runWithTrace } from '../../utils/pipeline-trace.js';
 import { handleRequest } from '../../worker.js';
 import { token } from '../helpers/context.js';
 import { localDanmuDir, localDanmuSearchUrl, localDataPath, localIndexPath, makeResource, mockRemoteSource, resetState, uploadResource } from '../helpers/local-danmu.js';
@@ -589,9 +590,24 @@ test('local source configuration and search', async t => {
       links: [{ title: '【qq】 第5集', url: 'https://v.qq.com/season-two-episode-five' }],
     });
     const episode = Globals.animes.find(anime => anime.animeId === 910005).links[0];
-    const result = await (await getComment(`/api/v2/comment/${episode.id}`, 'json', false)).json();
+    const commentPath = `/api/v2/comment/${episode.id}`;
+    const trace = createTrace('GET', commentPath);
+    const response = await runWithTrace(trace, () => getComment(commentPath, 'json', false));
+    const result = await response.json();
     assert.equal(result.comments[0].m, 'S2E5');
+    const localStep = trace.steps.find(step => step.name === '弹幕·本地弹幕');
+    assert.equal(localStep.status, 'hit');
+    assert.equal(localStep.outputs.count, result.count);
     assert.equal(remoteComments.mock.callCount(), 0);
+
+    child.mock.method(getSourceByKey('local'), 'getComments', async () => []);
+    const emptyTrace = createTrace('GET', commentPath);
+    const empty = await runWithTrace(emptyTrace, () => getComment(commentPath, 'json', false));
+    assert.equal(empty.status, 200);
+    assert.deepEqual(await empty.json(), { count: 0, comments: [] });
+    const emptyStep = emptyTrace.steps.find(step => step.name === '弹幕·本地弹幕');
+    assert.equal(emptyStep.status, 'empty');
+    assert.equal(emptyStep.outputs.count, 0);
   });
 
   await t.test('deleting one episode preserves its siblings and removes an empty season group', async () => {

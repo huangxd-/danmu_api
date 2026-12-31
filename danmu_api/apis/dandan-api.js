@@ -252,7 +252,7 @@ function selectCachedComments(state, cacheKey, epoch, refresh) {
   return scheduled ? state.staleComments : null;
 }
 
-async function getLocalCommentResponse(resourceKey, queryFormat, cacheState, cacheEpoch) {
+async function getLocalCommentResponse(resourceKey, queryFormat, { cacheState, cacheEpoch, allowEmpty = false }) {
   const cacheKey = resolveCommentCacheKey(resourceKey);
   let comments;
   if (cacheState?.cacheOnly) {
@@ -267,10 +267,14 @@ async function getLocalCommentResponse(resourceKey, queryFormat, cacheState, cac
       if (entry && isCommentCacheReusable(comments.length)) prewarmCommentFormats(cacheKey, entry, cacheEpoch);
     }
   }
-  if (!comments?.length) return jsonResponse({ success: false, count: 0, comments: [] }, 404);
-  return formatDanmuResponse(buildDanmuResponse({ count: comments.length, comments }, null), queryFormat, {
+  const count = comments?.length ?? 0;
+  if (count === 0 && (!allowEmpty || cacheState?.cacheOnly)) {
+    return { count, response: jsonResponse({ success: false, count, comments: [] }, 404) };
+  }
+  const response = await formatDanmuResponse(buildDanmuResponse({ count, comments }, null), queryFormat, {
     resourceKey, cacheKey, cacheEpoch, stale: cacheState?.cacheOnly,
   });
+  return { count, response };
 }
 
 function buildSegmentCacheKey(segment) {
@@ -4581,11 +4585,14 @@ export async function getComment(path, queryFormat, segmentFlag, clientIp, inclu
     } catch { return null; }
   })();
   if (localResource && !segmentFlag) {
-    const response = await getLocalCommentResponse(`local:${localResource.resourceKey}`, queryFormat, cacheState, cacheEpoch);
+    const { count, response } = await getLocalCommentResponse(`local:${localResource.resourceKey}`, queryFormat, {
+      cacheState, cacheEpoch, allowEmpty: true,
+    });
     phase('弹幕·本地弹幕', {
-      status: response.ok ? 'hit' : 'empty',
-      reason: response.ok ? '命中本地弹幕资源，直接返回本地弹幕' : '本地资源无弹幕',
+      status: count > 0 ? 'hit' : 'empty',
+      reason: count > 0 ? '命中本地弹幕资源，直接返回本地弹幕' : '本地资源无弹幕',
       inputs: { resourceKey: localResource.resourceKey },
+      outputs: { count },
     });
     return response;
   }
@@ -5009,11 +5016,12 @@ export async function getCommentByUrl(videoUrl, queryFormat, segmentFlag, includ
         });
         return jsonResponse(segments);
       }
-      const response = await getLocalCommentResponse(videoUrl, queryFormat, cacheState, cacheEpoch);
+      const { count, response } = await getLocalCommentResponse(videoUrl, queryFormat, { cacheState, cacheEpoch });
       phase('弹幕·本地弹幕', {
-        status: response.ok ? 'hit' : 'miss',
-        reason: response.ok ? '命中本地弹幕资源' : '本地弹幕不存在',
+        status: count > 0 ? 'hit' : 'miss',
+        reason: count > 0 ? '命中本地弹幕资源' : '本地弹幕不存在',
         inputs: { url: maskCredentialParams(videoUrl) },
+        outputs: count > 0 ? { count } : undefined,
       });
       return response;
     }
