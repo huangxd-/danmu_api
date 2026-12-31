@@ -97,7 +97,7 @@ let testBackendOverride = null;
 let testHostProfileOverride = null;
 let testMemoryUsageOverride = null;
 let cachedHostProfile = null;
-let configuredMode = 'auto';
+let configuredMode = 'lite';
 let configuredBackend = 'auto';
 let configuredNativeDowngrade = 'raw_text';
 let configuredExportEmbed = 'default';
@@ -200,7 +200,7 @@ export function canFitDanAnyFullTask(commentCount, profile = getHostResourceProf
 }
 
 export function resolveEffectiveDanAnyMode(requestedMode = configuredMode, profile = getHostResourceProfile()) {
-  const mode = String(requestedMode || configuredMode || 'auto').toLowerCase();
+  const mode = String(requestedMode || configuredMode || 'lite').toLowerCase();
   if (mode === 'lite' || mode === 'full' || mode === 'dual') return mode;
   return profile.tier === 'constrained' ? 'lite' : 'dual';
 }

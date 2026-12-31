@@ -321,6 +321,7 @@ test('双线全链路（JSON 源）：先轻量解析输出并写 lite 缓存，
     COMMENT_CACHE_MIN_COUNT: '0',
     CONVERT_COLOR: 'default',
     LOCAL_CACHE_ENABLED: 'false',
+    DAN_ANY_MODE: 'auto',
   };
 
   const waitedPromises = [];
@@ -404,6 +405,7 @@ test('双线全链路（二进制 bili-pb 源 + 链接偏移）：前台轻量�
     COMMENT_CACHE_MIN_COUNT: '0',
     CONVERT_COLOR: 'default',
     LOCAL_CACHE_ENABLED: 'false',
+    DAN_ANY_MODE: 'auto',
   };
 
   const firstRes = await handleRequestWithTrace(
@@ -453,6 +455,7 @@ test('双线格式导出：首次 XML 走轻量极速输出，后台同步升级
     COMMENT_CACHE_MIN_COUNT: '0',
     CONVERT_COLOR: 'default',
     LOCAL_CACHE_ENABLED: 'false',
+    DAN_ANY_MODE: 'auto',
   };
 
   const firstXmlRes = await handleRequestWithTrace(
@@ -598,6 +601,24 @@ test('selectDanAnyBackend 依据 benchmark 按引擎、操作类型、载体与�
   }
 });
 
+test('DAN_ANY_MODE 未设置时默认 Lite，高配宿主也不自动升级，显式配置仍生效', () => {
+  const high = { tier: 'high', memoryLimitMB: 8192, heapLimitMB: 8192, cpuCount: 8, runtime: 'node' };
+  try {
+    Globals.init({});
+    assert.equal(Globals.envs.danAnyMode, 'lite');
+    assert.equal(resolveEffectiveDanAnyMode(undefined, high), 'lite');
+    for (const [mode, expected] of [['auto', 'dual'], ['full', 'full'], ['dual', 'dual'], ['lite', 'lite']]) {
+      Globals.init({ DAN_ANY_MODE: mode });
+      assert.equal(Globals.envs.danAnyMode, mode);
+      assert.equal(resolveEffectiveDanAnyMode(undefined, high), expected);
+    }
+    Globals.init({ DAN_ANY_MODE: '' });
+    assert.equal(Globals.envs.danAnyMode, 'lite');
+  } finally {
+    resetSearchState();
+  }
+});
+
 test('前端开放配置项 DAN_ANY_MODE / DAN_ANY_BACKEND / DAN_ANY_NATIVE_DOWNGRADE / DAN_ANY_EXPORT_EMBED / COMMENT_CACHE_PERSIST 正确生效', async context => {
   resetSearchState();
   clearPendingDanAnyUpgrades();
@@ -619,7 +640,7 @@ test('前端开放配置项 DAN_ANY_MODE / DAN_ANY_BACKEND / DAN_ANY_NATIVE_DOWN
     DAN_ANY_NATIVE_DOWNGRADE: 'invalid',
     DAN_ANY_EXPORT_EMBED: 'invalid',
   });
-  assert.equal(Globals.envs.danAnyMode, 'auto');
+  assert.equal(Globals.envs.danAnyMode, 'lite');
   assert.equal(Globals.envs.danAnyBackend, 'auto');
   assert.equal(Globals.envs.danAnyNativeDowngrade, 'raw_text');
   assert.equal(Globals.envs.danAnyExportEmbed, 'default');
@@ -667,6 +688,23 @@ test('前端开放配置项 DAN_ANY_MODE / DAN_ANY_BACKEND / DAN_ANY_NATIVE_DOWN
   assert.equal(liteBody.comments[0].p, '6.50,1,65280,[maiduidui]');
   await waitForPendingDanAnyUpgrades();
   assert.equal(getCommentCacheEntry(resolveCommentCacheKey(liteUrl))?.tier, 'lite');
+
+  // 高配环境未显式指定模式，也必须保持 Lite，不能排队后台 Full 升级。
+  const defaultUrl = 'https://www.mddcloud.com.cn/detail/mode-default-1';
+  setHostResourceProfileForTest({ tier: 'high', memoryLimitMB: 8192, heapLimitMB: 8192, cpuCount: 8, runtime: 'node' });
+  try {
+    const defaultRes = await handleRequestWithTrace(
+      new MockRequest(`${urlPrefix}/api/v2/comment?url=${encodeURIComponent(defaultUrl)}&format=json`),
+      { LOG_LEVEL: 'error', RATE_LIMIT_MAX_REQUESTS: '0', COMMENT_CACHE_MIN_COUNT: '0', LOCAL_CACHE_ENABLED: 'false', CONVERT_COLOR: 'default' },
+      'node',
+      'mode-ip',
+    );
+    assert.equal((await defaultRes.json()).comments[0].p, '6.50,1,65280,[maiduidui]');
+    await waitForPendingDanAnyUpgrades();
+    assert.equal(getCommentCacheEntry(resolveCommentCacheKey(defaultUrl))?.tier, 'lite');
+  } finally {
+    setHostResourceProfileForTest(null);
+  }
 
   const fullUrl = 'https://www.mddcloud.com.cn/detail/mode-full-1';
   const fullRes = await handleRequestWithTrace(
