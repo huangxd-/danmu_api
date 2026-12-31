@@ -38,6 +38,22 @@ function readProtobufVarint(bytes, pos) {
   return [null, pos];
 }
 
+// BV1 的 9 位 Base58 数据包含一个 2^51 标记位；用 BigInt 避免 32 位位运算截断。
+// 算法说明：https://github.com/SocialSisterYi/bilibili-API-collect/issues/740
+export function bvidToAid(bvid) {
+  if (typeof bvid !== 'string' || !/^BV1[0-9A-Za-z]{9}$/.test(bvid)) return undefined;
+  const alphabet = 'FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf';
+  const markerBit = 1n << 51n;
+  let encoded = 0n;
+  for (const position of [9, 7, 5, 6, 4, 8, 3, 10, 11]) {
+    const digit = alphabet.indexOf(bvid[position]);
+    if (digit < 0) return undefined;
+    encoded = encoded * 58n + BigInt(digit);
+  }
+  if (encoded < markerBit || encoded >= markerBit * 2n) return undefined;
+  return Number((encoded - markerBit) ^ 23442827791579n) || undefined;
+}
+
 // 解析 DmWebViewReply.dmSge (field 4) → DmSegConfig{ pageSize(1, ms), total(2) }
 export function parseDmSegConfig(bytes) {
   if (!(bytes instanceof Uint8Array) || bytes.length === 0) return null;
@@ -1080,7 +1096,7 @@ export default class BilibiliSource extends BaseSource {
 
         duration = data.data.pages[p - 1].duration;
         cid = data.data.pages[p - 1].cid;
-        aid = data.data.aid || aid;
+        aid = data.data.aid || aid || bvidToAid(data.data.bvid) || bvidToAid(path[2]);
       } catch (error) {
         log("error", "[bilibili] 请求普通投稿视频信息失败:", error);
         return null;
@@ -1110,7 +1126,7 @@ export default class BilibiliSource extends BaseSource {
             const data = typeof res.data === "string" ? JSON.parse(res.data) : res.data;
             if (data.code === 0 && data.result) {
                const ep = data.result.episodes.find(e => e.id == epid);
-               if (ep) { cid = ep.cid; aid = ep.aid; duration = ep.duration / 1000; title = ep.share_copy; success = true; }
+               if (ep) { cid = ep.cid; aid = ep.aid || bvidToAid(ep.bvid); duration = ep.duration / 1000; title = ep.share_copy; success = true; }
             }
         }
 
@@ -1123,7 +1139,7 @@ export default class BilibiliSource extends BaseSource {
                 const data = typeof res.data === "string" ? JSON.parse(res.data) : res.data;
                 if (data.code === 0 && data.result) {
                     const ep = (data.result.episodes || data.result.main_section?.episodes || []).find(e => e.id == epid);
-                    if (ep) { cid = ep.cid; aid = ep.aid; duration = ep.duration / 1000; title = ep.long_title; success = true; }
+                    if (ep) { cid = ep.cid; aid = ep.aid || bvidToAid(ep.bvid); duration = ep.duration / 1000; title = ep.long_title; success = true; }
                 }
             } catch(e) {}
         }
@@ -1135,7 +1151,7 @@ export default class BilibiliSource extends BaseSource {
                 const data = typeof res.data === "string" ? JSON.parse(res.data) : res.data;
                 if (data.code === 0 && data.result?.main_section?.episodes) {
                     const ep = data.result.main_section.episodes.find(e => e.id == epid);
-                    if (ep) { cid = ep.cid; aid = ep.aid; duration = ep.duration ? ep.duration / 1000 : 0; title = ep.long_title; success = true; }
+                    if (ep) { cid = ep.cid; aid = ep.aid || bvidToAid(ep.bvid); duration = ep.duration ? ep.duration / 1000 : 0; title = ep.long_title; success = true; }
                 }
             } catch(e) {}
         }
@@ -1183,7 +1199,7 @@ export default class BilibiliSource extends BaseSource {
         // 默认获取第一集的弹幕
         const firstEpisode = data.result.episodes[0];
         cid = firstEpisode.cid;
-        aid = firstEpisode.aid;
+        aid = firstEpisode.aid || bvidToAid(firstEpisode.bvid);
         duration = firstEpisode.duration / 1000;
         title = firstEpisode.share_copy;
 
