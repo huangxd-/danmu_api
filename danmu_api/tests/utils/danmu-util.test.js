@@ -209,3 +209,13 @@ test('formatDanmuResponse 在 XML 转换失败时返回 HTTP 500 而非静默回
     resetSearchState();
   }
 });
+
+test('convertToDanmakuJson 保留全黑 0，缺失颜色仍默认白色', () => {
+  Globals.init({ CONVERT_COLOR: 'default', GROUP_MINUTE: '0' });
+  const rows = convertToDanmakuJson([
+    { progress: 1000, mode: 1, color: 0, content: 'black' },
+    { timepoint: '2.00', ct: 1, color: 0, content: 'black2' },
+    { progress: 3000, mode: 1, content: 'default' },
+  ], 'bilibili');
+  assert.deepEqual(rows.map(row => Number(row.p.split(',')[2])), [0, 0, 16777215]);
+});

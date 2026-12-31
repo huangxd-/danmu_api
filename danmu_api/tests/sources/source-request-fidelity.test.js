@@ -108,15 +108,19 @@ test('bilibili 创作中心通道映射官方 JSON 弹幕字段', async () => {
     return mockJsonResponse({
       code: 0,
       data: {
-        page: { num: 1, size: 50, total: 1 },
-        result: [{ id: 99, progress: 12500, mode: 5, color: 'FF0000', msg: '测试弹幕', like_count: 7 }],
+        page: { num: 1, size: 50, total: 4 },
+        result: [{ id: 99, progress: 12500, mode: 5, color: 'FF0000', msg: '测试弹幕', like_count: 7 },
+          { id: 100, progress: 13000, mode: 1, color: '000000', msg: '全黑', like_count: 0 },
+          { id: 101, progress: 14000, mode: 7, color: '000000', msg: '[0,0,0,0,"高级正文"]' },
+          { id: 102, progress: 15000, mode: 8, color: 'ffffff', msg: 'Player.seek(0);' }],
       },
     }, String(url));
   };
   const items = await withMockFetch(fetchImpl, () => new BilibiliSource().fetchCreatorDanmu(12345));
   assert.deepEqual(items, [{
     id: 99, progress: 12500, mode: 5, color: 0xff0000, content: '测试弹幕', like_num: 7,
-  }]);
+  }, { id: 100, progress: 13000, mode: 1, color: 0, content: '全黑', like_num: 0 },
+    { id: 101, progress: 14000, mode: 1, color: 0, content: '高级正文', like_num: 0 }]);
   assert.match(calls[0].url, /api\.bilibili\.com\/x\/v2\/dm\/search\?/);
   assert.equal(calls[0].init.headers.Origin, 'https://member.bilibili.com');
 });

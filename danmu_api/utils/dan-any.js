@@ -24,7 +24,7 @@ import {
   sanitizeXmlComment,
 } from './dan-any-shared.js';
 import { runWithTrace } from './pipeline-trace.js';
-import { downgradeLiteNativeInput } from './dan-any-lite-native-downgrade.js';
+import { nativeDowngradeLiteSync } from '@dan-uni/dan-any/lite/plugins/native-downgrade';
 
 const DDPLAY_ADAPTER_ID = 'dan_any.adapter.ddplay-json';
 const BILI_XML_ADAPTER_ID = 'dan_any.adapter.bili-xml';
@@ -827,8 +827,10 @@ async function importSourceDanAnyLite(adapterId, input, options) {
         ? new TextEncoder().encode(normalized)
         : normalized || input;
     }
-    records = lite.import(downgradeLiteNativeInput(adapterId, importInput, configuredNativeDowngrade), adapterId);
+    records = lite.import(importInput, adapterId);
   }
+
+  records = nativeDowngradeLiteSync(records, { policy: configuredNativeDowngrade }).records;
 
   const adOffset = Number.isFinite(adDurationMs) && adDurationMs > 0 ? Math.trunc(adDurationMs) : 0;
   const results = [];
@@ -1167,7 +1169,7 @@ export async function parseDanAny(input, options = {}) {
     try {
       const adapterId = detectLiteSync(liteInput, detectOpts);
       if (adapterId) {
-        const records = importLiteSync(downgradeLiteNativeInput(adapterId, liteInput, configuredNativeDowngrade), adapterId, detectOpts);
+        const records = nativeDowngradeLiteSync(importLiteSync(liteInput, adapterId, detectOpts), { policy: configuredNativeDowngrade }).records;
         const comments = [];
         for (const rec of records) {
           if (comments.length >= maxLines) break;
