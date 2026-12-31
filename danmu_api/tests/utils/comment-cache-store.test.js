@@ -744,3 +744,63 @@ test('L2 兼容旧 v1 Full、拒绝跨代格式、保留 epoch 清理防护与�
     { tier: 'lite', expectedEpoch: epoch }), false);
   assert.equal(await getCommentCacheWithL2(key), null);
 });
+
+test('同 tier L2 写入按物理 key 排队，较旧 generation 不会迟到覆盖新缓存', { timeout: 5000 }, async context => {
+  resetSearchState();
+  Globals.init({ LOG_LEVEL: 'error', COMMENT_CACHE_MINUTES: '5', COMMENT_CACHE_MIN_COUNT: '0',
+    UPSTASH_REDIS_REST_URL: 'https://redis.example.test', UPSTASH_REDIS_REST_TOKEN: 'mock-token' });
+  Globals.deployPlatform = 'cloudflare';
+  Globals.redisValid = true;
+  context.after(() => {
+    resetSearchState();
+    Globals.redisValid = false;
+  });
+
+  const key = 'https://example.test/same-tier-order';
+  const oldComments = [{ p: '1.00,1,0', m: 'old' }];
+  const newComments = [{ p: '2.00,1,0', m: 'new' }];
+  const timestamp = Date.now();
+  let releaseOld;
+  const oldGate = new Promise(resolve => { releaseOld = resolve; });
+  let oldStarted;
+  const oldAtSet = new Promise(resolve => { oldStarted = resolve; });
+  let sameKeyWrites = 0;
+  const hash = createHash('sha256').update(key).digest('hex');
+  const liteKey = `danmu:v1:c:${hash}-lite`;
+  const store = new Map();
+  context.mock.method(globalThis, 'fetch', async (url, options) => {
+    const target = new URL(url);
+    assert.equal(target.pathname.slice(0, 5), '/set/');
+    const redisKey = decodeURIComponent(target.pathname.slice(5));
+    if (redisKey === liteKey && ++sameKeyWrites === 1) {
+      oldStarted();
+      await oldGate;
+    }
+    store.set(redisKey, options.body);
+    return new Response(JSON.stringify({ result: 'OK' }));
+  });
+
+  const firstGeneration = setCommentCache(key, oldComments, { tier: 'lite', timestamp });
+  const oldWrite = writePersistedCommentCache(key, oldComments, {
+    tier: 'lite', timestamp, revision: 'old', expectedGeneration: firstGeneration,
+  });
+  await Promise.race([oldAtSet, oldWrite.then(() => { throw new Error('old write did not reach Redis'); })]);
+  const secondGeneration = setCommentCache(key, newComments, { tier: 'lite', timestamp: timestamp + 1 });
+  const newWrite = writePersistedCommentCache(key, newComments, {
+    tier: 'lite', timestamp: timestamp + 1, revision: 'new', expectedGeneration: secondGeneration,
+  });
+  try {
+    // Independent physical keys and other tiers must remain concurrent.
+    assert.equal(await writePersistedCommentCache(key + '/other', newComments, { tier: 'lite' }), true);
+    assert.equal(await writePersistedCommentCache(key, newComments, { tier: 'full' }), true);
+    assert.equal(sameKeyWrites, 1, 'new Lite must wait for old Lite write');
+  } finally {
+    releaseOld();
+  }
+  assert.deepEqual(await Promise.all([oldWrite, newWrite]), [true, true]);
+  assert.equal(sameKeyWrites, 2);
+  const stored = store.get(liteKey);
+  const result = JSON.parse(stored.startsWith('gz:') ? gunzipSync(Buffer.from(stored.slice(3), 'base64')) : stored.slice(4));
+  assert.equal(result.revision, 'new');
+  assert.deepEqual(result.comments, newComments);
+});

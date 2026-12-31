@@ -28,14 +28,20 @@ let localRedisModulePromise = null;
 let lastDiskSweepAt = 0;
 let fileSeq = 0;
 const pendingPersistenceWrites = new Set();
+const persistenceWritesByKey = new Map();
 
-function trackPersistenceWrite(write) {
-  const promise = Promise.resolve().then(write);
+// Serialize writes to the same physical key (including all configured L2
+// backends). Different keys/tiers can still progress independently.
+function trackPersistenceWrite(key, write) {
+  const previous = persistenceWritesByKey.get(key);
+  const promise = (previous ? previous.catch(() => {}) : Promise.resolve()).then(write);
+  persistenceWritesByKey.set(key, promise);
   pendingPersistenceWrites.add(promise);
-  promise.then(
-    () => pendingPersistenceWrites.delete(promise),
-    () => pendingPersistenceWrites.delete(promise),
-  );
+  const cleanup = () => {
+    pendingPersistenceWrites.delete(promise);
+    if (persistenceWritesByKey.get(key) === promise) persistenceWritesByKey.delete(key);
+  };
+  promise.then(cleanup, cleanup);
   return promise;
 }
 
@@ -358,6 +364,7 @@ async function writeLayeredPayload(redisKey, diskFileName, payload, { ttlSeconds
   const useUpstash = canUseUpstashCommentCache();
   if (!useLocalRedis && !useDisk && !useUpstash) return false;
 
+  if ((expectedEpoch !== undefined && expectedEpoch !== getCommentCacheEpoch()) || !stillCurrent()) return false;
   const { diskBytes, redisValue } = await encodePayload(payload);
   if ((expectedEpoch !== undefined && expectedEpoch !== getCommentCacheEpoch()) || !stillCurrent()) return false;
   const tasks = [];
@@ -423,9 +430,16 @@ export async function readPersistedCommentCacheState(cacheKey, { allowStale = fa
   // A remote backfill must never write a Lite payload to the Full namespace.
   if (hit.fresh && hit.source === 'upstash' && (canUseDiskCommentCache() || canUseLocalRedisCommentCache())) {
     const retentionSeconds = getStaleRetentionSeconds();
-    trackPersistenceWrite(async () => {
+    trackPersistenceWrite(hit.redisKey, async () => {
+      const canPromote = () => {
+        const current = getCommentCacheEntry(cacheKey);
+        return cacheEpoch === getCommentCacheEpoch()
+          && (!current || current.tier !== hit.tier || current.timestamp < hit.payload.ts
+            || (current.timestamp === hit.payload.ts && (current.revision ?? null) === (hit.payload.revision ?? null)));
+      };
+      if (!canPromote()) return;
       const { diskBytes, redisValue } = await encodePayload(hit.payload);
-      if (cacheEpoch !== getCommentCacheEpoch()) return;
+      if (!canPromote()) return;
       const tasks = [];
       if (canUseDiskCommentCache()) tasks.push(writeDiskFile(hit.diskFileName, diskBytes));
       if (canUseLocalRedisCommentCache()) {
@@ -447,7 +461,7 @@ export async function writePersistedCommentCache(cacheKey, comments, {
   if (expectedEpoch !== getCommentCacheEpoch()) return false;
   const hash = await sha256Hex(cacheKey);
   const keys = tierKeys(COMMENT_KEY_PREFIX, 'c', hash, tier);
-  return trackPersistenceWrite(() => writeLayeredPayload(
+  return trackPersistenceWrite(keys.redisKey, () => writeLayeredPayload(
     keys.redisKey, keys.diskFileName,
     { v: 1, ts: timestamp, tier, revision, comments },
     { ttlSecondsOverride: getStaleRetentionSeconds(), expectedEpoch,
@@ -531,7 +545,7 @@ export async function writePersistedFormattedCache(cacheKey, formatCacheKey, con
   if (!serialized) return false;
   const hash = await formattedHash(cacheKey, formatCacheKey, revision);
   const keys = tierKeys(FORMAT_KEY_PREFIX, 'f', hash, tier);
-  return trackPersistenceWrite(() => writeLayeredPayload(
+  return trackPersistenceWrite(keys.redisKey, () => writeLayeredPayload(
     keys.redisKey, keys.diskFileName,
     { v: 1, ts: Date.now(), tier, revision, converted: serialized },
     { expectedEpoch },
