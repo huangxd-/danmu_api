@@ -653,7 +653,7 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 | HONGGUO_MERGE_ALL_EPISODES | 【可选】红果短剧是否将所有集弹幕按集号合并为一集返回，默认为`false`。启用后每集弹幕时间会累加前面各集时长，搜索结果保留真实集数并在剧集列表中显示“全集（共 N 集）”；管理页获取全集前会再次确认，并通过分片请求降低长连接超时概率       |
 | DAN_ANY_MODE | 【可选】`dan-any` 解析与转换模式，默认为`auto`。可选值：`auto`（按有效内存、V8 堆上限和 CPU 自动选择）、`dual`（前台轻量 + 后台全量热切换；低配/堆预算不足时保留 Lite）、`lite`（仅轻量引擎，内存与延迟最低）、`full`（直接全量引擎；低堆限或大批量任务超出 V8 堆预算时会拒绝并报错）。大量弹幕或低版本 Node（尤其 Node 18）使用 `full` 时可能耗时数秒至数十秒；通常优先使用 `auto` |
 | DAN_ANY_BACKEND | 【可选】`dan-any` 计算后端，默认为`auto`。可选值：`auto`（按设备内存水位、任务与 WasmGC 能力自动选最优后端，低内存环境不预热 WASM 防 OOM）、`wasm`（优先 WebAssembly）、`js`（强制纯 JS 后端） |
-| DAN_ANY_NATIVE_DOWNGRADE | 【可选】`dan-any` 高级弹幕（如 B 站 mode 7/BAS）降级策略，默认为`raw_text`。可选值：`raw_text`（优先提取展示正文，无法解析的可打印文本保留原文）、`drop`（丢弃无法解析的高级弹幕）、`off`（关闭降级插件） |
+| DAN_ANY_NATIVE_DOWNGRADE | 【可选】`dan-any` 高级弹幕（如 B 站 mode 7/BAS）降级策略，默认为`raw_text`。可选值：`raw_text`（优先提取展示正文，无法解析的可打印文本保留原文；Lite 的 B 站结构化 JSON/代码/BAS 若无法提取正文则丢弃，不显示原始载荷）、`drop`（丢弃无法解析的高级弹幕）、`off`（关闭降级插件） |
 | DAN_ANY_EXPORT_EMBED | 【可选】`dan-any` 平台格式导出元数据模式，默认为`default`。可选值：`default`（沿用适配器默认）、`embed`（嵌入无损还原元数据）、`lossy`（仅保留有损扩展）、`none`（纯净原生导出，不附带 `dan_any` 扩展字段） |
 | DANMU_OUTPUT_FORMAT    | 【可选】弹幕输出格式，默认为`json`，可选值：`json`、`xml`、`ass`及所有 `dan-any` v3 支持的可导出格式，查询参数`?format=...`优先于环境变量       |
 | ASS_FONT_NAME | 【可选】ASS 字体，默认`Microsoft YaHei`，可选择常用字体预设或输入任意字体名，需播放器系统已安装；空值回退默认字体 |

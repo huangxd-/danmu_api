@@ -5,6 +5,7 @@ import { log } from "../utils/log-util.js";
 import { httpGet, httpGetWithStreamCheck } from "../utils/http-util.js";
 import { parseDanmakuBase64, base64ToBytes, md5, convertToAsciiSum, decodeHtmlEntities } from "../utils/codec-util.js";
 import { importSourceDanAny } from "../utils/dan-any.js";
+import { downgradeBiliNativeText } from "../utils/dan-any-lite-native-downgrade.js";
 import { generateValidStartDate } from "../utils/time-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { titleMatches, titleDecisionMeta, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle, extractEpisodeNumberFromTitle, withDubVersionLabel, stripDubVersionLabel, normalizeTitleForMatch, formatDubVersionTitle } from "../utils/common-util.js";
@@ -1524,7 +1525,17 @@ export default class BilibiliSource extends BaseSource {
       if (fallback.length === 0) {
         throw new Error('[bilibili] 分片 dan-any 未发现符合项');
       }
-      return combinePostProcess ? combinePostProcess(fallback) : fallback;
+      const policy = globals.danAnyNativeDowngrade;
+      const downgraded = [];
+      for (const item of fallback) {
+        if (policy === 'off' || ![7, 8, 9].includes(item.mode)) {
+          downgraded.push(item);
+          continue;
+        }
+        const content = downgradeBiliNativeText(item.content, item.mode, policy);
+        if (content !== null) downgraded.push({ ...item, content, mode: 1 });
+      }
+      return combinePostProcess ? combinePostProcess(downgraded) : downgraded;
     };
 
     const ctx = bilibiliSegmentContext.get(segment);

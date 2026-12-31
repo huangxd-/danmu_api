@@ -157,7 +157,11 @@ test('importSourceDanAny Lite 模式支持对象直通、adDurationMs 偏移、�
 
   const pbBytes = new Uint8Array([
     ...encodeBiliSegItem({ progress: 2500, mode: 1, content: '普通滚动' }),
+    ...encodeBiliSegItem({ progress: 6500, mode: 7, content: JSON.stringify([0.05, 0.1, '1-1', 4, '高级正文']) }),
     ...encodeBiliSegItem({ progress: 8000, mode: 7, content: '{"role":"年轻韩立"}' }),
+    ...encodeBiliSegItem({ progress: 9000, mode: 9, content: 'def text t { content = "BAS 正文" }' }),
+    ...encodeBiliSegItem({ progress: 10000, mode: 8, content: 'Player.seek(0);' }),
+    ...encodeBiliSegItem({ progress: 11000, mode: 1, content: '{"role":"普通 JSON"}' }),
   ]);
   for (const backend of ['js', 'wasm']) {
     setDanAnyBackendForTest(backend);
@@ -168,7 +172,9 @@ test('importSourceDanAny Lite 模式支持对象直通、adDurationMs 偏移、�
       });
       assert.deepEqual(parsed, [
         { progress: 2500, mode: 1, content: '普通滚动' },
-        { progress: 8000, mode: 1, content: '{"role":"年轻韩立"}' },
+        { progress: 6500, mode: 1, content: '高级正文' },
+        { progress: 9000, mode: 1, content: 'BAS 正文' },
+        { progress: 11000, mode: 1, content: '{"role":"普通 JSON"}' },
       ]);
     } finally {
       setDanAnyBackendForTest('auto');

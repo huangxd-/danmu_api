@@ -10,6 +10,7 @@ import { detectLiteSync, importLiteSync } from '@dan-uni/dan-any/lite/adapters/a
 import { log } from '../danmu_api/utils/log-util.js';
 import { decompressBrotli } from '../danmu_api/utils/codec-util.js';
 import { AsyncLocalStorage } from './stubs.js';
+import { downgradeLiteNativeInput } from '../danmu_api/utils/dan-any-lite-native-downgrade.js';
 import {
   placementToMode, mapNormalizedItem, looksLikeUtf16,
   resolveAssParams, commentsToLiteRecords, sanitizeXmlText, sanitizeXmlComment,
@@ -47,7 +48,9 @@ function lite() {
 
 // ---------- 配置/模式（恒 lite） ----------
 let configuredExportEmbed = 'default';
-export function configureDanAny({ exportEmbed } = {}) {
+let configuredNativeDowngrade = 'raw_text';
+export function configureDanAny({ exportEmbed, nativeDowngrade } = {}) {
+  if (['raw_text', 'drop', 'off'].includes(nativeDowngrade)) configuredNativeDowngrade = nativeDowngrade;
   if (exportEmbed) configuredExportEmbed = exportEmbed;
 }
 export function getDanAnyBackend() { return 'js'; }
@@ -144,7 +147,7 @@ export async function importSourceDanAny(adapterId, input, options = {}) {
   const isObjectInput = typeof input !== 'string' && !(input instanceof Uint8Array);
   const records = isObjectInput
     ? lite().importObject(input, adapterId)
-    : lite().import(input, adapterId);
+    : lite().import(downgradeLiteNativeInput(adapterId, input, configuredNativeDowngrade), adapterId);
   const adOffset = Number.isFinite(adDurationMs) && adDurationMs > 0 ? Math.trunc(adDurationMs) : 0;
   const results = [];
   for (let index = 0; index < records.length; index++) {
@@ -201,7 +204,7 @@ export async function parseDanAny(input, options = {}) {
   try {
     const adapterId = detectLiteSync(liteInput, detectOpts);
     if (!adapterId) return null;
-    const records = importLiteSync(liteInput, adapterId, detectOpts);
+    const records = importLiteSync(downgradeLiteNativeInput(adapterId, liteInput, configuredNativeDowngrade), adapterId, detectOpts);
     const comments = [];
     for (const rec of records) {
       if (comments.length >= maxLines) break;
