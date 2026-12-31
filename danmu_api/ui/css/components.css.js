@@ -4178,4 +4178,110 @@ body.modal-open {
 .env-config-toolbar {
     /* 继承 preview-toolbar 样式 */
 }
+
+/* dan-any 详细统计 */
+.danmu-analytics {
+    margin-bottom: 14px;
+    background: var(--theme-panel-bg);
+    border: 1px solid var(--theme-border);
+    border-radius: var(--app-radius-card-sm);
+    padding: 14px;
+}
+
+.danmu-analytics-status {
+    color: var(--theme-muted);
+    font-size: 12px;
+    text-align: center;
+    padding: 8px 0;
+}
+
+.danmu-analytics-heading {
+    font-size: 14px;
+    font-weight: 600;
+    margin-bottom: 10px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--theme-border);
+}
+
+.danmu-analytics-engine {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--theme-muted);
+    margin-left: 6px;
+}
+
+.danmu-analytics-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    gap: 10px;
+}
+
+.danmu-analytics-card {
+    border: 1px solid var(--theme-border);
+    border-radius: var(--app-radius-card-sm);
+    padding: 10px;
+    min-width: 0;
+}
+
+.danmu-analytics-card h4 {
+    margin: 0 0 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--theme-accent);
+}
+
+.danmu-analytics-wide { grid-column: span 2; }
+
+.danmu-analytics-bars {
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 90px;
+    padding: 0 2px;
+}
+
+.danmu-analytics-bar {
+    flex: 1;
+    min-width: 2px;
+    background: linear-gradient(180deg, var(--theme-accent), rgba(var(--app-primary-rgb), 0.35));
+    border-radius: 2px 2px 0 0;
+}
+
+.danmu-analytics-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    line-height: 1.8;
+}
+
+.danmu-analytics-rank {
+    color: var(--theme-muted);
+    min-width: 14px;
+}
+
+.danmu-analytics-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+    flex: none;
+    border: 1px solid var(--theme-border);
+}
+
+.danmu-analytics-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.danmu-analytics-count {
+    color: var(--theme-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 500px) {
+    .danmu-analytics-wide { grid-column: span 1; }
+}
 `;

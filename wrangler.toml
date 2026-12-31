@@ -4,4 +4,10 @@ compatibility_date = "2025-09-13"
 keep_vars = true
 compatibility_flags = ["nodejs_compat"]
 
+[build]
+command = "npm run build-dan-any-web"
+
+[assets]
+directory = "./danmu_api/ui/web"
+
 [previews]

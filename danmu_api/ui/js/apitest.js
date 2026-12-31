@@ -110,6 +110,7 @@ let danmuTestState = {
     currentManualEpisodeCallTraceBase: null,
     nextDanmuRequestId: 0,
     activeDanmuRequestId: 0,
+    analyticsRequest: null,
     nextDanmuFlowRequestId: 0,
     activeDanmuFlowRequestId: 0,
     nextManualBangumiRequestId: 0,
@@ -783,6 +784,8 @@ function isCurrentManualBangumiRequest(requestId) {
 
 function invalidateActiveDanmuRequest() {
     danmuTestState.activeDanmuRequestId = 0;
+    danmuTestState.analyticsRequest?.abort();
+    danmuTestState.analyticsRequest = null;
 }
 
 function setDanmuFlowButtonLoading(btn, requestId, loading) {
@@ -1438,11 +1441,13 @@ function displayManualEpisodeList(animeTitle, episodes, declaredEpisodeCount) {
 
 // 返回搜索结果
 function backToManualSearch() {
+    invalidateActiveDanmuRequest();
     showDanmuView(['manual-anime-list'], ['manual-episode-list', 'danmu-result-area']);
 }
 
 // 返回剧集列表
 function backToEpisodeList() {
+    invalidateActiveDanmuRequest();
     showDanmuView(['manual-episode-list'], ['danmu-result-area']);
 }
 
@@ -1556,6 +1561,7 @@ async function fetchDanmuForTest(episodeId, title, source, traceBase, sourceUrl,
         if (!confirmed) return;
     }
     addLog('获取弹幕: ' + episodeId + ' (' + title + ')', 'info');
+    invalidateActiveDanmuRequest();
     const requestId = ++danmuTestState.nextDanmuRequestId;
     danmuTestState.activeDanmuRequestId = requestId;
     let requestTrace = null;
@@ -1658,6 +1664,7 @@ async function fetchDanmuForTest(episodeId, title, source, traceBase, sourceUrl,
             '<div class="danmu-stats" id="danmu-stats"></div>' +
             renderDanmuCallTrace(requestTrace) +
             '<div class="danmu-heatmap-container"><h3 class="danmu-section-title">弹幕热力图</h3><div class="danmu-heatmap" id="danmu-heatmap"></div></div>' +
+            '<div class="danmu-analytics" id="danmu-analytics"><div class="danmu-analytics-status">正在加载 dan-any 统计…</div></div>' +
             '<div class="danmu-list-area"><h3 class="danmu-section-title">弹幕列表</h3>' +
                 '<div class="danmu-list-tools">' +
                     '<div class="preview-search danmu-search">' +
@@ -1672,9 +1679,15 @@ async function fetchDanmuForTest(episodeId, title, source, traceBase, sourceUrl,
             '</div>';
 
         applyDanmuFilter();
-        renderDanmuStats(data, elapsed, title, durationSeconds, filterCounts);
+        renderDanmuStats(data, elapsed, title, durationSeconds);
         renderDanmuHeatmap(data.comments, durationSeconds);
         renderDanmuList();
+        if (!isCurrentDanmuRequest(requestId)) return;
+        if (normalizedCollectionCount > 1) {
+            document.getElementById('danmu-analytics').innerHTML = '<div class="danmu-analytics-status">合集分片保留弹幕热力图；可选择单集查看详细统计。</div>';
+        } else {
+            void loadDanAnyAnalyticsForTest(episodeId, requestId, durationSeconds);
+        }
 
         setTimeout(() => resultArea.scrollIntoView({ behavior: 'smooth', block: 'start' }), 10);
     } catch (e) {
@@ -1807,9 +1820,132 @@ async function exportDanmu() {
 }
 
 // =====================
+// dan-any 弹幕统计（danuni.v3.bundle）
+// =====================
+const DAN_ANY_ANALYTICS_PLACEMENT_LABELS = { 1: '滚动', 2: '逆向', 3: '顶部', 4: '底部' };
+const DAN_ANY_FIELD_COLORS = ['#60a5fa', '#34d399', '#fbbf24', '#f472b6', '#a78bfa', '#22d3ee', '#fb923c', '#f87171'];
+
+function escapeAnalyticsText(value) {
+    return escapeHtml(value == null ? '' : String(value));
+}
+
+function renderDanAnyFieldCard(title, buckets, colorFormatter = null) {
+    const rows = (Array.isArray(buckets) ? buckets : []).slice(0, 10);
+    const body = rows.length
+        ? rows.map((item, index) => {
+            const color = colorFormatter ? colorFormatter(item) : DAN_ANY_FIELD_COLORS[index % DAN_ANY_FIELD_COLORS.length];
+            const safeColor = /^#[0-9a-f]{6}$/i.test(color) ? color : DAN_ANY_FIELD_COLORS[index % DAN_ANY_FIELD_COLORS.length];
+            return '<div class="danmu-analytics-row">' +
+                '<span class="danmu-analytics-dot" style="background:' + safeColor + '"></span>' +
+                '<span class="danmu-analytics-label" title="' + escapeAnalyticsText(item.label) + '">' + escapeAnalyticsText(item.label) + '</span>' +
+                '<span class="danmu-analytics-count">' + item.count + '</span>' +
+            '</div>';
+        }).join('')
+        : '<div class="danmu-empty-text">无数据</div>';
+    return '<div class="danmu-analytics-card"><h4>' + escapeAnalyticsText(title) + '</h4>' + body + '</div>';
+}
+
+function renderDanAnyAnalytics(reports, engine) {
+    const container = document.getElementById('danmu-analytics');
+    if (!container) return;
+    const heat = reports.heatmap || { points: [] };
+    const content = reports.content_stats || { entries: [] };
+    const fields = reports.field_stats || {};
+    const daily = reports.daily_heatmap || { days: [] };
+
+    const peak = heat.points.reduce((best, point) => point.count > (best?.count || 0) ? point : best, null);
+    const heatBars = heat.points.map(point => {
+        const pct = peak && peak.count > 0 ? Math.max(2, (point.count / peak.count) * 100) : 2;
+        return '<div class="danmu-analytics-bar" style="height:' + pct.toFixed(1) + '%" title="' +
+            escapeAnalyticsText(formatDuration(point.timeMs / 1000) + ' · ' + point.count + ' 条') + '"></div>';
+    }).join('');
+
+    const contentRows = (content.entries || []).slice(0, 10).map((item, index) =>
+        '<div class="danmu-analytics-row">' +
+            '<span class="danmu-analytics-rank">' + (index + 1) + '</span>' +
+            '<span class="danmu-analytics-label" title="' + escapeAnalyticsText(item.text) + '">' + escapeAnalyticsText(item.text) + '</span>' +
+            '<span class="danmu-analytics-count">' + item.count + '</span>' +
+        '</div>').join('') || '<div class="danmu-empty-text">无数据</div>';
+
+    const dailyRows = (daily.days || []).slice(-30).map(day =>
+        '<div class="danmu-analytics-row">' +
+            '<span class="danmu-analytics-label">' + escapeAnalyticsText(day.date) + '</span>' +
+            '<span class="danmu-analytics-count">' + day.count + '</span>' +
+        '</div>').join('') || '<div class="danmu-empty-text">缺少发送时间</div>';
+
+    const colorBuckets = (fields.colors || []).map(item => ({ label: item.key, count: item.count, color: item.key }));
+    const placementBuckets = (fields.placements || []).map(item => ({
+        label: DAN_ANY_ANALYTICS_PLACEMENT_LABELS[item.key] || ('位置 ' + item.key),
+        count: item.count,
+    }));
+    const fontSizeBuckets = (fields.fontSizes || []).map(item => ({ label: item.key + 'px', count: item.count }));
+    const authorBuckets = (fields.authors || []).map(item => ({ label: item.key, count: item.count }));
+    const sourceBuckets = (fields.sources || []).map(item => ({ label: item.key, count: item.count }));
+    const tagBuckets = (fields.tags || []).map(item => ({ label: '标签 ' + item.key, count: item.count }));
+    const platformBuckets = (fields.platforms || []).map(item => ({ label: item.platform || item.key || '未知', count: item.count }));
+
+    container.innerHTML =
+        '<div class="danmu-analytics-heading">dan-any 详细统计 <span class="danmu-analytics-engine">' +
+            (engine === 'full' ? 'WASM Full' : 'Lite JS') + '</span></div>' +
+        (engine === 'lite' ? '<p class="danmu-analytics-status">Lite 不提供标签与平台统计</p>' : '') +
+        '<div class="danmu-analytics-grid">' +
+            '<div class="danmu-analytics-card danmu-analytics-wide"><h4>高能进度条</h4>' +
+                '<div class="danmu-analytics-bars">' + (heatBars || '<div class="danmu-empty-text">无数据</div>') + '</div>' +
+            '</div>' +
+            '<div class="danmu-analytics-card"><h4>刷屏最多</h4>' + contentRows + '</div>' +
+            '<div class="danmu-analytics-card"><h4>每日弹幕</h4>' + dailyRows + '</div>' +
+            renderDanAnyFieldCard('位置', placementBuckets) +
+            renderDanAnyFieldCard('颜色', colorBuckets, item => item.color) +
+            renderDanAnyFieldCard('字号', fontSizeBuckets) +
+            renderDanAnyFieldCard('作者', authorBuckets) +
+            (Array.isArray(fields.sources) ? renderDanAnyFieldCard('来源', sourceBuckets) : '') +
+            (engine === 'full' ? renderDanAnyFieldCard('标签', tagBuckets) + renderDanAnyFieldCard('平台', platformBuckets) : '') +
+        '</div>';
+}
+
+async function loadDanAnyAnalyticsForTest(episodeId, requestId, durationSeconds) {
+    if (!isCurrentDanmuRequest(requestId)) return;
+    const runtime = window.danAnyStatsRuntime;
+    if (!runtime) {
+        const container = document.getElementById('danmu-analytics');
+        if (container) container.innerHTML = '<div class="danmu-analytics-status">dan-any 统计组件未加载</div>';
+        return;
+    }
+    const maxTime = durationSeconds > 0 ? Math.round(durationSeconds * 1000) : undefined;
+    const controller = new AbortController();
+    danmuTestState.analyticsRequest = controller;
+    try {
+        runtime.warmUpDanAnyWeb();
+        const statsUrl = '/api/v2/comment/' + episodeId + '?format=json&statsbundle=true';
+        const response = await fetch(buildApiUrl(statsUrl), { signal: controller.signal });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        if (response.headers.get('content-type')?.split(';')[0] !== 'application/octet-stream') {
+            throw new Error('服务端未返回弹幕统计数据');
+        }
+        const bundleBytes = new Uint8Array(await response.arrayBuffer());
+        if (!isCurrentDanmuRequest(requestId)) return;
+        const { engine, reports } = await runtime.computeDanAnyStats(bundleBytes, {
+            videoDurationMs: maxTime,
+            targetBuckets: 60,
+            topN: 10,
+        }, controller.signal);
+        if (isCurrentDanmuRequest(requestId)) {
+            renderDanAnyAnalytics(reports, engine);
+        }
+    } catch (e) {
+        const container = document.getElementById('danmu-analytics');
+        if (container && isCurrentDanmuRequest(requestId) && !controller.signal.aborted) {
+            container.innerHTML = '<div class="danmu-analytics-status">dan-any 统计失败：' + escapeAnalyticsText(e.message) + '</div>';
+        }
+    } finally {
+        if (danmuTestState.analyticsRequest === controller) danmuTestState.analyticsRequest = null;
+    }
+}
+
+// =====================
 // 弹幕统计
 // =====================
-function renderDanmuStats(data, elapsed, title, durationSeconds, filterCounts) {
+function renderDanmuStats(data, elapsed, title, durationSeconds) {
     const comments = data.comments;
     const count = comments.length;
 
@@ -1819,40 +1955,14 @@ function renderDanmuStats(data, elapsed, title, durationSeconds, filterCounts) {
     const durationMin = maxTime / 60;
     const avgDensity = durationMin > 0 ? (count / durationMin).toFixed(1) : '0';
 
-    // 高能时刻：找密度最高的30秒区间
-    const segLen = 30;
-    const segCount = Math.ceil(maxTime / segLen) || 1;
-    const segs = new Array(segCount).fill(0);
-    comments.forEach(c => {
-        const t = c.t !== undefined ? c.t : parseDanmuTime(c.p);
-        if (t > maxTime) return; // 跳过异常时间点
-        const idx = Math.min(Math.floor(t / segLen), segCount - 1);
-        segs[idx]++;
-    });
-    let hotIdx = 0;
-    for (let i = 1; i < segs.length; i++) {
-        if (segs[i] > segs[hotIdx]) hotIdx = i;
-    }
-    const hotStart = hotIdx * segLen;
-    const hotMoment = formatDuration(hotStart) + ' - ' + formatDuration(hotStart + segLen);
-
-    const coloredCount = comments.reduce((sum, comment) => {
-        if (!comment || !comment.p) return sum;
-        const color = parseInt(String(comment.p).split(',')[2], 10);
-        return Number.isFinite(color) && color !== 16777215 ? sum + 1 : sum;
-    }, 0);
-    const coloredRatio = count > 0 ? ((coloredCount / count) * 100).toFixed(1) + '%' : '--';
-
     const container = document.getElementById('danmu-stats');
     container.innerHTML =
         '<div class="danmu-stats-title">' + escapeHtml(title) + '</div>' +
         '<div class="danmu-stats-grid">' +
             '<div class="danmu-stat-card"><div class="stat-value">' + count + '</div><div class="stat-label">弹幕数</div></div>' +
             '<div class="danmu-stat-card"><div class="stat-value">' + formatDuration(maxTime) + '</div><div class="stat-label">时长</div></div>' +
-            '<div class="danmu-stat-card"><div class="stat-value">' + hotMoment + '</div><div class="stat-label">高能时刻</div></div>' +
             '<div class="danmu-stat-card"><div class="stat-value">' + avgDensity + ' 条/分</div><div class="stat-label">平均密度</div></div>' +
             '<div class="danmu-stat-card"><div class="stat-value">' + elapsed + 's</div><div class="stat-label">请求耗时</div></div>' +
-            '<div class="danmu-stat-card"><div class="stat-value">' + coloredRatio + '</div><div class="stat-label">彩色占比</div></div>' +
         '</div>';
 }
 

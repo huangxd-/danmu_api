@@ -625,6 +625,7 @@ export const HTML_TEMPLATE = /* html */ `
         ${systemSettingsJsContent}
         ${localDanmuJsContent}
     </script>
+    <script defer src="/ui/dan-any/dan-any-stats-bridge.js"></script>
 </body>
 </html>
 `;

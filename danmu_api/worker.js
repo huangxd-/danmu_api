@@ -525,6 +525,10 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
     const durationParam = url.searchParams.get('duration');
     const segmentFlag = segmentFlagParam === 'true' || segmentFlagParam === '1';
     const includeDuration = durationParam === 'true' || durationParam === '1';
+    const statsBundle = ['true', '1'].includes(url.searchParams.get('statsbundle'));
+    const commentFormat = !segmentFlag && statsBundle && (!queryFormat || queryFormat.toLowerCase() === 'json')
+      ? 'danuni.v3.bundle'
+      : queryFormat;
 
     // ⚠️ 限流设计说明：
     // 1. 先检查缓存，缓存命中时直接返回，不计入限流次数
@@ -538,7 +542,7 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
       const cacheState = { ...(await getCommentCacheStateWithL2(cacheKey)), cacheKey };
       if (cacheState.comments !== null) {
         log("info", `[system] [Rate Limit] Cache hit for URL: ${videoUrl}, skipping rate limit check`);
-        return getCommentByUrl(videoUrl, queryFormat, segmentFlag, includeDuration, cacheState);
+        return getCommentByUrl(videoUrl, commentFormat, segmentFlag, includeDuration, cacheState);
       }
 
       // 缓存未命中，执行限流检查
@@ -550,7 +554,7 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
       }
 
       // 通过URL获取弹幕
-      return getCommentByUrl(videoUrl, queryFormat, segmentFlag, includeDuration, cacheState);
+      return getCommentByUrl(videoUrl, commentFormat, segmentFlag, includeDuration, cacheState);
     }
 
     // 否则通过commentId获取弹幕
@@ -572,7 +576,7 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
       cacheState = { ...(await getCommentCacheStateWithL2(cacheKey)), cacheKey };
       if (cacheState.comments !== null) {
         log("info", `[system] [Rate Limit] Cache hit for URL: ${urlForComment}, skipping rate limit check`);
-        return getComment(path, queryFormat, segmentFlag, clientIp, includeDuration, false, cacheState);
+        return getComment(path, commentFormat, segmentFlag, clientIp, includeDuration, false, cacheState);
       }
     }
 
@@ -584,7 +588,7 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
       );
     }
 
-    return getComment(path, queryFormat, segmentFlag, clientIp, includeDuration, false, cacheState);
+    return getComment(path, commentFormat, segmentFlag, clientIp, includeDuration, false, cacheState);
   }
 
   // POST /api/v2/segmentcomment - 接收segment类的JSON请求体
@@ -868,6 +872,11 @@ export default {
   },
 };
 
+function isBinaryResponse(response) {
+  const mediaType = response.headers.get('content-type')?.split(';', 1)[0].trim();
+  return ['application/octet-stream', 'application/x-protobuf', 'application/wasm'].includes(mediaType);
+}
+
 // --- Vercel 入口 ---
 export async function vercelHandler(req, res) {
   // 从请求头获取真实 IP
@@ -886,8 +895,7 @@ export async function vercelHandler(req, res) {
 
   res.status(response.status);
   response.headers.forEach((value, key) => res.setHeader(key, value));
-  const text = await response.text();
-  res.send(text);
+  res.send(isBinaryResponse(response) ? Buffer.from(await response.arrayBuffer()) : await response.text());
 }
 
 // --- Netlify 入口 ---
@@ -916,10 +924,12 @@ export async function netlifyHandler(event, context) {
     headers[key] = value;
   });
 
+  const isBinary = isBinaryResponse(response);
   return {
     statusCode: response.status,
     headers,
-    body: await response.text(),
+    body: isBinary ? Buffer.from(await response.arrayBuffer()).toString('base64') : await response.text(),
+    ...(isBinary ? { isBase64Encoded: true } : {}),
   };
 }
 

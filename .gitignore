@@ -4,3 +4,4 @@ node_modules
 .env
 .cache
 dist
+/danmu_api/ui/web/
