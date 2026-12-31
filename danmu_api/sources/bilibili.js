@@ -1080,6 +1080,7 @@ export default class BilibiliSource extends BaseSource {
 
         duration = data.data.pages[p - 1].duration;
         cid = data.data.pages[p - 1].cid;
+        aid = data.data.aid || aid;
       } catch (error) {
         log("error", "[bilibili] 请求普通投稿视频信息失败:", error);
         return null;
@@ -1109,7 +1110,7 @@ export default class BilibiliSource extends BaseSource {
             const data = typeof res.data === "string" ? JSON.parse(res.data) : res.data;
             if (data.code === 0 && data.result) {
                const ep = data.result.episodes.find(e => e.id == epid);
-               if (ep) { cid = ep.cid; duration = ep.duration / 1000; title = ep.share_copy; success = true; }
+               if (ep) { cid = ep.cid; aid = ep.aid; duration = ep.duration / 1000; title = ep.share_copy; success = true; }
             }
         }
 
@@ -1182,6 +1183,7 @@ export default class BilibiliSource extends BaseSource {
         // 默认获取第一集的弹幕
         const firstEpisode = data.result.episodes[0];
         cid = firstEpisode.cid;
+        aid = firstEpisode.aid;
         duration = firstEpisode.duration / 1000;
         title = firstEpisode.share_copy;
 
@@ -1370,7 +1372,10 @@ export default class BilibiliSource extends BaseSource {
       }
       const view = await fetchDmViewConfig();
       const segmentSize = view?.segmentSize || 360;
-      const maxLen = view?.total || (duration > 0 ? Math.ceil(duration / segmentSize) : 36);
+      // dm/web/view 缺少 pid（aid）时可能返回默认 total=100，而非实际分段数。
+      const maxLen = aid && view?.total > 0
+        ? view.total
+        : (duration > 0 ? Math.ceil(duration / segmentSize) : (view?.total || 36));
       log("info", `[bilibili] ${channel} 分段: segmentSize=${segmentSize}, maxLen=${maxLen}`);
       return buildSegments(channel, segmentSize, maxLen);
     };
