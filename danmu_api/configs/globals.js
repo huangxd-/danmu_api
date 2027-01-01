@@ -61,6 +61,7 @@ export const Globals = {
   favoriteCache: new Map(), // 收藏剧集永久缓存，存储格式：{ keyword: { results, details, timestamp } }，无 TTL、无数量上限
   remoteTitleMappingTable: new Map(), // 远端剧名映射，查询时由本机映射优先兜底
   deployPlatform: '', // 部署平台配置
+  loopbackProxyPort: 5321,
   currentToken: '', // 标识当前可用token
 
   /**
@@ -101,7 +102,7 @@ export const Globals = {
 
   /**
    * 智能构建代理URL
-   * 逻辑：专用反代/万能反代直接替换/拼接URL（无视平台）；正向代理走5321端口（仅本地Node有效）
+   * 逻辑：专用反代/万能反代直接替换/拼接URL；正向代理走本机回环端口。
    * @param {string} targetUrl 原始目标URL
    * @returns {string} 处理后的URL
    */
@@ -174,13 +175,13 @@ export const Globals = {
         return `${cleanProxy}/${targetUrl}`;
     }
 
-    // 3. 正向代理 (仅支持本地回环代理服务的环境回退到 5321 中转；Serverless/边缘容器无 5321 监听，保持直连)
+    // 3. 正向代理（仅支持回环代理服务的环境启用）
     if (forwardProxy) {
         const procEnv = typeof process !== 'undefined' && process.env ? process.env : {};
         const mergedEnv = this.env && typeof this.env === 'object' ? { ...procEnv, ...this.env } : procEnv;
         const profile = detectRuntimePlatformProfile({ deployPlatform: this.deployPlatform, env: mergedEnv });
         if (profile.supportsLoopbackProxy) {
-          return `http://127.0.0.1:5321/proxy?url=${encodeURIComponent(targetUrl)}`;
+          return `http://127.0.0.1:${this.loopbackProxyPort}/proxy?url=${encodeURIComponent(targetUrl)}`;
         }
         return targetUrl;
     }

@@ -36,6 +36,7 @@ LogVar 弹幕 API 服务器
   - [本地运行](#本地运行)
   - [Forward/Rex 真机调试](#forwardrex-真机调试)
   - [Loon 插件](#loon-插件)
+  - [Bun 单文件构建（实验性）](#bun-单文件构建实验性)
   - [使用 Docker 运行](#使用-docker-运行)
   - [Docker 一键启动 【推荐】](#docker-一键启动-推荐)
     - [一键安装脚本](#一键安装脚本)
@@ -97,6 +98,7 @@ LogVar 弹幕 API 服务器
   - 优先级：查询参数 > 环境变量 > 默认值
   - 示例：`GET /api/v2/comment/10001?format=xml` 返回 XML 格式弹幕
   - **XML 格式说明**：完全遵循 Bilibili 标准格式，8字段标准弹幕属性
+  - **管理面板详细统计**：Node / Docker / Hugging Face 的 Node 服务可选使用浏览器 dan-any 统计资源（构建失败仅告警，不影响 API 启动）。Vercel、Netlify、EdgeOne、Cloudflare 和 Loon/Surge/Forward 等插件暂不提供详细统计，普通统计和热力图仍可使用。
   - **ASS 格式说明**：`?format=ass` 返回 `text/x-ssa; charset=utf-8` 字幕文本，使用 dan-any v3 内置 `generic-ass` 导出器，支持滚动、顶部和底部弹幕；画布可选 720p、1080p 或 4K，默认 1080p，字号、描边、行距和边距按 1080p 基准自动等比缩放，内置字宽估算与轨道碰撞避让，轨道满时跳过溢出弹幕，不嵌入 RAW 注释。样式仅通过 `ASS_*` 环境变量配置，非法值回退默认值；不支持样式查询参数。缓存只保存弹幕，配置变化后会重新渲染。分片地址列表及转换失败时保持 JSON；管理页可导出 `.ass`，Forward widget 不支持 ASS，保持 JSON。
 - **日志记录**：捕获 `console.log`（info 级别）和 `console.error`（error 级别），JSON 内容格式化输出。
 - **永久收藏缓存**：适合《火影忍者》《名侦探柯南》等集数较多、重复搜索耗时较长的剧集。只缓存剧集搜索结果，不缓存弹幕。
@@ -154,8 +156,8 @@ LogVar 弹幕 API 服务器
   - 系统管理
 
 ## 前置条件
-- Node.js（v18.0.0 或更高版本；理论兼容更低版本，请自行测试）
-- npm
+- Node.js 26 LTS（见 `.nvmrc`）；使用 nvm 时运行 `nvm install && nvm use`。
+- pnpm（版本见 `package.json` 的 `packageManager`）。Node.js 不附带 Corepack 时可运行 `npm install -g pnpm@10.34.11`。
 - Docker（可选，用于容器化部署）
 
 ## 本地运行
@@ -167,7 +169,7 @@ LogVar 弹幕 API 服务器
 
 2. **安装依赖**：
    ```bash
-   npm install
+   pnpm install --frozen-lockfile
    ```
 
 3. **配置应用**（可选）：
@@ -178,10 +180,14 @@ LogVar 弹幕 API 服务器
 
 4. **启动服务器**：
    ```bash
-   npm start
+   pnpm start
    ```
    服务器将在 `http://{ip}:9321` 运行，默认token是`87654321`。Node 服务默认通过 `::` 同时监听 IPv6 和 IPv4；不支持 IPv6 绑定时会自动回退到 `0.0.0.0`。IPv6 地址访问格式为 `http://[IPv6地址]:9321`。若操作系统强制启用了 `IPV6_V6ONLY`，需调整系统网络策略后才能通过同一监听端口接受 IPv4 连接。
-   如需修改端口，可设置环境变量 `DANMU_API_PORT`（例如 `DANMU_API_PORT=8080 npm start`）。
+   如需修改端口，可设置环境变量 `DANMU_API_PORT`（例如 `DANMU_API_PORT=8080 pnpm start`）；设为 `0` 时，主服务和回环代理都使用系统分配的端口。
+
+   旧版 Node.js 从 18.19 起保留服务运行兼容。独立的 Runtime compatibility CI 在 Node 18.19.0 上启用严格引擎校验，并运行 `pnpm test:node-min`，覆盖旧版 HTTP 传输、Web 资源构建与服务，以及本地弹幕导出的烟雾测试；全量测试和开发默认仍使用 Node 26。
+
+   请不要使用 `--no-optional` 安装：原生 Fetch 不可用或 Node 低于 20.19 时使用 `node-fetch`。现代 Node 优先使用 Undici 处理 DNS 固定连接和环境变量代理；打包环境未提供 Undici 时，回退到 `node-fetch`，仍保留固定连接或代理设置。标准 Docker 镜像使用 Node 26，保留 Undici，不打包 `node-fetch`。
    HTTPS 反向代理应传递 `X-Forwarded-Proto`；无法传递时可设置 `DANMU_API_PUBLIC_PROTO=https`，用于生成正确的对外弹幕链接。
 
    **热更新支持**：修改 `config/.env`，应用会自动检测并重新加载配置（无需重启应用）。
@@ -190,8 +196,13 @@ LogVar 弹幕 API 服务器
    ```bash
    # 启动
    node ./danmu_api/server.js
-   # 测试（danmu_api/tests 下的全部用例）
-   npm test
+   # 开发：监听文件变更并重启服务
+   pnpm dev
+   # 全量测试（与 CI 一致）
+   pnpm test
+   # 只跑 API / 插件测试
+   pnpm test:api
+   pnpm test:plugins
    # 只跑单个测试文件
    node --test danmu_api/tests/utils/merge-util.test.js
    # 构建forward弹幕插件
@@ -199,29 +210,29 @@ LogVar 弹幕 API 服务器
    # 测试forward弹幕插件（真实联网，需手动执行）
    node forward/forward-widget.spec.js
    # 测试 Rex JavaScriptCore 沙箱全链路（macOS + Xcode/Swift，独立 opt-in）
-   npm run test:rex-jsc
+   pnpm test:rex-jsc
    # 真实联网检查全部源（macOS + Xcode/Swift）
-   npm run test:rex-jsc:live
+   pnpm test:rex-jsc:live
    # 仅检查指定源；列出全部范围/配置要求用 --list
-   npm run test:rex-jsc:live -- --sources bilibili,hongguo
+   pnpm test:rex-jsc:live --sources bilibili,hongguo
    # 默认最多 4 个源并行；设为 1 恢复串行，支持任意正安全整数
-   npm run test:rex-jsc:live -- --concurrency 4
+   pnpm test:rex-jsc:live --concurrency 4
    # 显式读取配置并保存脱敏报告（不会自动读取 config/.env）
-   npm run test:rex-jsc:live -- --env-file config/.env --report /tmp/rex-jsc-live.json
+   pnpm test:rex-jsc:live --env-file config/.env --report /tmp/rex-jsc-live.json
    ```
 
    > 默认离线测试用例位于 `danmu_api/tests/`，目录与 `danmu_api/` 源码目录一一对应（`utils/`、`sources/`、`apis/`、`configs/`、`models/`、`ui/`），
    > 跨模块的请求级用例放在 `tests/` 顶层，共享夹具在 `tests/helpers/`。
-   > `npm test` 使用 `node --test --test-concurrency=1`：本地弹幕与 Bangumi Data 用例会读写仓库根目录的 `.cache/`，
+   > `pnpm test` 使用 `node --test --test-concurrency=1`：本地弹幕与 Bangumi Data 用例会读写仓库根目录的 `.cache/`，
    > 因此测试文件必须串行执行，请勿去掉 `--test-concurrency=1`。
-   > 该命令依赖 Node 默认的测试文件发现规则（Node 18 及以上均可用），不需要也不应改成 `--test <目录>` 形式。
-   > `danmu_api/tests/manual/live-source-checks.js` 是依赖真实数据源的手工巡检用例，不会被自动发现、也不参与 `npm test`；
+   > 全量测试使用 Node 的默认发现规则。`pnpm test:api` 只运行 API 用例并先构建 Web 资源，`pnpm test:plugins` 则只运行 Forward/Loon 用例。已安装 Vite+ 的开发环境也可以用 `vp run test:api` 或 `vp run test:plugins` 调用同一组任务。
+   > `danmu_api/tests/manual/live-source-checks.js` 是依赖真实数据源的手工巡检用例，不会被自动发现、也不参与 `pnpm test`；
    > 手动执行：`node --test danmu_api/tests/manual/live-source-checks.js`（详见文件头说明）；
    > 其中写入真实平台环境变量 / 触发真实部署 / 写真实 Redis 的用例默认跳过，需要时加 `LIVE_SOURCE_WRITE_CHECKS=true`。
-   > `npm run test:rex-jsc` 使用 macOS 系统 JavaScriptCore 执行构建后的 Forward bundle，模拟 `Widget` 宿主并提供离线 HTTP 桩；不访问真实网络，不替代 Rex iOS App 真机冒烟。非 macOS 会跳过。
-   > Rex JSC 脚本统一位于 `forward/rex-jsc-*`。运行前构建一次 bundle，并用 `swiftc` 将 harness 编译为临时可执行文件（编译失败直接终止）。`npm run test:rex-jsc:live` 默认最多 4 个源并行，可通过 `--concurrency <正安全整数>` 调整，`1` 为串行。各源仍使用独立进程、JSC 上下文和临时内存存储；传入沙箱的同一非空 `PROXY_URL` 按配置值精确匹配并互斥执行，不同代理和直连源可以并行，不拆解代理规则。覆盖范围见下表：所有启用的弹幕源均执行 `full-chain`，不再用固定链接/ID 绕过搜索与详情；搜索型采集源仍只验证搜索，不能算作弹幕全链路通过。
+   > `pnpm test:rex-jsc` 使用 macOS 系统 JavaScriptCore 执行构建后的 Forward bundle，模拟 `Widget` 宿主并提供离线 HTTP 桩；不访问真实网络，不替代 Rex iOS App 真机冒烟。非 macOS 会跳过。
+   > Rex JSC 脚本统一位于 `forward/rex-jsc-*`。运行前构建一次 bundle，并用 `swiftc` 将 harness 编译为临时可执行文件（编译失败直接终止）。`pnpm test:rex-jsc:live` 默认最多 4 个源并行，可通过 `--concurrency <正安全整数>` 调整，`1` 为串行。各源仍使用独立进程、JSC 上下文和临时内存存储；传入沙箱的同一非空 `PROXY_URL` 按配置值精确匹配并互斥执行，不同代理和直连源可以并行，不拆解代理规则。覆盖范围见下表：所有启用的弹幕源均执行 `full-chain`，不再用固定链接/ID 绕过搜索与详情；搜索型采集源仍只验证搜索，不能算作弹幕全链路通过。
    > 每个源输出 `RUN / PASS / FAIL / SKIP` 及耗时，运行日志按启动/完成顺序输出，最终 JSON 报告保持源选择顺序并记录并发配置；失败或超时后继续其他源，任一实际执行项失败则命令非零退出。`vod`、`other` 按测试策略固定跳过，即使已配置地址或通过 `--sources` 显式选中也不请求；此外缺少必要配置和 Forward 不支持的本地源会跳过。跳过项不启动进程、不占并发额度。其余源的网络故障、空弹幕和脚本异常不会自动跳过。单源从启动起计时，上限 180 秒，超时终止该子进程并释放其代理锁；宿主单请求最多 30 秒，不额外重试整个场景。
-   > 同一源内仍按集、按分段顺序检查：先探测前 3 段，仅当前 3 段均正常但为空时补查第 4–6 段，任一段含有效正文和时间戳即停止；API 返回错误或格式错误立即失败，不通过补查掩盖。西瓜仍最多 2 段；Animeko 最多检查前 3 集，每集应用相同规则，其他弹幕源检查搜索命中作品的首集。搜索、详情或分段阶段失败时，不退回固定视频链接。报告用 `samplingPhase` 区分 `probe` 与 `fallback`，并记录补查次数。3+3 保留原先“非空即停”的请求上限，不保证比原策略减少请求，主要提速来自源间并行。不会穷举整剧，不固定弹幕条数。真实联网用例不进入 `npm test` 或 CI；矩阵、分段及并发调度的离线回归会随 `npm test` 执行。
+   > 同一源内仍按集、按分段顺序检查：先探测前 3 段，仅当前 3 段均正常但为空时补查第 4–6 段，任一段含有效正文和时间戳即停止；API 返回错误或格式错误立即失败，不通过补查掩盖。西瓜仍最多 2 段；Animeko 最多检查前 3 集，每集应用相同规则，其他弹幕源检查搜索命中作品的首集。搜索、详情或分段阶段失败时，不退回固定视频链接。报告用 `samplingPhase` 区分 `probe` 与 `fallback`，并记录补查次数。3+3 保留原先“非空即停”的请求上限，不保证比原策略减少请求，主要提速来自源间并行。不会穷举整剧，不固定弹幕条数。真实联网用例不进入 `pnpm test` 或 CI；矩阵、分段及并发调度的离线回归会随 `pnpm test` 执行。
    > 默认不读取本地 `.env`；可传 `--env-file`，系统环境变量优先。仅将各源所需的 TMDB Key、Cookie、弹弹play账号密码、VOD/自定义/第三方地址及适用的代理配置传入沙箱，不读取 Redis/部署/AI 凭据。`dandan` 必须同时配置非空的 `DANDANPLAY_ACCOUNT` 和 `DANDANPLAY_PASSWORD`，否则显示 `SKIP` 且不发送源请求；显式指定 `--sources dandan` 也遵循此规则。账号密码仅注入 dandan 的独立测试沙箱，并参与日志与报告脱敏。可用 `REX_JSC_TITLE_<源名大写>` 调整搜索样本，例如 `REX_JSC_TITLE_CUSTOM=庆余年`。报告记录阶段、状态码、字节数、部分日志和分段计数，不记录 HTTP 认证头/请求体或完整查询参数；配置地址路径与日志中的 URL 会脱敏。
    > 正式 Forward 插件不会读取服务器的 `config/.env`：请在插件全局配置中填写 `dandanplayAccount`（弹弹play账号）和 `dandanplayPassword`（密码），两项同时填写后通过 NipaPlay 中转服务获取弹幕；缺任一项时插件保留匿名镜像回退，只有 Rex live 强制跳过。CLI 将上述环境变量映射到这两个正式插件参数，四个入口使用相同配置链，不再临时覆盖 `Globals.init()`。有效密码原样传递；账号密码和令牌不会额外写入插件业务缓存，插件配置由宿主管理。
    > Forward 不包含本地 Bangumi Data 数据集、下载器或文件缓存；构建时将其查询替换为空结果，保留上游已返回的剧集及现有 metadata 补集逻辑。服务端仍使用真实 Bangumi Data 实现。
@@ -229,7 +240,7 @@ LogVar 弹幕 API 服务器
    > 红果选集一致性只检查本地链接及源生成的集标题，不为校验刷新上游分集列表。分段缓存可保存已确认的 `hongguoEpisodeBinding`（剧集、视频 ID、集号），缓存命中和刷新沿用该身份，不受随后上游集号变化影响；本地明确错集仍拒绝，旧缓存缺少依据时仅告警并沿用已有 vid，不清空历史缓存。分段原有过期、范围及空弹幕刷新策略保持不变；未解析视频 ID 仍报错。红果五分钟分集缓存仅保存非空且全部解析完成的列表，空结果或部分解析失败不会阻止下一次请求恢复。
 
    > Forward 构建使用专用 Widget HTTP 适配器，共享 URL、查询参数和响应工具，不再带入服务端 HTTP 实现及 `pako`。GET/POST 原样透传宿主选项（包括编码、Base64/zlib 和重定向）；B 站搜索前缀检查在 Widget 完整下载后执行，不依赖 Node 流。所有现有源、OpenCC 简繁转换词典和爱奇艺 Brotli 解压均保留。
-   > 默认 `npm run build-forward-widget` 输出 UTF-8 压缩发布版，保留全局入口、元数据和业务日志，但会压缩代码并移除 `console` / `debugger`，不保留函数名和类名；`npm run build-forward-widget:debug` 输出可读且带脱敏回传的 debug 版。两版使用相同依赖裁剪，安装时仍只需对应的单个 `.js` 文件。构建打印最终字节数，并生成旁置 `.js.meta.json`（依赖图及 `finalBytes`，无需安装）；发布版超过 5,000,000 字节（5 MB）或包含外部模块导入时构建失败；当前发布版约 100 万字节，后续以实际构建输出为准。
+   > 默认 `pnpm build-forward-widget` 输出 UTF-8 压缩发布版，保留全局入口、元数据和业务日志，但会压缩代码并移除 `console` / `debugger`，不保留函数名和类名；`pnpm build-forward-widget:debug` 输出可读且带脱敏回传的 debug 版。两版使用相同依赖裁剪，安装时仍只需对应的单个 `.js` 文件。构建打印最终字节数，并生成旁置 `.js.meta.json`（依赖图及 `finalBytes`，无需安装）；发布版超过 5,000,000 字节（5 MB）或包含外部模块导入时构建失败；当前发布版约 100 万字节，后续以实际构建输出为准。
 
    > 运行结束后，`SUMMARY` 计数下方会分别列出成功源（PASS）、失败源（FAIL）和跳过源（SKIP），各组保持源选择顺序；空组显示“无”，无需回翻并行日志查找结果。
 
@@ -241,17 +252,15 @@ LogVar 弹幕 API 服务器
    | 缺配置跳过 | `dandan` 需同时提供 `DANDANPLAY_ACCOUNT` 和 `DANDANPLAY_PASSWORD`；`custom` 需 `CUSTOM_SOURCE_API_URL`；`tmdb` 需 `TMDB_API_KEY`。Bilibili Cookie 非必需，但匿名请求可能被限流 |
    | `unsupported`：跳过，不计入通过 | `local`（Forward 构建明确排除了服务端本地存储）、`other`（无搜索/详情入口且按策略固定跳过） |
 
-   > HTTP 测试桥透传 `encoding`，按显式编码、响应 charset、UTF-8 的顺序解码；`auto` 使用响应 charset。搜狐的 GBK/GB2312 剧集响应在 Swift 原生层解码。Forward 的 JavaScriptCore 不提供 `TextEncoder` / `TextDecoder`，bundle 内的 `custom-polyfill` 会为 dan-any Lite 注入 UTF-8 实现，HTTP 响应编码仍由原生桥处理。`npm run test:rex-jsc` 还会离线验证原生解码、JSONP、显式 Base64 和编码错误处理。
+   > HTTP 测试桥透传 `encoding`，按显式编码、响应 charset、UTF-8 的顺序解码；`auto` 使用响应 charset。搜狐的 GBK/GB2312 剧集响应在 Swift 原生层解码。Forward 的 JavaScriptCore 不提供 `TextEncoder` / `TextDecoder`，bundle 内的 `custom-polyfill` 会为 dan-any Lite 注入 UTF-8 实现，HTTP 响应编码仍由原生桥处理。`pnpm test:rex-jsc` 还会离线验证原生解码、JSONP、显式 Base64 和编码错误处理。
 
    > 联网失败请结合 `--report` 中的请求状态和日志判断：西瓜移动搜索偶发返回 HTTP 500，源内仅对 500/502/503/504 重试一次，并绕过请求内失败响应缓存；持续失败明确记录 HTTP 状态，不再当作正常无结果。埋堆堆搜索可能短时返回 HTTP 200、`msgType:0` 但 `searchResultList:[]`，这表示上游本次返回空结果，不等于签名错误；实测同一出口、同一签名下结果会在完整数据（约 55KB）与空列表（117 bytes）之间波动，带根路径 `Referer` 时更容易被判为空，因此源内固定使用搜索页 `Referer` 和 Chrome 浏览器请求上下文，并对空结果按 1000ms、2500ms、5000ms、8000ms（约 16.5s）分级重试，单次请求超时 8s；恢复时日志会标注“空结果重试 N 次后恢复”，连续 5 次仍为空才结束，并记录关键词字数、非 ASCII 字数与响应字节数——关键词字数正常而响应只有 117 bytes 即可判定为上游按出口 IP 的软性降级，不是关键词编码问题。不通过固定 ID、改测试片名或无限重试掩盖。可用 `--sources xigua,maiduidui --report /tmp/rex-two-sources.json` 单独复查；一次 PASS 不保证上游持续可用。
    > HTTP 测试桥默认跟随重定向，`allow_redirects: false` 时保留原始 302 和 `Location`，供 NipaPlay 关联弹幕链接解析；策略按请求隔离。离线 JSC 检查使用本机临时 HTTP 服务验证重定向，不访问外部站点。诊断不采集登录/认证接口的 `upstreamCode`，其他接口仅记录数字或短状态枚举，避免输出登录响应中的长 `code` 数据。
    > 这仍是 macOS JSC + 模拟 Widget 宿主，不是 Rex iOS App；HTTP 桥同步等待原生请求，不校准真实 App 的并发调度、iOS 引擎版本或网络环境。上游返回成功和兼容层断言通过，也不能证明已覆盖所有 Rex 真机故障。
-   > 提交 PR 或推送到 main 时会由 `.github/workflows/test.yml` 自动执行 `npm install` + `npm test`（无需任何 secrets，
-   > 也不访问外网/Redis，fork PR 同样会跑）；CI 使用 Node 24，**运行测试需要 Node ≥ 22.3**——
-   > `configs/cache-persistence.test.js` 与 `configs/cache-backends.test.js` 的子进程依赖 `--experimental-test-module-mocks`。
+   > CI 使用 `.nvmrc` 里的 Node 版本，执行 `pnpm install --frozen-lockfile` 和 `pnpm test`；不需要 secrets 或外部 Redis，fork PR 同样会跑。缓存集成测试的子进程使用 Node 自带的 `--experimental-test-module-mocks`。
    > 全新 clone 里没有 `config/.env`（仅跟踪 `config/.env.example`），相关用例会自行临时生成并清理，无需手工准备。
 
-   > `apis/match-regression.test.js` 固化了种子 `575` 的 3000 组离线匹配场景：524 个 `S00E*` 场景全部作为负例，断言普通 TV 不得冒充特别篇；其余 2476 个场景中保留 1277 个旧命中、13 个经过验证的年份补偿白名单和 1186 个旧未命中。旧基线中的 426 个 S00 假阳性改为未命中，45 次旧 AI 调用也因特别篇前置过滤不再发生；测试同时检查搜索、详情、AI 和真实网络调用次数。该测试随 `npm test` 执行，使用固定预期，不依赖运行时 Git 或 `HEAD`。基准来源与维护方式见 [匹配回归基准说明](danmu_api/tests/fixtures/match-regression-seed-575.md)。
+   > `apis/match-regression.test.js` 固化了种子 `575` 的 3000 组离线匹配场景：524 个 `S00E*` 场景全部作为负例，断言普通 TV 不得冒充特别篇；其余 2476 个场景中保留 1277 个旧命中、13 个经过验证的年份补偿白名单和 1186 个旧未命中。旧基线中的 426 个 S00 假阳性改为未命中，45 次旧 AI 调用也因特别篇前置过滤不再发生；测试同时检查搜索、详情、AI 和真实网络调用次数。该测试随 `pnpm test` 执行，使用固定预期，不依赖运行时 Git 或 `HEAD`。基准来源与维护方式见 [匹配回归基准说明](danmu_api/tests/fixtures/match-regression-seed-575.md)。
 
    > `apis/match-title-cleanup.test.js` 补充括号命名和旧配置兼容测试，包含修改前保存的 39 组固定基准、14 组组合回归基准、420 组配置交叉基准及 17 组历史上下文基准，并覆盖不清空状态的连续年份请求；查询词清理、新规则生效等有意变化单独断言，详见 [匹配标题清理基准说明](danmu_api/tests/fixtures/match-title-cleanup.md)。
 
@@ -311,9 +320,9 @@ GET http://127.0.0.1:9321/87654321/api/logs
 与 Forward 相同路线：`build-loon-plugin.js` 用 esbuild 直接打包原代码，构建期把 HTTP、持久化、handler 等模块替换为 `loon/` 下的 Loon 版实现，生成可在 Loon 中运行的插件。假域名 `danmu.loon` 的请求被脚本拦截，调用方把代理指向 iPhone 的 Loon 代理（需开启网络共享与 MITM 选项）后访问 `http://danmu.loon/<token>/` 即可，SenPlayer 等播放器同理。
 
 ```bash
-npm run build-loon-plugin            # dist/danmu-loon.js + dist/danmu-loon.plugin
-npm run build-loon-plugin:no-ui      # 不含管理 UI，体积更小，API 不受影响
-npm run build-loon-plugin:debug      # 未压缩版，便于排查
+pnpm build-loon-plugin            # dist/danmu-loon.js + dist/danmu-loon.plugin
+pnpm build-loon-plugin:no-ui      # 不含管理 UI，体积更小，API 不受影响
+pnpm build-loon-plugin:debug      # 未压缩版，便于排查
 node build-loon-plugin.js --script-url <脚本托管地址>   # 插件壳子引用远程脚本（自动更新）
 ```
 
@@ -339,6 +348,33 @@ search/match 软截止（Loon 版专属，固定预算不可配置）：search �
 - 宿主无真 AsyncLocalStorage，上下文隔离是单槽位近似：并发源的日志归属、追踪记录可能串台（不影响弹幕结果本身）。
 - 本地弹幕存储无并发索引锁：同一时刻并发上传/删除可能互相覆盖索引，单用户顺序操作无此问题。
 - 带 UI 构建约 1.9MB、无 UI 约 1.3MB，真机解析耗时与内存需实测；大弹幕响应经代理/Tailscale 传输可能较慢。
+
+## Bun 单文件构建（实验性）
+
+用 Node 26 和 pnpm 安装依赖，并在构建机安装 Bun 1.5.x：
+
+```bash
+pnpm install --frozen-lockfile
+pnpm build:bun
+pnpm test:bun-build
+```
+
+默认产物为 `dist/danmu-api`（Windows 为 `dist/danmu-api.exe`），面向当前构建平台。可通过 `--target` 交叉编译，产物名称包含目标平台，例如：
+
+```bash
+pnpm build:bun --target bun-linux-arm64-musl
+# dist/danmu-api-linux-arm64-musl
+```
+
+支持的构建目标：Linux x64/arm64（glibc 与 musl；x64 使用 baseline 兼容较旧 CPU）、Windows x64、macOS x64/arm64。Linux x64/glibc 已通过独立启动测试，aarch64/musl 的前一版本构建已在 GL-MT6000 实机验证；CI 的交叉构建成功并不代表已在其他目标设备实测。
+
+复制单文件即可运行，不需要另外安装 Node、Bun 或复制 `node_modules`。在你希望存放数据的目录里启动：首次运行会从内嵌模板生成 `config/.env`；需要本地缓存持久化时，先在同一目录建立 `.cache/`。环境变量仍优先于 `config/.env`。Node ESM、Bun 源码和 Bun 单文件的通用缓存均以启动目录为准；如果先前使用 Bun 源码从其他目录启动，旧缓存可能仍在源码目录下，不会自动搬迁或覆盖。
+
+如果设备已安装 Bun，也可直接执行源码（先安装依赖、生成管理面板资源，再执行 `bun danmu_api/server.js`）。这一方式通常启动更快、占用内存更少；单文件侧重零依赖分发，不保证更低的 RSS。
+
+普通 PR/main 构建在 GitHub Actions 上传各平台可执行文件（Unix 为保留执行权限的 tar.gz，Windows 为 exe）及 SHA256 校验文件。main 推送时按 Docker 相同的 `danmu_api/configs/globals.js` 中 `VERSION` 检查新版本：构建全部成功后，通过 changelogen 生成更新日志并发布 `v<版本>` GitHub Release；已发布版本不覆盖，PR 与手动构建不发布。Docker 与插件 Gist 发布流程不变。
+
+单文件版的服务端 Full/Lite 均使用 dan-any JS 后端；管理面板的 JS 和 WASM 统计资源已内嵌，浏览器仍可使用 Full WASM。CI 在 Linux 上运行原生单文件烟雾测试，并独立验证 Bun 源码运行及 Node 最低版本：配置写入、弹幕上传、ASS、跨 cwd 缓存与重启恢复。
 
 ## 使用 Docker 运行
 1. **构建 Docker 镜像**：
@@ -441,6 +477,8 @@ search/match 软截止（Loon 版专属，固定预算不可配置）：search �
 - 示例请求：`https://{your_domain}.vercel.app/87654321/api/v2/search/anime?keyword=子夜归`
   > 注意：TOKEN为默认87654321的情况下，可不带{TOKEN}请求，如`https://{your_domain}.vercel.app/api/v2/search/anime?keyword=子夜归`
 
+`package.json` 的 Node 版本范围允许 Vercel 自动选择其支持的最新主版本（Node 26），不需要在控制台锁到旧版本。
+
 ### 优化点
 - Settings > Functions > Advanced Setting > Function Region 切换为 新加坡/韩国/日本等，能提高访问速度，体验更优
   > hk有可能访问不了360或其他源，可以尝试切其他region
@@ -465,6 +503,8 @@ search/match 软截止（Loon 版专属，固定预算不可配置）：search �
   2. 在“Environment variables”部分点击 “Add a variable” 添加 `TOKEN` 变量，输入你的 API 令牌值。
   3. 保存更改并重新部署。
 
+构建使用 Node 26。Netlify 会在对应 AWS Lambda 运行时可用时沿用构建版本；如站点已设置 `AWS_LAMBDA_JS_RUNTIME` 锁定旧版，请在控制台移除旧值，或在该站点支持时改为 `nodejs26.x`，再重新部署。
+
 <a id="部署到-腾讯云-edgeone-pages"></a>
 
 ## 部署到 腾讯云 EdgeOne Makers
@@ -473,7 +513,7 @@ EdgeOne Pages 已更名为 EdgeOne Makers，现有项目无需因品牌更名迁
 
 使用 UI 管理云端环境变量时，`DEPLOY_PLATFROM_PROJECT` 请填写控制台显示的完整项目 ID：旧项目通常为 `pages-xxxxxxxxxxxx`，新版控制台创建的项目通常为 `makers-xxxxxxxxxxxx`。两种前缀均可直接填写，请勿自行替换前缀。`DEPLOY_PLATFROM_TOKEN` 填写项目所属账号的 API Token，具体获取步骤见 [部署平台环境变量配置指南](danmu_api/ui/README.md#3-edgeone-makers-平台)。
 
-部署链接和接口地址中仍可能保留 `pages`，无需按品牌名称自行改成 `makers`。
+部署链接和接口地址中仍可能保留 `pages`，无需按品牌名称自行改成 `makers`。构建端通过 `.nvmrc` 使用 Node 26；实际函数运行时由 EdgeOne 环境提供，与构建版本分开。
 
 ### 一键部署
 [![使用 EdgeOne Makers 部署](https://cdnstatic.tencentcs.com/edgeone/pages/deploy.svg)](https://console.cloud.tencent.com/edgeone/pages/new?template=https://github.com/huangxd-/danmu_api&project-name=danmu-api&root-directory=.%2F&env=TOKEN)
@@ -652,7 +692,7 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 | HONGGUO_MERGE_ALL_EPISODES | 【可选】红果短剧是否将所有集弹幕按集号合并为一集返回，默认为`false`。启用后每集弹幕时间会累加前面各集时长，搜索结果保留真实集数并在剧集列表中显示“全集（共 N 集）”；管理页获取全集前会再次确认，并通过分片请求降低长连接超时概率       |
 | DAN_ANY_MODE | 【可选】`dan-any` 解析与转换模式，默认为`auto`。可选值：`auto`（按有效内存、V8 堆上限和 CPU 自动选择）、`dual`（前台轻量 + 后台全量热切换；低配/堆预算不足时保留 Lite）、`lite`（仅轻量引擎，内存与延迟最低）、`full`（直接全量引擎；低堆限或大批量任务超出 V8 堆预算时会拒绝并报错）。大量弹幕或低版本 Node（尤其 Node 18）使用 `full` 时可能耗时数秒至数十秒；通常优先使用 `auto` |
 | DAN_ANY_BACKEND | 【可选】`dan-any` 计算后端，默认为`auto`。可选值：`auto`（按设备内存水位、任务与 WasmGC 能力自动选最优后端，低内存环境不预热 WASM 防 OOM）、`wasm`（优先 WebAssembly）、`js`（强制纯 JS 后端） |
-| DAN_ANY_NATIVE_DOWNGRADE | 【可选】`dan-any` 高级弹幕（如 B 站 mode 7/BAS）降级策略，默认为`raw_text`。可选值：`raw_text`（优先提取展示正文，无法解析的可打印文本保留原文）、`drop`（丢弃无法解析的高级弹幕）、`off`（关闭降级插件） |
+| DAN_ANY_NATIVE_DOWNGRADE | 【可选】`dan-any` 高级弹幕（如 B 站 mode 7/BAS）降级策略，默认为`raw_text`。可选值：`raw_text`（优先提取展示正文，无法解析的可打印文本保留原文；Lite 使用 dan-any 3.6.8 原生降级插件，B 站结构化 JSON/代码/BAS 若无法提取正文则丢弃，不显示原始载荷）、`drop`（丢弃无法解析的高级弹幕）、`off`（关闭降级插件） |
 | DAN_ANY_EXPORT_EMBED | 【可选】`dan-any` 平台格式导出元数据模式，默认为`default`。可选值：`default`（沿用适配器默认）、`embed`（嵌入无损还原元数据）、`lossy`（仅保留有损扩展）、`none`（纯净原生导出，不附带 `dan_any` 扩展字段） |
 | DANMU_OUTPUT_FORMAT    | 【可选】弹幕输出格式，默认为`json`，可选值：`json`、`xml`、`ass`及所有 `dan-any` v3 支持的可导出格式，查询参数`?format=...`优先于环境变量       |
 | ASS_FONT_NAME | 【可选】ASS 字体，默认`Microsoft YaHei`，可选择常用字体预设或输入任意字体名，需播放器系统已安装；空值回退默认字体 |
@@ -671,9 +711,11 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 | DANMU_PUSH_URL    | 【可选】弹幕推送地址，示例 `http://127.0.0.1:9978/action?do=refresh&type=danmaku&path=`       |
 | LOCAL_CACHE_ENABLED    | 【可选】Node/Docker 通用文件缓存开关，默认为 `true`，需已有 `.cache` 目录；设置 `false` 后不读取或写入通用文件缓存，包括收藏与定时计划；已配置 Upstash 时仍可持久化。不影响本地弹幕文件、Bangumi Data、内存缓存或 Redis。运行中开启时保存当前内存，不自动导入旧文件。       |
 | SEARCH_CACHE_MINUTES    | 【可选】搜索结果缓存时间（分钟），默认为`3`，避免短期内重复的不必要API请求，同时保证获取最新的结果列表，可根据需要调整：Vercel/Cloudflare建议`1-5`分钟，Docker可设置`5-30`分钟，设置为`0`表示不缓存       |
-| COMMENT_CACHE_MINUTES    | 【可选】弹幕缓存时间（分钟），默认为`3`，弹幕数据的缓存时间，独立于搜索结果缓存，设置为`0`表示不缓存       |
-| COMMENT_CACHE_MIN_COUNT    | 【可选】弹幕缓存最少条数，默认为`100`。低于该条数时重新获取；若旧缓存比新结果更多，则请求失败或结果不足时回退旧缓存。设置为`0`可关闭条数下限       |
-| COMMENT_CACHE_PERSIST    | 【可选】弹幕与 `dan-any` 全量格式二级持久化开关，默认为`true`。开启后在已启用 Redis 或 `.cache` 通用文件缓存时将全量结果 Gzip 压缩持久化，跨重启与多实例复用       |
+| COMMENT_CACHE_MINUTES    | 【可选】弹幕缓存新鲜期（分钟），默认 `3`；过期但尚在保留窗口内的非空缓存先返回旧数据，再合并并发刷新。同一服务实例中，后台刷新失败后同一缓存键冷却 60 秒，期间仍返回旧数据。设置 `0` 停用缓存 |
+| COMMENT_CACHE_PREWARM_FORMATS | 【可选】与 DanUni V3 一起预热的输出格式，逗号分隔，默认 `json,xml`，填写 `none` 仅预热 V3。未列出的格式按同一资源第 2 次请求晋升；首次只转换，不缓存转换结果或重抓弹幕 |
+| COMMENT_CACHE_MAX_MB | 【可选】弹幕缓存容量（MiB），默认 `64`。进程内与本地文件各自按最近最少使用（LRU）淘汰，不延长有效期；Redis 总容量由 Redis 服务管理，建议为缓存实例设置适用的 LRU 淘汰策略 |
+| COMMENT_CACHE_MIN_COUNT    | 【可选】弹幕缓存最少条数，默认为`100`。低于该条数时重新获取；若旧缓存比新结果更多，则请求失败或结果不足时保留旧缓存。设置为`0`可关闭条数下限 |
+| COMMENT_CACHE_PERSIST    | 【可选】弹幕与热门转换格式的二级持久化开关，默认 `true`。Redis 或 `.cache` 文件缓存可保存 Gzip 压缩的 DanUni V3 及兼容字段，既有缓存仍可读取。有效 Full 通常优先，但不会盖过更新的强刷结果；显式 `dual` 通常只持久化 Full，强刷时也可写入 Lite |
 | BANGUMI_DATA_CACHE_DAYS    | 【可选】指定 Bangumi Data 数据有效期(天)，默认为：`7`，超过有效期后会下载更新，设置0则每次请求时强制异步更新（需开启`USE_BANGUMI_DATA`）'       |
 | REMEMBER_LAST_SELECT    | 【可选】是否记住明确手动选择的结果，用于match自动匹配时优选上次的选择，默认为`true`。自动匹配后直接获取其返回结果不会写入偏好，选择不同结果时才会记录；如不需要，请关闭       |
 | MAX_LAST_SELECT_MAP    | 【可选】最后选择映射缓存大小限制，默认为`100`，lastSelectMap最多保存的条目数，超过限制时删除最早的条目（FIFO），用于存储查询关键字上次选择的animeId，最小值100，最大值1000       |
@@ -784,7 +826,7 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 
 ```shell
 curl -s 'http://127.0.0.1:9321/api/v2/comment/10001?token=87654321' > danmu.json
-npm run watermark:verify -- --secret '你的密钥' --resource 'comment:10001' --text '你的水印文字' --file danmu.json
+pnpm watermark:verify --secret '你的密钥' --resource 'comment:10001' --text '你的水印文字' --file danmu.json
 ```
 
 脚本也支持从标准输入读取 JSON，或使用 `--url` 直接请求接口。注意：零宽字符只能提高简单关键词屏蔽的成本，无法阻止有能力归一化文本、重写弹幕或彻底代理接口的人；水印主要用于追溯泄露来源，不能替代鉴权和限流。
@@ -843,10 +885,9 @@ npm run watermark:verify -- --secret '你的密钥' --resource 'comment:10001' -
 ├── config/
 │   └── .env.example            # .env 配置文件示例
 ├── danmu_api/
-│   ├── esm-shim.cjs            # Node.js低版本兼容层
 │   ├── server.js               # 本地node启动脚本
 │   ├── worker.js               # 主 API 服务器代码
-│   ├── tests/                  # 测试用例，目录结构与源码一一对应（npm test 入口）
+│   ├── tests/                  # 测试用例，目录结构与源码一一对应（pnpm test 入口）
 │   │   ├── helpers/            # 共享夹具（请求/响应 mock、全局状态重置、DOM 沙箱、回归测试数据）
 │   │   ├── apis/ configs/ models/ sources/ utils/ ui/  # 按模块镜像的 *.test.js
 │   │   ├── worker-api.test.js  # 请求级端点测试
@@ -986,7 +1027,6 @@ npm run watermark:verify -- --secret '你的密钥' --resource 'comment:10001' -
 - 搜索结果存储在内存中，服务器重启后会清空。弹幕缓存默认启用二级持久化；配置 `COMMENT_CACHE_PERSIST=false` 可关闭，Node/Docker 使用已启用的本地缓存或 Redis，serverless 使用 Upstash。启用 Redis 后，收藏功能也可用。
 - 已支持本地redis，可通过配置 `LOCAL_REDIS_URL` 启用，只支持docker和本地部署环境。
 - 搜索结果缓存默认时间为 3 分钟，可通过环境变量 `SEARCH_CACHE_MINUTES` 调整（设置为 0 表示不缓存）。
-- 确保 `package.json` 中包含 `node-fetch` 依赖。
 - 一键部署需要将项目推送到公开的 Git 仓库（如 GitHub），并更新按钮中的仓库地址。
 - 运行 Docker 容器时，需通过 `-e TOKEN=87654321` 传递 `TOKEN` 环境变量。
 - cloudflare貌似被哔风控了。

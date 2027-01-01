@@ -6,7 +6,6 @@ dotenv.config();
 
 import test from 'node:test';
 import assert from 'node:assert';
-import { Request as NodeFetchRequest } from 'node-fetch';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,6 +19,7 @@ import { addAnime } from '../../utils/cache-util.js';
 import { convertToAsciiSum } from '../../utils/codec-util.js';
 import { buildLegacyLocalDanmuResourceKey, buildLocalDanmuResourceKey } from '../../utils/local-danmu-parser.js';
 import { saveLocalDanmu, getLocalDanmu, listLocalDanmu, findLocalDanmu, removeLocalDanmu } from '../../utils/local-danmu-store.js';
+import { createTrace, runWithTrace } from '../../utils/pipeline-trace.js';
 import { handleRequest } from '../../worker.js';
 import { token } from '../helpers/context.js';
 import { localDanmuDir, localDanmuSearchUrl, localDataPath, localIndexPath, makeResource, mockRemoteSource, resetState, uploadResource } from '../helpers/local-danmu.js';
@@ -88,7 +88,7 @@ test('local source configuration and search', async t => {
   await t.test('automatic matching respects the actual numbers of partial local uploads', async () => {
     for (const episode of [5, 1]) {
       resetState();
-      const request = new NodeFetchRequest('http://localhost/api/v2/match', {
+      const request = new Request('http://localhost/api/v2/match', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ fileName: `逐玉(2026) S01E${String(episode).padStart(2, '0')}.mkv` }),
@@ -107,7 +107,7 @@ test('local source configuration and search', async t => {
     mockRemoteSource(child);
     for (const fileName of ['单集上传 S01E05.mkv', '单集上传(2026) S01E05.mkv']) {
       resetState('local,tencent');
-      const request = new NodeFetchRequest('http://localhost/api/v2/match', {
+      const request = new Request('http://localhost/api/v2/match', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ fileName }),
@@ -222,7 +222,7 @@ test('local source configuration and search', async t => {
       assert.equal(search.animes[0].type, type);
       assert.ok(search.animes[0].animeTitle.includes('特别篇'));
 
-      const request = new NodeFetchRequest('http://localhost/api/v2/match', {
+      const request = new Request('http://localhost/api/v2/match', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ fileName: `${title}(2026) S00E01.mkv` }),
@@ -563,7 +563,7 @@ test('local source configuration and search', async t => {
         const details = await (await getBangumi(`/api/v2/bangumi/${result.animes[0].bangumiId}`)).json();
         assert.equal(details.bangumi.seasons[0].name, `Season ${season}`);
       }
-      const request = new NodeFetchRequest('http://localhost/api/v2/match', {
+      const request = new Request('http://localhost/api/v2/match', {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ fileName: `${seasonFields.title} S0${season}E05.mkv` }),
       });
@@ -589,9 +589,24 @@ test('local source configuration and search', async t => {
       links: [{ title: '【qq】 第5集', url: 'https://v.qq.com/season-two-episode-five' }],
     });
     const episode = Globals.animes.find(anime => anime.animeId === 910005).links[0];
-    const result = await (await getComment(`/api/v2/comment/${episode.id}`, 'json', false)).json();
+    const commentPath = `/api/v2/comment/${episode.id}`;
+    const trace = createTrace('GET', commentPath);
+    const response = await runWithTrace(trace, () => getComment(commentPath, 'json', false));
+    const result = await response.json();
     assert.equal(result.comments[0].m, 'S2E5');
+    const localStep = trace.steps.find(step => step.name === '弹幕·本地弹幕');
+    assert.equal(localStep.status, 'hit');
+    assert.equal(localStep.outputs.count, result.count);
     assert.equal(remoteComments.mock.callCount(), 0);
+
+    child.mock.method(getSourceByKey('local'), 'getComments', async () => []);
+    const emptyTrace = createTrace('GET', commentPath);
+    const empty = await runWithTrace(emptyTrace, () => getComment(commentPath, 'json', false));
+    assert.equal(empty.status, 200);
+    assert.deepEqual(await empty.json(), { count: 0, comments: [] });
+    const emptyStep = emptyTrace.steps.find(step => step.name === '弹幕·本地弹幕');
+    assert.equal(emptyStep.status, 'empty');
+    assert.equal(emptyStep.outputs.count, 0);
   });
 
   await t.test('deleting one episode preserves its siblings and removes an empty season group', async () => {
@@ -629,7 +644,7 @@ test('local source configuration and search', async t => {
         await saveLocalDanmu(selected);
         await saveLocalDanmu(sibling);
         const baseUrl = 'http://localhost/' + scenario.token + prefix + '/local-danmu/';
-        const request = (endpoint, method = 'GET') => handleRequest(new NodeFetchRequest(baseUrl + endpoint, { method }), env, 'node', '127.0.0.1');
+        const request = (endpoint, method = 'GET') => handleRequest(new Request(baseUrl + endpoint, { method }), env, 'node', '127.0.0.1');
         const list = await request('list');
         assert.equal(list.status, 200);
         const listing = await list.json();

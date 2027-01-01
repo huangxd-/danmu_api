@@ -350,9 +350,9 @@ test('5321 代理直连模式在自建环境放行 FakeIP DNS 且不固定 looku
   });
 });
 
-test('server.js 启动 5321 代理仅监听回环地址', () => {
+test('server.js 启动的代理仅监听回环地址', () => {
   const source = fs.readFileSync(new URL('../../server.js', import.meta.url), 'utf8');
-  assert.match(source, /proxyServer\.listen\(5321, '127\.0\.0\.1'/);
+  assert.match(source, /proxyServer\.listen\(proxyPort, '127\.0\.0\.1'/);
   assert.doesNotMatch(source, /listenOnAllInterfaces\(proxyServer/);
   assert.match(source, /import \{ createProxyServer \} from '\.\/utils\/proxy-server-util\.js'/);
 });

@@ -2,7 +2,7 @@ import { Globals } from './configs/globals.js';
 import { jsonResponse } from './utils/http-util.js';
 import { log, formatLogMessage } from './utils/log-util.js'
 import { getFavoriteCachesFromRedis, judgeRedisValid, initializePersistentCaches } from "./utils/redis-util.js";
-import { cleanupExpiredIPs, findUrlById, judgeLocalCacheValid } from "./utils/cache-util.js";
+import { cleanupExpiredIPs, findUrlById, getCommentRefreshDelay, judgeLocalCacheValid, markCommentRefreshCooldown } from "./utils/cache-util.js";
 import { getCommentCacheStateWithL2 } from "./utils/comment-cache-store.js";
 import { formatDanmuResponse } from "./utils/danmu-util.js";
 import { createAiVerifier } from './utils/ai-verify-util.js';
@@ -78,6 +78,20 @@ function isRateLimited(clientIp) {
   globals.requestHistory.set(clientIp, recentRequests);
   log("info", `[system] [Rate Limit] IP ${clientIp} request count: ${recentRequests.length}/${globals.rateLimitMaxRequests}`);
   return false;
+}
+
+function checkCommentRefreshCooldown(refreshKey, state) {
+  if (!state.forceRefresh) return null;
+  const delay = getCommentRefreshDelay(refreshKey, 'forced');
+  if (!delay) return null;
+  if (state.comments !== null || state.staleComments?.length) {
+    state.forceRefresh = false;
+    state.suppressRefresh = true;
+    return null;
+  }
+  const response = jsonResponse({ errorCode: 429, success: false, errorMessage: 'Comment refresh is on cooldown' }, 429);
+  response.headers.set('Retry-After', String(Math.ceil(delay / 1000)));
+  return response;
 }
 
 function isFongmiDanmakuRequest(path, method, url) {
@@ -525,6 +539,16 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
     const durationParam = url.searchParams.get('duration');
     const segmentFlag = segmentFlagParam === 'true' || segmentFlagParam === '1';
     const includeDuration = durationParam === 'true' || durationParam === '1';
+    const statsBundle = url.searchParams.get('statsbundle');
+    const isStatsJson = !segmentFlag && (!queryFormat || queryFormat.toLowerCase() === 'json');
+    const cacheOnly = isStatsJson && statsBundle === 'cached';
+    const forceRefresh = !segmentFlag && !cacheOnly && url.searchParams.get('refresh_cache') === '1';
+    const requestedRevision = cacheOnly ? url.searchParams.get('statsrevision') : null;
+    const commentFormat = isStatsJson && ['true', '1', 'cached'].includes(statsBundle)
+      ? 'danuni.v3.bundle'
+      : isStatsJson && statsBundle === 'inline' && ['node', 'huggingface'].includes(deployPlatform)
+        ? 'json+statsbundle'
+        : queryFormat;
 
     // ⚠️ 限流设计说明：
     // 1. 先检查缓存，缓存命中时直接返回，不计入限流次数
@@ -534,11 +558,14 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
     // 如果有url参数，则通过URL获取弹幕
     if (videoUrl) {
       // 先检查缓存（含 L2 持久化弹幕缓存）
-      const cacheKey = resolveCommentCacheKey(videoUrl);
-      const cacheState = { ...(await getCommentCacheStateWithL2(cacheKey)), cacheKey };
-      if (cacheState.comments !== null) {
+      const cacheKey = resolveCommentCacheKey(videoUrl.trim());
+      const cacheState = { ...(await getCommentCacheStateWithL2(cacheKey)), cacheKey, cacheOnly, requestedRevision, forceRefresh,
+        canRefresh: () => !isRateLimited(clientIp) };
+      const cooldown = checkCommentRefreshCooldown(cacheKey, cacheState);
+      if (cooldown) return cooldown;
+      if (!cacheState.forceRefresh && (cacheOnly || cacheState.comments !== null || cacheState.suppressRefresh || (!segmentFlag && cacheState.expired))) {
         log("info", `[system] [Rate Limit] Cache hit for URL: ${videoUrl}, skipping rate limit check`);
-        return getCommentByUrl(videoUrl, queryFormat, segmentFlag, includeDuration, cacheState);
+        return getCommentByUrl(videoUrl, commentFormat, segmentFlag, includeDuration, cacheState);
       }
 
       // 缓存未命中，执行限流检查
@@ -549,8 +576,8 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
         );
       }
 
-      // 通过URL获取弹幕
-      return getCommentByUrl(videoUrl, queryFormat, segmentFlag, includeDuration, cacheState);
+      if (cacheState.forceRefresh) markCommentRefreshCooldown(cacheKey, 'forced');
+      return getCommentByUrl(videoUrl, commentFormat, segmentFlag, includeDuration, cacheState);
     }
 
     // 否则通过commentId获取弹幕
@@ -563,18 +590,24 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
     }
 
     const commentId = parseInt(path.split("/").pop());
-    let urlForComment = findUrlById(commentId);
+    const urlForComment = findUrlById(commentId);
+    const refreshKey = urlForComment ? resolveCommentCacheKey(urlForComment.trim()) : null;
 
     let cacheState = null;
     if (urlForComment) {
       // 检查弹幕缓存（含 L2 持久化弹幕缓存） - 缓存命中时直接返回，不计入限流
       const cacheKey = resolveCommentCacheKey(urlForComment, globals.envs?.danmuOffset);
-      cacheState = { ...(await getCommentCacheStateWithL2(cacheKey)), cacheKey };
-      if (cacheState.comments !== null) {
+      cacheState = { ...(await getCommentCacheStateWithL2(cacheKey)), cacheKey, cacheOnly, requestedRevision, forceRefresh,
+        canRefresh: () => !isRateLimited(clientIp) };
+      const cooldown = checkCommentRefreshCooldown(refreshKey, cacheState);
+      if (cooldown) return cooldown;
+      if (!cacheState.forceRefresh && (cacheOnly || cacheState.comments !== null || cacheState.suppressRefresh || (!segmentFlag && cacheState.expired))) {
         log("info", `[system] [Rate Limit] Cache hit for URL: ${urlForComment}, skipping rate limit check`);
-        return getComment(path, queryFormat, segmentFlag, clientIp, includeDuration, false, cacheState);
+        return getComment(path, commentFormat, segmentFlag, clientIp, includeDuration, false, cacheState);
       }
     }
+
+    if (cacheOnly) return jsonResponse({ success: false, count: 0, comments: [] }, 404);
 
     // 缓存未命中，执行限流检查
     if (isRateLimited(clientIp)) {
@@ -584,7 +617,8 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
       );
     }
 
-    return getComment(path, queryFormat, segmentFlag, clientIp, includeDuration, false, cacheState);
+    if (cacheState?.forceRefresh) markCommentRefreshCooldown(refreshKey, 'forced');
+    return getComment(path, commentFormat, segmentFlag, clientIp, includeDuration, false, cacheState);
   }
 
   // POST /api/v2/segmentcomment - 接收segment类的JSON请求体
@@ -769,15 +803,15 @@ let tracePersistRequested = false;
 
 async function persistRequestSnapshot() {
   const backends = [
-    ['file', globals.localCacheValid, './utils/cache-util.js', 'updateLocalCaches'],
-    ['upstash', globals.redisValid, './utils/redis-util.js', 'updateRedisCaches'],
-    ['localRedis', globals.localRedisValid, './utils/local-redis-util.js', 'updateLocalRedisCaches'],
+    ['file', globals.localCacheValid, () => import('./utils/cache-util.js').then(mod => mod.updateLocalCaches)],
+    ['upstash', globals.redisValid, () => import('./utils/redis-util.js').then(mod => mod.updateRedisCaches)],
+    ['localRedis', globals.localRedisValid, () => import('./utils/local-redis-util.js').then(mod => mod.updateLocalRedisCaches)],
   ];
-  for (const [backend, enabled, modulePath, method] of backends) {
+  for (const [backend, enabled, loadPersist] of backends) {
     if (!enabled) continue;
     try {
-      const module = await import(modulePath);
-      const result = await module[method](REQUEST_RECORD_PERSIST_KEYS);
+      const persist = await loadPersist();
+      const result = await persist(REQUEST_RECORD_PERSIST_KEYS);
       if (result === false) log('warn', `[system] [trace] ${backend} 详情落盘未执行`);
     } catch (error) {
       log('warn', `[system] [trace] ${backend} 详情落盘失败: ${error.message}`);
@@ -868,6 +902,11 @@ export default {
   },
 };
 
+function isBinaryResponse(response) {
+  const mediaType = response.headers.get('content-type')?.split(';', 1)[0].trim();
+  return ['application/octet-stream', 'application/x-protobuf', 'application/wasm'].includes(mediaType);
+}
+
 // --- Vercel 入口 ---
 export async function vercelHandler(req, res) {
   // 从请求头获取真实 IP
@@ -886,8 +925,7 @@ export async function vercelHandler(req, res) {
 
   res.status(response.status);
   response.headers.forEach((value, key) => res.setHeader(key, value));
-  const text = await response.text();
-  res.send(text);
+  res.send(isBinaryResponse(response) ? Buffer.from(await response.arrayBuffer()) : await response.text());
 }
 
 // --- Netlify 入口 ---
@@ -916,10 +954,12 @@ export async function netlifyHandler(event, context) {
     headers[key] = value;
   });
 
+  const isBinary = isBinaryResponse(response);
   return {
     statusCode: response.status,
     headers,
-    body: await response.text(),
+    body: isBinary ? Buffer.from(await response.arrayBuffer()).toString('base64') : await response.text(),
+    ...(isBinary ? { isBase64Encoded: true } : {}),
   };
 }
 

@@ -24,6 +24,8 @@ import {
   sanitizeXmlComment,
 } from './dan-any-shared.js';
 import { runWithTrace } from './pipeline-trace.js';
+import { standaloneServer } from './standalone-server.js';
+import { nativeDowngradeLiteSync } from '@dan-uni/dan-any/lite/plugins/native-downgrade';
 
 const DDPLAY_ADAPTER_ID = 'dan_any.adapter.ddplay-json';
 const BILI_XML_ADAPTER_ID = 'dan_any.adapter.bili-xml';
@@ -108,7 +110,7 @@ let jsLitePromise = null;
 let wasmLitePromise = null;
 
 function effectivePreferredBackend() {
-  return testBackendOverride ?? configuredBackend;
+  return testBackendOverride ?? (standaloneServer ? 'js' : configuredBackend);
 }
 
 function readFallbackHeapLimitMB() {
@@ -829,6 +831,8 @@ async function importSourceDanAnyLite(adapterId, input, options) {
     records = lite.import(importInput, adapterId);
   }
 
+  records = nativeDowngradeLiteSync(records, { policy: configuredNativeDowngrade }).records;
+
   const adOffset = Number.isFinite(adDurationMs) && adDurationMs > 0 ? Math.trunc(adDurationMs) : 0;
   const results = [];
   for (let index = 0; index < records.length; index++) {
@@ -1166,7 +1170,7 @@ export async function parseDanAny(input, options = {}) {
     try {
       const adapterId = detectLiteSync(liteInput, detectOpts);
       if (adapterId) {
-        const records = importLiteSync(liteInput, adapterId, detectOpts);
+        const records = nativeDowngradeLiteSync(importLiteSync(liteInput, adapterId, detectOpts), { policy: configuredNativeDowngrade }).records;
         const comments = [];
         for (const rec of records) {
           if (comments.length >= maxLines) break;
@@ -1302,7 +1306,7 @@ async function convertAss(danmuData, envs) {
     const time = Number(rawTime);
     const mode = Number(parts[1]);
     const text = String(comment?.m ?? '').replace(/[\x00-\x1F\x7F]/g, ' ');
-    if (String(rawTime).trim() === '' || !Number.isFinite(time) || time < 0 || ![1, 4, 5].includes(mode) || !text.trim()) return [];
+    if (String(rawTime).trim() === '' || !Number.isFinite(time) || time < 0 || ![1, 4, 5, 6].includes(mode) || !text.trim()) return [];
     const color = Number(parts[2]);
     const rgb = Number.isInteger(color) && color >= 0 && color <= 0xFFFFFF ? color : 0xFFFFFF;
     return [{ ...comment, p: `${time},${mode},${rgb},${parts[3] || 'ass'}`, m: text }];

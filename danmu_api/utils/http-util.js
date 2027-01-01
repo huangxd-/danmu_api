@@ -4,6 +4,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import https from 'node:https';
 import http from 'node:http';
 import { extractPageTitle } from './http-shared.js';
+import { loadLegacyWeb } from './legacy-web.js';
+import { standaloneServer } from './standalone-server.js';
 import {
   isPublicHttpUrl,
   isPublicIpAddress,
@@ -73,18 +75,15 @@ const IS_NODE_RUNTIME = globalThis.__FORWARD_WIDGET__ !== true
   && typeof process !== 'undefined'
   && Boolean(process.versions?.node);
 
-// 旧版 Node（<20.19.0，自带 undici 解析响应头时丢弃 Set-Cookie）与 iOS 巨魔（无 WebAssembly、无原生 fetch）改用 node-fetch v3（其 Headers 正常暴露 Set-Cookie）；降级边界与 esm-shim 的 20.19.0 一致，Node >= 20.19.0 仍用原生 fetch。判定仅依赖静态环境、进程内恒定，故模块加载时算一次并缓存。
 function detectNodeFetchDowngrade() {
-  if (!IS_NODE_RUNTIME) return typeof WebAssembly === 'undefined';
+  if (typeof globalThis.fetch !== 'function') return true;
+  if (!IS_NODE_RUNTIME) return false;
+  // 旧版 Node 需要兼容传输以保留 Set-Cookie 与自定义 DNS lookup。
   const [major, minor] = process.versions.node.split('.').map(Number);
   return major < 20 || (major === 20 && minor < 19);
 }
 
 const USE_NODE_FETCH = detectNodeFetchDowngrade();
-if (USE_NODE_FETCH) {
-  // 模块载入时 logLevel 尚未初始化，用 console.log 保证启动提示必现
-  console.log("[system] [http] 检测到旧版Node/iOS环境，已全局切换至 node-fetch v3 作为请求实现");
-}
 
 // 降级分支共享 keep-alive Agent，复用 TCP/TLS 连接以与原生 undici 连接池达到实际等价（消除重复握手开销）；按协议区分 https/http
 const nodeFetchHttpsAgent = USE_NODE_FETCH && IS_NODE_RUNTIME ? new https.Agent({ keepAlive: true, keepAliveMsecs: 1000, maxSockets: 256 }) : null;
@@ -121,6 +120,7 @@ function loadDnsPromises() {
   if (!IS_NODE_RUNTIME) return Promise.resolve(null);
   if (!dnsPromisesPromise) {
     // 计算模块名避免无 Node DNS 接口的打包环境静态解析，导入失败时该运行时退化为纯主机字符串校验
+    if (standaloneServer?.dns) return Promise.resolve(standaloneServer.dns);
     const dnsModuleName = ['node:dns', 'promises'].join('/');
     dnsPromisesPromise = import(dnsModuleName).then(mod => mod.default || mod).catch(() => null);
   }
@@ -157,13 +157,13 @@ function pinnedLookup(hostname, options, callback) {
   createPinnedLookup(addresses)(hostname, options, callback);
 }
 
-const pinnedNodeFetchHttpsAgent = USE_NODE_FETCH && IS_NODE_RUNTIME
-  ? new https.Agent({ keepAlive: true, keepAliveMsecs: 1000, maxSockets: 256, lookup: pinnedLookup }) : null;
-const pinnedNodeFetchHttpAgent = USE_NODE_FETCH && IS_NODE_RUNTIME
-  ? new http.Agent({ keepAlive: true, keepAliveMsecs: 1000, maxSockets: 256, lookup: pinnedLookup }) : null;
+const pinnedNodeFetchAgentOptions = { keepAlive: true, keepAliveMsecs: 1000, maxSockets: 256, lookup: pinnedLookup };
+let pinnedNodeFetchHttpsAgent;
+let pinnedNodeFetchHttpAgent;
 function pinnedNodeFetchAgent(parsedUrl) {
   const protocol = parsedUrl instanceof URL ? parsedUrl.protocol : new URL(parsedUrl).protocol;
-  return protocol === 'https:' ? pinnedNodeFetchHttpsAgent : pinnedNodeFetchHttpAgent;
+  if (protocol === 'https:') return pinnedNodeFetchHttpsAgent ??= new https.Agent(pinnedNodeFetchAgentOptions);
+  return pinnedNodeFetchHttpAgent ??= new http.Agent(pinnedNodeFetchAgentOptions);
 }
 
 let publicFetchAgent = null;
@@ -173,6 +173,7 @@ const envProxyAgents = new Map();
 const ENV_PROXY_AGENT_LIMIT = 8;
 
 function loadUndici() {
+  if (standaloneServer?.undici) return Promise.resolve(standaloneServer.undici);
   if (!undiciModulePromise) {
     const undiciName = ['und', 'ici'].join('');
     undiciModulePromise = import(undiciName)
@@ -364,34 +365,33 @@ async function discardResponseBody(response) {
 
 // 按运行时选择实现发送单次请求；目标有已校验地址时把实际连接固定到该 IP
 async function sendPinnedRequest(target, init) {
-  if (target.viaEnvProxy && target.envProxyUrl) {
-    if (shouldUseNodeFetch()) {
-      const [{ default: nodeFetch }, { HttpsProxyAgent }] = await Promise.all([
-        import('node-fetch'),
-        import('https-proxy-agent'),
-      ]);
-      return nodeFetch(target.url, { ...init, agent: new HttpsProxyAgent(target.envProxyUrl) });
-    }
-    const dispatcher = await getEnvProxyAgent(target.envProxyUrl);
-    if (dispatcher) return fetch(target.url, { ...init, dispatcher });
-    return fetch(target.url, init);
-  }
+  const proxyUrl = target.viaEnvProxy ? target.envProxyUrl : null;
   const addresses = target.addresses?.length ? target.addresses : null;
   if (addresses) rememberPinnedAddresses(target.host, addresses);
-  if (shouldUseNodeFetch()) {
-    const nodeFetch = (await import('node-fetch')).default;
-    return nodeFetch(target.url, { ...init, agent: addresses ? pinnedNodeFetchAgent : nodeFetchAgent });
+  if (!shouldUseNodeFetch()) {
+    if (!proxyUrl && !addresses) return fetch(target.url, init);
+    const dispatcher = proxyUrl
+      ? await getEnvProxyAgent(proxyUrl)
+      : await getPublicFetchAgent(Boolean(target.ephemeralContainer));
+    if (dispatcher) {
+      const dispatchFetch = standaloneServer?.undici?.fetch ?? globalThis.fetch;
+      return dispatchFetch(target.url, { ...init, dispatcher });
+    }
   }
-  if (addresses) {
-    const dispatcher = await getPublicFetchAgent(Boolean(target.ephemeralContainer));
-    if (dispatcher) return fetch(target.url, { ...init, dispatcher });
+  if (proxyUrl) {
+    const [{ default: nodeFetch }, { HttpsProxyAgent }] = await Promise.all([
+      loadLegacyWeb(),
+      import('https-proxy-agent'),
+    ]);
+    return nodeFetch(target.url, { ...init, agent: new HttpsProxyAgent(proxyUrl) });
   }
-  return fetch(target.url, init);
+  const { default: nodeFetch } = await loadLegacyWeb();
+  return nodeFetch(target.url, { ...init, agent: addresses ? pinnedNodeFetchAgent : nodeFetchAgent });
 }
 
 async function sendRequestRaw(url, init) {
   if (shouldUseNodeFetch()) {
-    const nodeFetch = (await import('node-fetch')).default;
+    const nodeFetch = (await loadLegacyWeb()).default;
     return nodeFetch(url, { ...init, agent: nodeFetchAgent });
   }
   return fetch(url, init);
@@ -864,14 +864,7 @@ async function httpRequestMethodBody(method, url, body, options = {}) {
   }
 
   try {
-    // 兼容iOS巨魔或旧版Node：使用node-fetch替代内置fetch
-    let response;
-    if (shouldUseNodeFetch()) {
-      const fetch = (await import('node-fetch')).default;
-      response = await fetch(url, { ...fetchOptions, agent: nodeFetchAgent });
-    } else {
-      response = await fetch(url, fetchOptions);
-    }
+    const response = await sendRequestRaw(url, fetchOptions);
     const textData = await response.text();
 
     if (!response.ok && !validStatusCodes.includes(response.status)) {

@@ -36,17 +36,20 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version-file: .nvmrc
+          cache: pnpm
 
-      # 仓库未提交 lockfile（与 test.yml 一致），使用 npm install，不启用 npm 缓存
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: pnpm install --frozen-lockfile
 
       - name: Build Forward plugin
-        run: npm run build-forward-widget
+        run: pnpm build-forward-widget
 
       - name: Build Loon plugin
         run: node build-loon-plugin.js --script-url "$LOON_SCRIPT_URL"

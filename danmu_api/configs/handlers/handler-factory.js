@@ -1,3 +1,5 @@
+import { standaloneServer } from '../../utils/standalone-server.js';
+
 /**
  * Handler工厂类 - 根据部署平台返回相应的Handler实例
  */
@@ -20,12 +22,10 @@ export class HandlerFactory {
         const { HuggingfaceHandler } = await import('./huggingface-handler.js');
         return new HuggingfaceHandler();
       case 'node':
-        const { NodeHandler } = await import(['./node-handler', '.js'].join(''));
-        return new NodeHandler();
-      default:
-        // 默认返回NodeHandler，适用于本地开发或无法识别的平台
-        const { NodeHandler: DefaultNodeHandler } = await import(['./node-handler', '.js'].join(''));
-        return new DefaultNodeHandler();
+      default: {
+        const Handler = standaloneServer?.NodeHandler ?? (await import(['./node-handler', '.js'].join(''))).NodeHandler;
+        return new Handler();
+      }
     }
   }
 

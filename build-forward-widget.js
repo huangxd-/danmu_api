@@ -123,7 +123,7 @@ const forwardRuntimeCompatPlugin = {
     }));
     build.onResolve({ filter: /^\.\/dictionary-data$/ }, args => {
       if (/[\\/]node_modules[\\/]brotli[\\/]dec[\\/]dictionary\.js$/.test(args.importer)) {
-        return { path: path.resolve('node_modules/brotli/dec/dictionary-browser.js') };
+        return { path: path.join(args.resolveDir, 'dictionary-browser.js') };
       }
     });
   },

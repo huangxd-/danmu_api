@@ -27,7 +27,9 @@ export function handleUI() {
     .replace("globals.uiTheme", resolveUiTheme(globals.uiTheme))
     .replace("globals.localDanmuCanUpload", String(localDanmuCanUpload))
     .replace("globals.localDanmuRedisValid", String(globals.redisValid === true))
-    .replace("globals.localDanmuIsCloud", String(Boolean(globals.deployPlatform && !isLocalDeployPlatform())));
+    .replace("globals.localDanmuIsCloud", String(Boolean(globals.deployPlatform && !isLocalDeployPlatform())))
+    .replace("<!-- DAN_ANY_WEB_SCRIPT -->", ["node", "huggingface"].includes(globals.deployPlatform)
+      ? '<script defer src="/ui/dan-any/dan-any-stats-bridge.js"></script>' : "");
 
   return new Response(html, {
     headers: {

@@ -625,6 +625,7 @@ export const HTML_TEMPLATE = /* html */ `
         ${systemSettingsJsContent}
         ${localDanmuJsContent}
     </script>
+    <!-- DAN_ANY_WEB_SCRIPT -->
 </body>
 </html>
 `;

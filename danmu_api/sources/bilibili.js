@@ -4,7 +4,8 @@ import { globals } from '../configs/globals.js';
 import { log } from "../utils/log-util.js";
 import { httpGet, httpGetWithStreamCheck } from "../utils/http-util.js";
 import { parseDanmakuBase64, base64ToBytes, md5, convertToAsciiSum, decodeHtmlEntities } from "../utils/codec-util.js";
-import { importSourceDanAny } from "../utils/dan-any.js";
+import { getActiveDanAnyMode, importSourceDanAny, resolveEffectiveDanAnyMode } from "../utils/dan-any.js";
+import { downgradeBiliNativeText } from "../utils/dan-any-lite-native-downgrade.js";
 import { generateValidStartDate } from "../utils/time-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { titleMatches, titleDecisionMeta, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle, extractEpisodeNumberFromTitle, withDubVersionLabel, stripDubVersionLabel, normalizeTitleForMatch, formatDubVersionTitle } from "../utils/common-util.js";
@@ -215,7 +216,7 @@ export default class BilibiliSource extends BaseSource {
       } else {
         const controller = new AbortController();
         timeoutId = setTimeout(() => controller.abort(), timeout);
-        const fetchFn = typeof fetch === 'function' ? fetch : (await import('node-fetch')).default;
+        const fetchFn = typeof fetch === 'function' ? fetch : (await import('../utils/legacy-web.js')).fetchWeb;
         const response = await fetchFn(shortUrl, {
           method: 'GET',
           headers: {
@@ -1465,12 +1466,22 @@ export default class BilibiliSource extends BaseSource {
     for (const { payload } of pages) {
       for (const item of payload.data.result) {
         const colorHex = String(item.color ?? 'ffffff').replace(/^#/, '');
+        const color = parseInt(colorHex, 16);
+        let mode = Number(item.mode) || 1;
+        let content = item.msg;
+        // 创作中心 JSON 不经 PB 适配器，Lite 下仍需按原始 mode 降级。
+        if ((getActiveDanAnyMode() || resolveEffectiveDanAnyMode()) !== 'full'
+            && globals.danAnyNativeDowngrade !== 'off' && [7, 8, 9].includes(mode)) {
+          content = downgradeBiliNativeText(content, mode, globals.danAnyNativeDowngrade);
+          if (content === null) continue;
+          mode = 1;
+        }
         result.push({
           id: item.id,
           progress: Number(item.progress) || 0,
-          mode: Number(item.mode) || 1,
-          color: parseInt(colorHex, 16) || 0xffffff,
-          content: item.msg,
+          mode,
+          color: Number.isFinite(color) ? color : 0xffffff,
+          content,
           like_num: Number(item.like_count) || 0,
         });
       }
@@ -1524,7 +1535,17 @@ export default class BilibiliSource extends BaseSource {
       if (fallback.length === 0) {
         throw new Error('[bilibili] 分片 dan-any 未发现符合项');
       }
-      return combinePostProcess ? combinePostProcess(fallback) : fallback;
+      const policy = globals.danAnyNativeDowngrade;
+      const downgraded = [];
+      for (const item of fallback) {
+        if (policy === 'off' || ![7, 8, 9].includes(item.mode)) {
+          downgraded.push(item);
+          continue;
+        }
+        const content = downgradeBiliNativeText(item.content, item.mode, policy);
+        if (content !== null) downgraded.push({ ...item, content, mode: 1 });
+      }
+      return combinePostProcess ? combinePostProcess(downgraded) : downgraded;
     };
 
     const ctx = bilibiliSegmentContext.get(segment);

@@ -26,6 +26,14 @@ test('makeProxyUrl 正向代理回退到 5321 中转地址', () => {
   );
 });
 
+test('makeProxyUrl 使用服务实际绑定的回环端口', (t) => {
+  const previousPort = Globals.loopbackProxyPort;
+  t.after(() => { Globals.loopbackProxyPort = previousPort; });
+  Globals.loopbackProxyPort = 45678;
+  withProxy('http://127.0.0.1:7890');
+  assert.equal(globals.makeProxyUrl('https://example.com/'), 'http://127.0.0.1:45678/proxy?url=https%3A%2F%2Fexample.com%2F');
+});
+
 test('makeProxyUrl 万能反代按前缀拼接目标地址', () => {
   withProxy('@https://universal.example/');
   assert.equal(

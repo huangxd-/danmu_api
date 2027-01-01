@@ -1,0 +1,59 @@
+name: Build and release Bun executables
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release-guards:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/test-bun-release.sh
+
+  build:
+    uses: ./.github/workflows/build-bun-packages.yml
+
+  # Same VERSION source as docker-image.yml. PRs/manual builds only upload
+  # artifacts; a successful main push can publish a new version exactly once.
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [build, release-guards]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: bun-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Check if VERSION is already released
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish-bun-release.sh --check
+      - uses: actions/download-artifact@v4
+        if: steps.check.outputs.publish == 'true'
+        with:
+          pattern: bun-*
+          merge-multiple: true
+          path: bun-packages
+      - name: Publish version and changelog
+        if: steps.check.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish-bun-release.sh

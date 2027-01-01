@@ -1,0 +1,11 @@
+*
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!build-dan-any-web.js
+!danmu_api/
+!danmu_api/**
+danmu_api/tests/
+danmu_api/ui/web/
+!config/
+!config/.env.example

@@ -1,12 +1,12 @@
-import { createRequire } from 'module';
-import path from 'path';
-import fs from 'fs';
-import { fileURLToPath } from 'url';
-import http from 'http';
-import zlib from 'zlib';
+import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import http from 'node:http';
+import zlib from 'node:zlib';
 import dotenv from 'dotenv';
-import { Request as NodeFetchRequest } from 'node-fetch';
+import { loadLegacyWeb } from './utils/legacy-web.js';
 import { handleRequestWithTrace } from './worker.js';
+import { handleDanAnyWebAsset } from './ui/web-assets.js';
 import { Globals, globals } from './configs/globals.js';
 import { Envs } from './configs/envs.js';
 import { clearBangumiDataCache, initBangumiData, syncBangumiDataLifecycleOnConfigChange } from './utils/bangumi-data-util.js';
@@ -19,6 +19,7 @@ import { formatHostForUrl, listenOnAllInterfaces } from './utils/server-listen-u
 import { createProxyServer } from './utils/proxy-server-util.js';
 import { ensureRemoteTitleMapping } from './utils/remote-title-mapping-util.js';
 import { ensureRemoteAutoMatchMapping } from './utils/auto-match-mapping-url-util.js';
+import { standaloneServer } from './utils/standalone-server.js';
 
 // 读取 Node HTTP 请求体的原始字节，避免多字节字符和上传文件在分块读取时被破坏。
 async function readRequestBody(req) {
@@ -27,25 +28,11 @@ async function readRequestBody(req) {
   return Buffer.concat(chunks);
 }
 
-// =====================
-// server.js - 本地node智能启动脚本：根据 Node.js 环境自动选择最优启动模式
-// =====================
-
-// 导入 ES module 兼容层（始终加载，但内部会根据需要启用）
-import './esm-shim.cjs';
-
-// 预加载 node-fetch v3：仅在 Node < 20.19.0 等需兼容层的环境实际加载，其他环境为无操作；必须在首个请求前完成，否则 esm-shim 的 require 代理会拒绝同步取用
-if (typeof global.loadNodeFetch === 'function') {
-  await global.loadNodeFetch();
-}
-
-// 构建 CommonJS 环境下才有的全局变量
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const require = createRequire(import.meta.url);
+const WebRequest = globalThis.Request ?? (await loadLegacyWeb()).Request;
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // 配置文件路径在项目根目录（server.js 的上一级目录）
-const configDir = path.join(__dirname, '..', 'config');
+const configDir = path.join(standaloneServer?.root ?? path.dirname(__dirname), 'config');
 const configExampleDir = path.join(__dirname, '..', 'config_example');
 const envPath = path.join(configDir, '.env');
 
@@ -131,6 +118,13 @@ function checkAndCopyConfigFiles() {
       console.log('[server] Copied config_example/.env.example to config/.env successfully');
     } catch (error) {
       console.log('[server] Error copying config_example files to config directory:', error.message);
+    }
+  } else if (standaloneServer?.configExample) {
+    try {
+      fs.mkdirSync(configDir, { recursive: true });
+      fs.writeFileSync(envPath, fs.readFileSync(standaloneServer.configExample), { flag: 'wx' });
+    } catch (error) {
+      console.log('[server] Error creating .env from bundled template:', error.message);
     }
   } else {
     console.log('[server] .env.example not found in config or config_example, cannot auto-copy');
@@ -374,14 +368,15 @@ function createServer() {
       }
 
       // 创建一个 Web API 兼容的 Request 对象
-      const webRequest = new NodeFetchRequest(fullUrl, {
+      const webRequest = new WebRequest(fullUrl, {
         method: req.method,
         headers: req.headers,
         body: body || undefined, // 对于 GET/HEAD 等请求，body 为 undefined
       });
 
       // 调用核心处理函数，并标识当前部署平台
-      const webResponse = await handleRequestWithTrace(webRequest, process.env, detectNodeDeployPlatform(), clientIp);
+      const webResponse = await handleDanAnyWebAsset(req.method, new URL(fullUrl), webRequest.headers)
+        ?? await handleRequestWithTrace(webRequest, process.env, detectNodeDeployPlatform(), clientIp);
 
       // 将 Web API Response 对象转换为 Node.js 响应
       res.statusCode = webResponse.status;
@@ -450,27 +445,28 @@ async function startServer() {
   // 启动主业务服务器（默认 9321，可通过 DANMU_API_PORT 覆盖）
   const configuredMainPort = Number.parseInt(process.env.DANMU_API_PORT ?? '', 10);
   const mainPort = Number.isNaN(configuredMainPort) ? 9321 : configuredMainPort;
+  const proxyPort = mainPort === 0 ? 0 : Globals.loopbackProxyPort;
+  proxyServer = createProxyServer();
+  const proxyBinding = await new Promise((resolve, reject) => {
+    proxyServer.once('error', reject);
+    proxyServer.listen(proxyPort, '127.0.0.1', () => {
+      proxyServer.off('error', reject);
+      resolve(proxyServer.address());
+    });
+  });
+  Globals.loopbackProxyPort = proxyBinding.port;
+  console.log(`Proxy server running on http://${formatHostForUrl(proxyBinding.address)}:${proxyBinding.port}`);
+
   mainServer = createServer();
   const mainBinding = await listenOnAllInterfaces(mainServer, mainPort, {
     serviceName: 'main server'
   });
   console.log(`Server running on http://${formatHostForUrl(mainBinding.address)}:${mainBinding.port}`);
   if (detectNodeDeployPlatform() === 'node') {
-    initializeNodeServices(mainPort).catch(error => {
+    initializeNodeServices(mainBinding.port).catch(error => {
       console.error('[server] Node background services initialization failed:', error.message);
     });
   }
-
-  // 启动5321端口的代理服务（仅监听回环地址：调用方为 makeProxyUrl 生成的 127.0.0.1 地址）
-  proxyServer = createProxyServer();
-  const proxyBinding = await new Promise((resolve, reject) => {
-    proxyServer.once('error', reject);
-    proxyServer.listen(5321, '127.0.0.1', () => {
-      proxyServer.off('error', reject);
-      resolve(proxyServer.address());
-    });
-  });
-  console.log(`Proxy server running on http://${formatHostForUrl(proxyBinding.address)}:${proxyBinding.port}`);
 
   // 异步初始化 Bangumi Data 缓存
   setTimeout(() => initBangumiData('node', true).catch(console.error), 1000);

@@ -19,6 +19,7 @@ export const STORAGE_KEYS = {
 export const MAX_SINGLE_VALUE_CHARS = 700_000;
 export const MAX_EPHEMERAL_TOTAL_CHARS = 1_500_000;
 export const MAX_EPHEMERAL_ENTRIES = 40;
+const EPHEMERAL_TOUCH_INTERVAL_MS = 60_000;
 
 function store() {
   return typeof globalThis !== 'undefined' ? globalThis.$persistentStore : null;
@@ -114,13 +115,19 @@ export function getEphemeral(key) {
   const index = readEphemeralIndex();
   const meta = index[key];
   if (!meta) return null;
-  if (!Number.isFinite(meta.exp) || meta.exp <= Date.now()) {
+  const now = Date.now();
+  if (!Number.isFinite(meta.exp) || meta.exp <= now) {
     removeRaw(`eph:${key}`);
     delete index[key];
     writeEphemeralIndex(index);
     return null;
   }
-  return readRaw(`eph:${key}`);
+  const value = readRaw(`eph:${key}`);
+  if (value !== null && (!Number.isFinite(meta.at) || now - meta.at >= EPHEMERAL_TOUCH_INTERVAL_MS)) {
+    meta.at = now;
+    writeEphemeralIndex(index);
+  }
+  return value;
 }
 
 export function setEphemeral(key, value, ttlSeconds) {
@@ -132,7 +139,7 @@ export function setEphemeral(key, value, ttlSeconds) {
   const index = readEphemeralIndex();
   pruneEphemeralIndex(index);
 
-  // 总量/条数超限时按写入时间淘汰最旧条目（当前键除外）
+  // 总量/条数超限时淘汰最近最少访问的条目（当前键除外）
   const entries = Object.entries(index)
     .filter(([k]) => k !== key)
     .sort((a, b) => (a[1].at || 0) - (b[1].at || 0));

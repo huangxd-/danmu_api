@@ -46,7 +46,7 @@ test('tmdb getTmdbJaOriginalTitle 按 Bangumi Data 原名剥离分部标记', as
     await fs.mkdir(path.dirname(cachePath), { recursive: true });
     await fs.writeFile(cachePath, JSON.stringify({
       // 必须带上当前裁剪字段清单：缺 prunedFields 会被 isCacheFormatOutdated 判定为未按当前规则裁剪，
-      // 从而触发真实 CDN 版本查询与下载（走 node-fetch，withMockFetch 拦不住）。
+      // 从而触发 CDN 版本查询与下载。
       prunedFields: PRUNED_ITEM_FIELDS,
       items: [{
         title: 'スティール・ボール・ラン ジョジョの奇妙な冒険 1st STAGE',
