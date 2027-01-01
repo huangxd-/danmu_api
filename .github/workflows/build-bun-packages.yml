@@ -1,0 +1,68 @@
+name: Build Bun packages
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    name: Bun 1.5 ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - bun-linux-x64-baseline
+          - bun-linux-arm64
+          - bun-linux-x64-musl-baseline
+          - bun-linux-arm64-musl
+          - bun-windows-x64-baseline
+          - bun-darwin-x64-baseline
+          - bun-darwin-arm64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.5.0'
+      - run: pnpm install --frozen-lockfile
+
+      - name: Compile
+        env:
+          TARGET: ${{ matrix.target }}
+        run: pnpm build:bun --target "$TARGET"
+
+      - name: Smoke test native Linux executable
+        if: matrix.target == 'bun-linux-x64-baseline'
+        run: pnpm test:bun-build --binary dist/danmu-api-linux-x64-baseline
+
+      - name: Package executable and checksum
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          name="danmu-api-${TARGET#bun-}"
+          mkdir -p bun-packages
+          if [[ "$TARGET" == bun-windows-* ]]; then
+            asset="$name.exe"
+            cp "dist/$asset" "bun-packages/$asset"
+          else
+            asset="$name.tar.gz"
+            tar -czf "bun-packages/$asset" -C dist "$name"
+          fi
+          cd bun-packages
+          sha256sum "$asset" > "$asset.sha256"
+
+      - name: Upload executable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: bun-packages/*
+          if-no-files-found: error

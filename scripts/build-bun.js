@@ -3,7 +3,15 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 
+const { values: { target } } = parseArgs({ options: { target: { type: 'string' } } });
+const targets = new Set([
+  'bun-linux-x64-baseline', 'bun-linux-arm64',
+  'bun-linux-x64-musl-baseline', 'bun-linux-arm64-musl',
+  'bun-windows-x64-baseline', 'bun-darwin-x64-baseline', 'bun-darwin-arm64',
+]);
+if (target && !targets.has(target)) throw new Error('Unsupported Bun target: ' + target);
 const root = fileURLToPath(new URL('../', import.meta.url));
 const bun = process.env.BUN_BINARY || 'bun';
 const version = execFileSync(bun, ['--version'], { encoding: 'utf8' }).trim();
@@ -43,8 +51,11 @@ configureStandaloneServer({
 await import(${jsPath(join(root, 'danmu_api/server.js'))});
 `);
   await mkdir(join(root, 'dist'), { recursive: true });
-  const outfile = join(root, 'dist', process.platform === 'win32' ? 'danmu-api.exe' : 'danmu-api');
-  execFileSync(bun, ['build', '--compile', '--no-compile-autoload-dotenv', '--no-compile-autoload-bunfig', entry, '--outfile', outfile], {
+  const windows = target ? target.startsWith('bun-windows-') : process.platform === 'win32';
+  const name = target ? 'danmu-api-' + target.slice(4) : 'danmu-api';
+  const outfile = join(root, 'dist', name + (windows ? '.exe' : ''));
+  execFileSync(bun, ['build', '--compile', '--no-compile-autoload-dotenv', '--no-compile-autoload-bunfig',
+    ...(target ? ['--target', target] : []), entry, '--outfile', outfile], {
     cwd: root, stdio: 'inherit',
   });
 } finally {
