@@ -44,6 +44,54 @@ test('ASS output has valid colors, styles, mixed modes, preserved lanes and cent
   assert.equal(events(rollover)[0][1], '0:01:00.00');
 });
 
+test('Full and Lite ASS keep mixed modes and separate simultaneous reverse scroll lanes', async t => {
+  const input = [
+    { p: '1.05,1,16777215,test', m: '普通滚动' },
+    { p: '1.05,6,16777215,test', m: '逆向一' },
+    { p: '1.05,6,16777215,test', m: '逆向二' },
+    { p: '1.05,4,16777215,test', m: '底部固定' },
+    { p: '1.05,5,16777215,test', m: '顶部固定' },
+    { p: '1.05,7,16777215,test', m: '非法模式' },
+    { p: 'NaN,6,16777215,test', m: '非法时间' },
+    { p: '1.05,6,16777215,test', m: ' \n ' },
+  ];
+  for (const mode of ['full', 'lite']) {
+    await t.test(mode, async () => {
+      const { type, data } = await convertDanAny({ comments: input }, 'ass', {}, { mode });
+      assert.equal(type, 'ass');
+      const rows = events(data);
+      assert.equal(rows.length, 5);
+      const dialogue = (text, end) => {
+        const row = rows.find(row => row.at(-1).endsWith(text));
+        assert.ok(row, `missing dialogue: ${text}`);
+        assert.equal(row[1], '0:00:01.05');
+        assert.equal(row[2], end);
+        return row.join(',');
+      };
+      const move = text => {
+        const coordinates = dialogue(text, '0:00:11.05').match(/\\move\((-?\d+),(-?\d+),(-?\d+),(-?\d+)(?:,[^)]*)?\)/);
+        assert.ok(coordinates, `missing movement: ${text}`);
+        const [fromX, fromY, toX, toY] = coordinates.slice(1).map(Number);
+        assert.equal(fromY, toY);
+        return { fromX, toX, lane: fromY };
+      };
+      const forward = move('普通滚动');
+      assert.ok(forward.fromX >= 1920 && forward.toX <= 0);
+      const reverse = [move('逆向一'), move('逆向二')];
+      assert.ok(reverse.every(({ fromX, toX }) => fromX <= 0 && toX >= 1920));
+      assert.ok(reverse.every(({ lane }) => lane >= 2 && lane + 44 <= 432));
+      assert.ok(Math.abs(reverse[0].lane - reverse[1].lane) >= 44);
+      assert.match(dialogue('底部固定', '0:00:06.05'), /\\an2\\pos\(960,1020\)/);
+      assert.match(dialogue('顶部固定', '0:00:06.05'), /\\an8\\pos\(960,2\)/);
+      assert.doesNotMatch(data, /非法模式|非法时间/);
+
+      const xml = await convertDanAny({ comments: input.slice(1, 3) }, 'xml', {}, { mode });
+      assert.equal(xml.type, 'xml');
+      assert.equal([...xml.data.matchAll(/<d p="[^,]+,6,[^"]+">逆向[一二]<\/d>/g)].length, 2);
+    });
+  }
+});
+
 test('ASS conversion accepts decimal-second timestamps and generic.ass alias', async () => {
   const ass = await render([{ p: '8.04,1,16777215,test', m: '小数秒' }]);
   const rows = events(ass);
@@ -133,7 +181,7 @@ test('ASS invalid new settings fall back to defaults and mix case-insensitive re
 test('ASS skips invalid records, handles empty data and leaves segment lists as JSON', async () => {
   const ass = await render([
     { p: '1,1,16777215,test', m: '有效' },
-    ...['-1,1', 'NaN,1', ',1', '2,6', '3,7'].map(parts => ({ p: `${parts},16777215,test`, m: '无效' })),
+    ...['-1,1', 'NaN,1', ',1', '3,7'].map(parts => ({ p: `${parts},16777215,test`, m: '无效' })),
     { p: '2,1,16777215,test', m: ' \n ' }, null,
   ]);
   assert.equal(events(ass).length, 1);

@@ -150,7 +150,7 @@ export function commentsToLiteRecords(comments, { forAss = false } = {}) {
     let text = String(comment.m ?? '');
     if (forAss) {
       text = text.replace(/[\x00-\x1F\x7F]/g, ' ');
-      if (String(rawTime).trim() === '' || !Number.isFinite(time) || time < 0 || ![1, 4, 5].includes(rawMode) || !text.trim()) {
+      if (String(rawTime).trim() === '' || !Number.isFinite(time) || time < 0 || ![1, 4, 5, 6].includes(rawMode) || !text.trim()) {
         continue;
       }
     } else if (!Number.isFinite(time) || time < 0) {

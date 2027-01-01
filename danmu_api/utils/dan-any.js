@@ -1305,7 +1305,7 @@ async function convertAss(danmuData, envs) {
     const time = Number(rawTime);
     const mode = Number(parts[1]);
     const text = String(comment?.m ?? '').replace(/[\x00-\x1F\x7F]/g, ' ');
-    if (String(rawTime).trim() === '' || !Number.isFinite(time) || time < 0 || ![1, 4, 5].includes(mode) || !text.trim()) return [];
+    if (String(rawTime).trim() === '' || !Number.isFinite(time) || time < 0 || ![1, 4, 5, 6].includes(mode) || !text.trim()) return [];
     const color = Number(parts[2]);
     const rgb = Number.isInteger(color) && color >= 0 && color <= 0xFFFFFF ? color : 0xFFFFFF;
     return [{ ...comment, p: `${time},${mode},${rgb},${parts[3] || 'ass'}`, m: text }];
