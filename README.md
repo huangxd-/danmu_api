@@ -399,9 +399,9 @@ search/match 软截止（Loon 版专属，固定预算不可配置）：search �
        restart: unless-stopped
    ```
 
-   **内存限制**：未配置 `DAN_ANY_MODE` 时默认使用 `lite`（不会自动后台升级 Full；普通弹幕 L1 缓存仍可用，但现有 L2 持久化仅写入 Full 级产物，需要该行为时请显式选择支持 Full 的模式）。上面的 Docker 命令及 Compose 示例对默认 Lite 设置 256 MiB 的容器内存上限。按实际使用模式和负载，可调整 `DANMU_MEMORY_LIMIT`（Docker 启动参数/Compose 插值变量，不是容器内应用配置项）：
+   **内存限制**：未配置 `DAN_ANY_MODE` 时默认使用 `lite`（不会自动后台升级 Full；普通弹幕 L1 缓存仍可用，但现有 L2 持久化仅写入 Full 级产物，需要该行为时请显式选择支持 Full 的模式）。上面的 Docker 命令及 Compose 示例对默认 Lite 设置 256 MiB 的容器内存上限作为起始值。尚未在 256 MiB 容器内实测大弹幕量及高并发时的峰值负载；请按实际使用模式和负载调整 `DANMU_MEMORY_LIMIT`（Docker 启动参数/Compose 插值变量，不是容器内应用配置项）：
 
-   | DAN_ANY_MODE | 推荐容器内存上限 |
+   | DAN_ANY_MODE | 容器内存上限起始值 |
    | --- | --- |
    | lite（默认） | `256m` |
    | auto | `512m` |
@@ -411,10 +411,13 @@ search/match 软截止（Loon 版专属，固定预算不可配置）：search �
 
    ```bash
    DAN_ANY_MODE=${DAN_ANY_MODE:-lite}
+   DAN_ANY_MODE="${DAN_ANY_MODE#"${DAN_ANY_MODE%%[![:space:]]*}"}"
+   DAN_ANY_MODE="${DAN_ANY_MODE%"${DAN_ANY_MODE##*[![:space:]]}"}"
+   DAN_ANY_MODE="${DAN_ANY_MODE,,}"
    case "$DAN_ANY_MODE" in
      auto) default_limit=512m ;;
      full|dual) default_limit=2g ;;
-     *) default_limit=256m ;;
+     *) DAN_ANY_MODE=lite; default_limit=256m ;;
    esac
    docker run -d --memory "${DANMU_MEMORY_LIMIT:-$default_limit}" -p 9321:9321 --name danmu-api -e "DAN_ANY_MODE=$DAN_ANY_MODE" -e TOKEN=87654321 logvar/danmu-api:latest
    ```
