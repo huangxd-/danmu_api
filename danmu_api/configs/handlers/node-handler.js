@@ -4,6 +4,12 @@ import { Envs } from "../envs.js";
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { standaloneServer } from '../../utils/standalone-server.js';
+
+function getEnvPath() {
+  const root = standaloneServer?.root ?? fileURLToPath(new URL('../../../', import.meta.url));
+  return path.join(root, 'config', '.env');
+}
 
 // =====================
 // Node环境变量处理类
@@ -14,10 +20,7 @@ export class NodeHandler extends BaseHandler {
    * 在本地配置文件中设置环境变量
    */
   updateConfigValue(key, value) {
-    const __filename = fileURLToPath(import.meta.url);
-    const __dirname = path.dirname(__filename);
-
-    const envPath = path.join(__dirname, '..', '..', '..', 'config', '.env');
+    const envPath = getEnvPath();
 
     const envExists = fs.existsSync(envPath);
 
@@ -116,10 +119,7 @@ export class NodeHandler extends BaseHandler {
    * 删除环境变量
    */
   async delEnv(key) {
-    const __filename = fileURLToPath(import.meta.url);
-    const __dirname = path.dirname(__filename);
-
-    const envPath = path.join(__dirname, '..', '..', '..', 'config', '.env');
+    const envPath = getEnvPath();
 
     let deleted = false;
 

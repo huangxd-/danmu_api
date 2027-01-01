@@ -19,6 +19,7 @@ import { formatHostForUrl, listenOnAllInterfaces } from './utils/server-listen-u
 import { createProxyServer } from './utils/proxy-server-util.js';
 import { ensureRemoteTitleMapping } from './utils/remote-title-mapping-util.js';
 import { ensureRemoteAutoMatchMapping } from './utils/auto-match-mapping-url-util.js';
+import { standaloneServer } from './utils/standalone-server.js';
 
 // 读取 Node HTTP 请求体的原始字节，避免多字节字符和上传文件在分块读取时被破坏。
 async function readRequestBody(req) {
@@ -31,7 +32,7 @@ const WebRequest = globalThis.Request ?? (await loadLegacyWeb()).Request;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // 配置文件路径在项目根目录（server.js 的上一级目录）
-const configDir = path.join(__dirname, '..', 'config');
+const configDir = path.join(standaloneServer?.root ?? path.dirname(__dirname), 'config');
 const configExampleDir = path.join(__dirname, '..', 'config_example');
 const envPath = path.join(configDir, '.env');
 
@@ -117,6 +118,13 @@ function checkAndCopyConfigFiles() {
       console.log('[server] Copied config_example/.env.example to config/.env successfully');
     } catch (error) {
       console.log('[server] Error copying config_example files to config directory:', error.message);
+    }
+  } else if (standaloneServer?.configExample) {
+    try {
+      fs.mkdirSync(configDir, { recursive: true });
+      fs.writeFileSync(envPath, fs.readFileSync(standaloneServer.configExample), { flag: 'wx' });
+    } catch (error) {
+      console.log('[server] Error creating .env from bundled template:', error.message);
     }
   } else {
     console.log('[server] .env.example not found in config or config_example, cannot auto-copy');
@@ -437,27 +445,28 @@ async function startServer() {
   // 启动主业务服务器（默认 9321，可通过 DANMU_API_PORT 覆盖）
   const configuredMainPort = Number.parseInt(process.env.DANMU_API_PORT ?? '', 10);
   const mainPort = Number.isNaN(configuredMainPort) ? 9321 : configuredMainPort;
+  const proxyPort = mainPort === 0 ? 0 : Globals.loopbackProxyPort;
+  proxyServer = createProxyServer();
+  const proxyBinding = await new Promise((resolve, reject) => {
+    proxyServer.once('error', reject);
+    proxyServer.listen(proxyPort, '127.0.0.1', () => {
+      proxyServer.off('error', reject);
+      resolve(proxyServer.address());
+    });
+  });
+  Globals.loopbackProxyPort = proxyBinding.port;
+  console.log(`Proxy server running on http://${formatHostForUrl(proxyBinding.address)}:${proxyBinding.port}`);
+
   mainServer = createServer();
   const mainBinding = await listenOnAllInterfaces(mainServer, mainPort, {
     serviceName: 'main server'
   });
   console.log(`Server running on http://${formatHostForUrl(mainBinding.address)}:${mainBinding.port}`);
   if (detectNodeDeployPlatform() === 'node') {
-    initializeNodeServices(mainPort).catch(error => {
+    initializeNodeServices(mainBinding.port).catch(error => {
       console.error('[server] Node background services initialization failed:', error.message);
     });
   }
-
-  // 启动5321端口的代理服务（仅监听回环地址：调用方为 makeProxyUrl 生成的 127.0.0.1 地址）
-  proxyServer = createProxyServer();
-  const proxyBinding = await new Promise((resolve, reject) => {
-    proxyServer.once('error', reject);
-    proxyServer.listen(5321, '127.0.0.1', () => {
-      proxyServer.off('error', reject);
-      resolve(proxyServer.address());
-    });
-  });
-  console.log(`Proxy server running on http://${formatHostForUrl(proxyBinding.address)}:${proxyBinding.port}`);
 
   // 异步初始化 Bangumi Data 缓存
   setTimeout(() => initBangumiData('node', true).catch(console.error), 1000);

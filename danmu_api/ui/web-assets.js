@@ -1,4 +1,5 @@
 import { readFile, stat } from 'node:fs/promises';
+import { standaloneServer } from '../utils/standalone-server.js';
 
 const ASSET_PREFIX = '/ui/dan-any/';
 const ASSET_TYPES = new Map([
@@ -15,11 +16,13 @@ export async function handleDanAnyWebAsset(method, url, requestHeaders = new Hea
   const contentType = ASSET_TYPES.get(name);
   if (!contentType) return new Response('Not Found', { status: 404 });
   try {
-    const file = new URL(`./web/ui/dan-any/${name}`, import.meta.url);
+    const bundledFile = standaloneServer?.webAssets[name];
+    const file = bundledFile ?? new URL(`./web/ui/dan-any/${name}`, import.meta.url);
     const info = await stat(file);
     if (!info.isFile()) return new Response('Not Found', { status: 404 });
     // Weak validator remains valid across response compression (server.js may gzip JS).
-    const etag = `W/"${info.size.toString(16)}-${info.mtimeMs.toString(16)}"`;
+    const version = bundledFile ? bundledFile.split(/[\\/]/).at(-1) : info.mtimeMs.toString(16);
+    const etag = `W/"${info.size.toString(16)}-${version}"`;
     const headers = {
       'Content-Type': contentType,
       'Cache-Control': 'public, no-cache',

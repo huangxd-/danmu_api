@@ -3,14 +3,18 @@ WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN npm install --global "$(node -p 'require("./package.json").packageManager')"
 
-FROM toolchain AS web
+FROM toolchain AS dependencies
 RUN pnpm install --frozen-lockfile
+
+FROM dependencies AS web
 COPY danmu_api/ ./danmu_api/
 COPY build-dan-any-web.js ./
 RUN pnpm run build-dan-any-web --optional
 
-FROM toolchain AS production-deps
-RUN pnpm install --frozen-lockfile --prod --no-optional
+FROM dependencies AS production-deps
+RUN pnpm --config.offline=true remove node-fetch \
+    && pnpm --config.offline=true prune --prod \
+    && node -e "require('undici')"
 
 FROM node:26-alpine
 WORKDIR /app

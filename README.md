@@ -36,6 +36,7 @@ LogVar 弹幕 API 服务器
   - [本地运行](#本地运行)
   - [Forward/Rex 真机调试](#forwardrex-真机调试)
   - [Loon 插件](#loon-插件)
+  - [Bun 单文件构建（实验性）](#bun-单文件构建实验性)
   - [使用 Docker 运行](#使用-docker-运行)
   - [Docker 一键启动 【推荐】](#docker-一键启动-推荐)
     - [一键安装脚本](#一键安装脚本)
@@ -182,7 +183,11 @@ LogVar 弹幕 API 服务器
    pnpm start
    ```
    服务器将在 `http://{ip}:9321` 运行，默认token是`87654321`。Node 服务默认通过 `::` 同时监听 IPv6 和 IPv4；不支持 IPv6 绑定时会自动回退到 `0.0.0.0`。IPv6 地址访问格式为 `http://[IPv6地址]:9321`。若操作系统强制启用了 `IPV6_V6ONLY`，需调整系统网络策略后才能通过同一监听端口接受 IPv4 连接。
-   如需修改端口，可设置环境变量 `DANMU_API_PORT`（例如 `DANMU_API_PORT=8080 pnpm start`）。旧版 Node.js 从 18.19 起保留服务运行兼容，不作为开发或 CI 基线。HTTP 层仅在原生 Fetch 不可用或 Node 低于 20.19 时加载可选的 `node-fetch`。需要兼容传输的旧环境请保留可选依赖（不要使用 `--no-optional`）；标准 Docker 镜像使用 Node 26，不安装这项依赖。
+   如需修改端口，可设置环境变量 `DANMU_API_PORT`（例如 `DANMU_API_PORT=8080 pnpm start`）；设为 `0` 时，主服务和回环代理都使用系统分配的端口。
+
+   旧版 Node.js 从 18.19 起保留服务运行兼容。独立的 Runtime compatibility CI 在 Node 18.19.0 上启用严格引擎校验，并运行 `pnpm test:node-min`，覆盖旧版 HTTP 传输、Web 资源构建与服务，以及本地弹幕导出的烟雾测试；全量测试和开发默认仍使用 Node 26。
+
+   请不要使用 `--no-optional` 安装：原生 Fetch 不可用或 Node 低于 20.19 时使用 `node-fetch`。现代 Node 优先使用 Undici 处理 DNS 固定连接和环境变量代理；打包环境未提供 Undici 时，回退到 `node-fetch`，仍保留固定连接或代理设置。标准 Docker 镜像使用 Node 26，保留 Undici，不打包 `node-fetch`。
    HTTPS 反向代理应传递 `X-Forwarded-Proto`；无法传递时可设置 `DANMU_API_PUBLIC_PROTO=https`，用于生成正确的对外弹幕链接。
 
    **热更新支持**：修改 `config/.env`，应用会自动检测并重新加载配置（无需重启应用）。
@@ -343,6 +348,20 @@ search/match 软截止（Loon 版专属，固定预算不可配置）：search �
 - 宿主无真 AsyncLocalStorage，上下文隔离是单槽位近似：并发源的日志归属、追踪记录可能串台（不影响弹幕结果本身）。
 - 本地弹幕存储无并发索引锁：同一时刻并发上传/删除可能互相覆盖索引，单用户顺序操作无此问题。
 - 带 UI 构建约 1.9MB、无 UI 约 1.3MB，真机解析耗时与内存需实测；大弹幕响应经代理/Tailscale 传输可能较慢。
+
+## Bun 单文件构建（实验性）
+
+用 Node 26 和 pnpm 安装依赖，并在构建机安装 Bun 1.5.x：
+
+```bash
+pnpm install --frozen-lockfile
+pnpm build:bun
+pnpm test:bun-build
+```
+
+产物为 `dist/danmu-api`（Windows 为 `dist/danmu-api.exe`），面向当前构建平台；Linux 验证的是 x64/glibc，不直接用于 Alpine。复制这个文件即可运行，不需要另外安装 Node、Bun 或复制 `node_modules`。在你希望存放数据的目录里启动：首次运行会从内嵌模板生成 `config/.env`；需要本地缓存持久化时，先在同一目录建立 `.cache/`。环境变量仍优先于 `config/.env`。
+
+单文件版的服务端 Full/Lite 均使用 dan-any JS 后端；管理面板的 JS 和 WASM 统计资源已内嵌，浏览器仍可使用 Full WASM。CI 在 Linux 上构建产物，并从独立目录验证配置写入、弹幕上传、ASS 和持久化。
 
 ## 使用 Docker 运行
 1. **构建 Docker 镜像**：

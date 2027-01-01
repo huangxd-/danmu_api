@@ -15,7 +15,10 @@
     "dev": "node --watch --watch-preserve-output danmu_api/server.js",
     "pretest": "node build-dan-any-web.js",
     "build-dan-any-web": "node build-dan-any-web.js",
+    "build:bun": "node scripts/build-bun.js",
     "test": "node --test --test-concurrency=1",
+    "test:node-min": "node build-dan-any-web.js && node --test --test-reporter=spec --test-concurrency=1 danmu_api/tests/runtime/legacy-http.test.js danmu_api/tests/utils/legacy-web.test.js danmu_api/tests/utils/server-listen-util.test.js danmu_api/tests/utils/comment-cache-policy.test.js danmu_api/tests/apis/local-danmu-api.test.js && node scripts/smoke-runtime.js",
+    "test:bun-build": "node scripts/smoke-runtime.js --standalone",
     "pretest:api": "node build-dan-any-web.js",
     "test:api": "node --test --test-concurrency=1 \"danmu_api/tests/apis/*.test.js\"",
     "test:plugins": "node --test --test-concurrency=1 \"danmu_api/tests/**/forward-*.test.js\" \"danmu_api/tests/loon-*.test.js\"",
@@ -38,11 +41,11 @@
     "dotenv": "^16.4.7",
     "https-proxy-agent": "^7.0.6",
     "pako": "^2.1.0",
-    "redis": "^5.11.0",
-    "undici": "^7.30.5"
+    "redis": "^5.11.0"
   },
   "optionalDependencies": {
-    "node-fetch": "^3.3.2"
+    "node-fetch": "^3.3.2",
+    "undici": "^7.30.5"
   },
   "devDependencies": {
     "esbuild": "^0.25.10"

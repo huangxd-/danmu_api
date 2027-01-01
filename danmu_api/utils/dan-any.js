@@ -24,6 +24,7 @@ import {
   sanitizeXmlComment,
 } from './dan-any-shared.js';
 import { runWithTrace } from './pipeline-trace.js';
+import { standaloneServer } from './standalone-server.js';
 import { nativeDowngradeLiteSync } from '@dan-uni/dan-any/lite/plugins/native-downgrade';
 
 const DDPLAY_ADAPTER_ID = 'dan_any.adapter.ddplay-json';
@@ -109,7 +110,7 @@ let jsLitePromise = null;
 let wasmLitePromise = null;
 
 function effectivePreferredBackend() {
-  return testBackendOverride ?? configuredBackend;
+  return testBackendOverride ?? (standaloneServer ? 'js' : configuredBackend);
 }
 
 function readFallbackHeapLimitMB() {

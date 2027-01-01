@@ -32,9 +32,6 @@ importers:
       redis:
         specifier: ^5.11.0
         version: 5.12.5
-      undici:
-        specifier: ^7.30.5
-        version: 7.30.5
     devDependencies:
       esbuild:
         specifier: ^0.25.10
@@ -43,6 +40,9 @@ importers:
       node-fetch:
         specifier: ^3.3.2
         version: 3.3.2
+      undici:
+        specifier: ^7.30.5
+        version: 7.30.5
 
 packages:
 
@@ -537,7 +537,8 @@ snapshots:
       - '@node-rs/xxhash'
       - '@opentelemetry/api'
 
-  undici@7.30.5: {}
+  undici@7.30.5:
+    optional: true
 
   web-streams-polyfill@3.3.3:
     optional: true

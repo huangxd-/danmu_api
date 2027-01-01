@@ -803,15 +803,15 @@ let tracePersistRequested = false;
 
 async function persistRequestSnapshot() {
   const backends = [
-    ['file', globals.localCacheValid, './utils/cache-util.js', 'updateLocalCaches'],
-    ['upstash', globals.redisValid, './utils/redis-util.js', 'updateRedisCaches'],
-    ['localRedis', globals.localRedisValid, './utils/local-redis-util.js', 'updateLocalRedisCaches'],
+    ['file', globals.localCacheValid, () => import('./utils/cache-util.js').then(mod => mod.updateLocalCaches)],
+    ['upstash', globals.redisValid, () => import('./utils/redis-util.js').then(mod => mod.updateRedisCaches)],
+    ['localRedis', globals.localRedisValid, () => import('./utils/local-redis-util.js').then(mod => mod.updateLocalRedisCaches)],
   ];
-  for (const [backend, enabled, modulePath, method] of backends) {
+  for (const [backend, enabled, loadPersist] of backends) {
     if (!enabled) continue;
     try {
-      const module = await import(modulePath);
-      const result = await module[method](REQUEST_RECORD_PERSIST_KEYS);
+      const persist = await loadPersist();
+      const result = await persist(REQUEST_RECORD_PERSIST_KEYS);
       if (result === false) log('warn', `[system] [trace] ${backend} 详情落盘未执行`);
     } catch (error) {
       log('warn', `[system] [trace] ${backend} 详情落盘失败: ${error.message}`);

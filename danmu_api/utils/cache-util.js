@@ -4,6 +4,7 @@ import { Anime } from "../models/dandan-model.js";
 import { simpleHash } from "./codec-util.js";
 import { loadFavorites, resolveFavoriteForSearchKeyword, saveFavorites, stripSeasonSuffix, acceptsFavoriteRequest } from "./favorite-util.js";
 import { bumpTraceSequence, getTraceRecords, replaceTraceRecords } from "./pipeline-trace.js";
+import { standaloneServer } from './standalone-server.js';
 let fs, path;
 let nodeModulesPromise;
 async function loadFileCacheModules() {
@@ -1361,7 +1362,7 @@ function backupQueryCacheFile(key) {
 
 // 获取当前文件目录的兼容方式
 export function getDirname() {
-  if (typeof __dirname !== 'undefined') {
+  if (!standaloneServer && typeof __dirname !== 'undefined') {
     // CommonJS 环境 (Vercel)
     return __dirname;
   }

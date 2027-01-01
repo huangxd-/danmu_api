@@ -5,6 +5,7 @@ import https from 'node:https';
 import http from 'node:http';
 import { extractPageTitle } from './http-shared.js';
 import { loadLegacyWeb } from './legacy-web.js';
+import { standaloneServer } from './standalone-server.js';
 import {
   isPublicHttpUrl,
   isPublicIpAddress,
@@ -119,6 +120,7 @@ function loadDnsPromises() {
   if (!IS_NODE_RUNTIME) return Promise.resolve(null);
   if (!dnsPromisesPromise) {
     // 计算模块名避免无 Node DNS 接口的打包环境静态解析，导入失败时该运行时退化为纯主机字符串校验
+    if (standaloneServer?.dns) return Promise.resolve(standaloneServer.dns);
     const dnsModuleName = ['node:dns', 'promises'].join('/');
     dnsPromisesPromise = import(dnsModuleName).then(mod => mod.default || mod).catch(() => null);
   }
@@ -155,13 +157,13 @@ function pinnedLookup(hostname, options, callback) {
   createPinnedLookup(addresses)(hostname, options, callback);
 }
 
-const pinnedNodeFetchHttpsAgent = USE_NODE_FETCH && IS_NODE_RUNTIME
-  ? new https.Agent({ keepAlive: true, keepAliveMsecs: 1000, maxSockets: 256, lookup: pinnedLookup }) : null;
-const pinnedNodeFetchHttpAgent = USE_NODE_FETCH && IS_NODE_RUNTIME
-  ? new http.Agent({ keepAlive: true, keepAliveMsecs: 1000, maxSockets: 256, lookup: pinnedLookup }) : null;
+const pinnedNodeFetchAgentOptions = { keepAlive: true, keepAliveMsecs: 1000, maxSockets: 256, lookup: pinnedLookup };
+let pinnedNodeFetchHttpsAgent;
+let pinnedNodeFetchHttpAgent;
 function pinnedNodeFetchAgent(parsedUrl) {
   const protocol = parsedUrl instanceof URL ? parsedUrl.protocol : new URL(parsedUrl).protocol;
-  return protocol === 'https:' ? pinnedNodeFetchHttpsAgent : pinnedNodeFetchHttpAgent;
+  if (protocol === 'https:') return pinnedNodeFetchHttpsAgent ??= new https.Agent(pinnedNodeFetchAgentOptions);
+  return pinnedNodeFetchHttpAgent ??= new http.Agent(pinnedNodeFetchAgentOptions);
 }
 
 let publicFetchAgent = null;
@@ -171,6 +173,7 @@ const envProxyAgents = new Map();
 const ENV_PROXY_AGENT_LIMIT = 8;
 
 function loadUndici() {
+  if (standaloneServer?.undici) return Promise.resolve(standaloneServer.undici);
   if (!undiciModulePromise) {
     const undiciName = ['und', 'ici'].join('');
     undiciModulePromise = import(undiciName)
@@ -362,29 +365,28 @@ async function discardResponseBody(response) {
 
 // 按运行时选择实现发送单次请求；目标有已校验地址时把实际连接固定到该 IP
 async function sendPinnedRequest(target, init) {
-  if (target.viaEnvProxy && target.envProxyUrl) {
-    if (shouldUseNodeFetch()) {
-      const [{ default: nodeFetch }, { HttpsProxyAgent }] = await Promise.all([
-        loadLegacyWeb(),
-        import('https-proxy-agent'),
-      ]);
-      return nodeFetch(target.url, { ...init, agent: new HttpsProxyAgent(target.envProxyUrl) });
-    }
-    const dispatcher = await getEnvProxyAgent(target.envProxyUrl);
-    if (dispatcher) return fetch(target.url, { ...init, dispatcher });
-    return fetch(target.url, init);
-  }
+  const proxyUrl = target.viaEnvProxy ? target.envProxyUrl : null;
   const addresses = target.addresses?.length ? target.addresses : null;
   if (addresses) rememberPinnedAddresses(target.host, addresses);
-  if (shouldUseNodeFetch()) {
-    const nodeFetch = (await loadLegacyWeb()).default;
-    return nodeFetch(target.url, { ...init, agent: addresses ? pinnedNodeFetchAgent : nodeFetchAgent });
+  if (!shouldUseNodeFetch()) {
+    if (!proxyUrl && !addresses) return fetch(target.url, init);
+    const dispatcher = proxyUrl
+      ? await getEnvProxyAgent(proxyUrl)
+      : await getPublicFetchAgent(Boolean(target.ephemeralContainer));
+    if (dispatcher) {
+      const dispatchFetch = standaloneServer?.undici?.fetch ?? globalThis.fetch;
+      return dispatchFetch(target.url, { ...init, dispatcher });
+    }
   }
-  if (addresses) {
-    const dispatcher = await getPublicFetchAgent(Boolean(target.ephemeralContainer));
-    if (dispatcher) return fetch(target.url, { ...init, dispatcher });
+  if (proxyUrl) {
+    const [{ default: nodeFetch }, { HttpsProxyAgent }] = await Promise.all([
+      loadLegacyWeb(),
+      import('https-proxy-agent'),
+    ]);
+    return nodeFetch(target.url, { ...init, agent: new HttpsProxyAgent(proxyUrl) });
   }
-  return fetch(target.url, init);
+  const { default: nodeFetch } = await loadLegacyWeb();
+  return nodeFetch(target.url, { ...init, agent: addresses ? pinnedNodeFetchAgent : nodeFetchAgent });
 }
 
 async function sendRequestRaw(url, init) {
