@@ -3,6 +3,7 @@ import { log } from './log-util.js'
 import { httpGet } from "./http-util.js";
 import { isNonChinese } from "./zh-util.js";
 import { normalizeTitleForMatch, convertChineseNumber, extractEpisodeNumberFromTitle, extractYear } from "./common-util.js";
+import { createCompatRegExp } from "./regexp-compat.js";
 import { searchBangumiData } from './bangumi-data-util.js';
 
 // ---------------------
@@ -718,14 +719,19 @@ const KANA_SOURCE = '\\u3041-\\u3096\\u30A1-\\u30FA\\u30FC';
 
 // 副标题分隔：冒号后须有空白；波浪号至少一侧非假名；半角、全角与 U+301C 波浪号一并识别
 const SUBTITLE_SEPARATOR_SOURCE = `[:：]\\s|[~～\\u301C](?![${KANA_SOURCE}]|$)|(?<![${KANA_SOURCE}])[~～\\u301C]`;
+const SUBTITLE_SEPARATOR_FALLBACK_SOURCE = `[:：]\\s|[~～\\u301C](?![${KANA_SOURCE}]|$)`;
 
 // 识别季度、赛段、剧场版、外传、副标题等后缀信息的正则白名单
-const SUFFIX_PATTERN = new RegExp(`(?:\\s+|^)(?:${SEASON_MARKER_SOURCE}|(?:movie|film|ova|oad|sp|剧场版|劇場版|续[篇集]|外传)(?![a-z]))|${SUBTITLE_SEPARATOR_SOURCE}|\\s+.*?篇|(?<=\\s|^)\\d+$`, 'i');
+const SUFFIX_PATTERN = createCompatRegExp(
+  `(?:\\s+|^)(?:${SEASON_MARKER_SOURCE}|(?:movie|film|ova|oad|sp|剧场版|劇場版|续[篇集]|外传)(?![a-z]))|${SUBTITLE_SEPARATOR_SOURCE}|\\s+.*?篇|(?<=\\s|^)\\d+$`,
+  'i',
+  `(?:\\s+|^)(?:${SEASON_MARKER_SOURCE}|(?:movie|film|ova|oad|sp|剧场版|劇場版|续[篇集]|外传)(?![a-z]))|${SUBTITLE_SEPARATOR_FALLBACK_SOURCE}|\\s+.*?篇|\\d+$`,
+);
 
 // 出站检索词只剥离季与分部标记，分隔符与影片类型词属于标题本身
 const SEASON_MARKER_PATTERN = new RegExp(`(?:\\s+|^)(?:${SEASON_MARKER_SOURCE})`, 'i');
 
-const SEPARATOR_REGEX = new RegExp(` |${SUBTITLE_SEPARATOR_SOURCE}`);
+const SEPARATOR_REGEX = createCompatRegExp(` |${SUBTITLE_SEPARATOR_SOURCE}`, '', ` |${SUBTITLE_SEPARATOR_FALLBACK_SOURCE}`);
 
 /**
  * 寻找标题中属于后缀或季度信息的起始位置

@@ -4,13 +4,22 @@ import { sourceLogContext } from './http-util.js';
 import { log } from './log-util.js'
 import { simplized } from './zh-util.js';
 import { normalizePlatformGroup } from './platform-util.js';
+import { createCompatRegExp } from './regexp-compat.js';
 
 // =====================
 // 通用工具方法
 // =====================
 
-const SOURCE_SUFFIX_PATTERN = /(?<![A-Za-z])from\s+(?:360|vod|tmdb|douban|tencent|youku|iqiyi|imgo|bilibili1?|migu|renren|hanjutv|sohu|leshi|xigua|maiduidui|aiyifan|hongguo|dongmanguo|jcy|dandan|bahamut|animeko|lanerc|5dm|custom|local)\s*$/i;
-const SPECIAL_SEASON_SUFFIX_PATTERN = /(?:特别篇|特別篇|番外篇?|(?<![A-Za-z])(?:OVA|OAD|SP|Specials?))\s*(?:\d{1,2}|[一二三四五六七八九十]{1,3}|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ])?$/i;
+const SOURCE_SUFFIX_PATTERN = createCompatRegExp(
+  String.raw`(?<![A-Za-z])from\s+(?:360|vod|tmdb|douban|tencent|youku|iqiyi|imgo|bilibili1?|migu|renren|hanjutv|sohu|leshi|xigua|maiduidui|aiyifan|hongguo|dongmanguo|jcy|dandan|bahamut|animeko|lanerc|5dm|custom|local)\s*$`,
+  'i',
+  String.raw`from\s+(?:360|vod|tmdb|douban|tencent|youku|iqiyi|imgo|bilibili1?|migu|renren|hanjutv|sohu|leshi|xigua|maiduidui|aiyifan|hongguo|dongmanguo|jcy|dandan|bahamut|animeko|lanerc|5dm|custom|local)\s*$`,
+);
+const SPECIAL_SEASON_SUFFIX_PATTERN = createCompatRegExp(
+  String.raw`(?:特别篇|特別篇|番外篇?|(?<![A-Za-z])(?:OVA|OAD|SP|Specials?))\s*(?:\d{1,2}|[一二三四五六七八九十]{1,3}|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ])?$`,
+  'i',
+  String.raw`(?:特别篇|特別篇|番外篇?|(?:OVA|OAD|SP|Specials?))\s*(?:\d{1,2}|[一二三四五六七八九十]{1,3}|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ])?$`,
+);
 const SPECIAL_SEASON_LABEL_PATTERN = /^(?:(?:OVA|OAD|SP|Specials?)(?:动画|篇)?|特别篇|特別篇|番外篇?)\s*(?:\d{1,2}|[一二三四五六七八九十]{1,3}|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ])?$/i;
 
 function hasSpecialSeasonLabel(text) {
@@ -730,7 +739,14 @@ export function extractSeasonNumberFromAnimeTitle(animeTitle) {
 // 从集标题中提取集数（支持多种格式：第1集、第01集、EP01、E01等）
 export function extractEpisodeNumberFromTitle(episodeTitle, ordinalOnly = false) {
   if (!episodeTitle) return null;
-  if (ordinalOnly) episodeTitle = episodeTitle.replace(/(?<!\d)(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?!\d)/g, ' ');
+  if (ordinalOnly) episodeTitle = episodeTitle.replace(
+    createCompatRegExp(
+      String.raw`(?<!\d)(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?!\d)`,
+      'g',
+      String.raw`(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?!\d)`,
+    ),
+    ' ',
+  );
 
   // 匹配格式：第1集、第01集、第1话、第1回等
   const chineseMatch = episodeTitle.match(ordinalOnly ? /第\s*(\d+)\s*[集话回期]/ : /第(\d+)[集话回]/);
@@ -747,7 +763,11 @@ export function extractEpisodeNumberFromTitle(episodeTitle, ordinalOnly = false)
   // 匹配格式：01、1（纯数字，通常在标题开头或结尾）
   // 同时兼容“剧名_32”“剧名.32”“剧名-32”等站点常见命名。
   // 负向后行断言避免把 “Show.5.1”“2024-01” 这类版本号/日期的尾段当成集号。
-  const numberMatch = episodeTitle.match(/(?:^|[\s._-])(?<!\d[._-])(\d+)(?:\s|$)/);
+  const numberMatch = episodeTitle.match(createCompatRegExp(
+    String.raw`(?:^|[\s._-])(?<!\d[._-])(\d+)(?:\s|$)`,
+    '',
+    String.raw`(?:^|[\s._-])(\d+)(?:\s|$)`,
+  ));
   if (numberMatch) {
     return parseInt(numberMatch[1], 10);
   }
