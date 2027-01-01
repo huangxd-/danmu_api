@@ -1075,6 +1075,18 @@ export default class BilibiliSource extends BaseSource {
 
     let cid, aid, duration, title;
 
+    // ep/ss 共用番剧元数据校验；无有效 cid 时不能发起弹幕请求。
+    const acceptEpisode = (ep, episodeTitle) => {
+      const candidateCid = normalizeBilibiliId(ep?.cid);
+      if (!candidateCid) return false;
+      cid = candidateCid;
+      aid = normalizeBilibiliId(ep.aid) || bvidToAid(ep.bvid);
+      const durationMs = Number(ep.duration);
+      duration = Number.isFinite(durationMs) && durationMs > 0 ? durationMs / 1000 : 0;
+      title = episodeTitle;
+      return true;
+    };
+
     // 普通投稿视频
     if (id.includes("video/")) {
       try {
@@ -1139,17 +1151,6 @@ export default class BilibiliSource extends BaseSource {
         });
 
         let success = false;
-        // 无有效 cid 的元数据不能用于弹幕请求，继续尝试下一条轨道。
-        const acceptEpisode = (ep, episodeTitle) => {
-          const candidateCid = normalizeBilibiliId(ep?.cid);
-          if (!candidateCid) return false;
-          cid = candidateCid;
-          aid = normalizeBilibiliId(ep.aid) || bvidToAid(ep.bvid);
-          duration = ep.duration ? ep.duration / 1000 : 0;
-          title = episodeTitle;
-          return true;
-        };
-
         // 轨道一：直连模式 (非港澳台标记)
         if (!isOversea) {
             const res = await httpGet(`${api_epid_cid}?ep_id=${epid}`, {
@@ -1194,9 +1195,6 @@ export default class BilibiliSource extends BaseSource {
           return null;
         }
 
-        // 兜底 duration
-        if (!duration && duration !== 0) duration = 0;
-
       } catch (error) {
         log("error", "[bilibili] 请求番剧视频信息失败:", error);
         return null;
@@ -1232,10 +1230,10 @@ export default class BilibiliSource extends BaseSource {
 
         // 默认获取第一集的弹幕
         const firstEpisode = data.result.episodes[0];
-        cid = normalizeBilibiliId(firstEpisode.cid);
-        aid = normalizeBilibiliId(firstEpisode.aid) || bvidToAid(firstEpisode.bvid);
-        duration = firstEpisode.duration / 1000;
-        title = firstEpisode.share_copy;
+        if (!acceptEpisode(firstEpisode, firstEpisode?.share_copy)) {
+          log("error", "[bilibili] 番剧第一集没有有效 cid");
+          return null;
+        }
 
         log("info", `[bilibili] 使用第一集: ${title}, cid=${cid}`);
 
@@ -1424,11 +1422,20 @@ export default class BilibiliSource extends BaseSource {
       const view = await fetchDmViewConfig();
       const segmentSize = view?.segmentSize || 360;
       // dm/web/view 缺少 pid（aid）时可能返回默认 total=100，而非实际分段数。
-      const trustedTotal = aid && view?.total > 0;
-      const maxLen = trustedTotal
-        ? view.total
-        : (duration > 0 ? Math.ceil(duration / segmentSize) : (view?.total || 36));
-      const countSource = trustedTotal ? "view.total (pid)" : duration > 0 ? "duration" : view?.total ? "view.total (fallback)" : "default (fallback)";
+      let maxLen, countSource;
+      if (aid && view?.total > 0) {
+        maxLen = view.total;
+        countSource = "view.total (pid)";
+      } else if (duration > 0) {
+        maxLen = Math.ceil(duration / segmentSize);
+        countSource = "duration";
+      } else if (view?.total) {
+        maxLen = view.total;
+        countSource = "view.total (fallback)";
+      } else {
+        maxLen = 36;
+        countSource = "default (fallback)";
+      }
       log("info", `[bilibili] ${channel} 分段: segmentSize=${segmentSize}, maxLen=${maxLen}, source=${countSource}`);
       return buildSegments(channel, segmentSize, maxLen);
     };

@@ -731,3 +731,46 @@ test('BilibiliSource 无 aid 和时长时记录分段数兜底来源', async () 
   assert.equal(result.segmentList.length, 100);
   assert.ok(globals.logBuffer.some(entry => entry.message.includes('maxLen=100, source=view.total (fallback)')));
 });
+
+test('BilibiliSource ep/ss 番剧共用 ID 校验及无效时长归一化', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'bilibili:web' });
+  const source = new BilibiliSource();
+  for (const kind of ['ep', 'ss']) {
+    const id = `https://www.bilibili.com/bangumi/play/${kind}123`;
+    for (const duration of [undefined, null, 'invalid', -1000, 360000]) {
+      const result = await withMockFetch(async (url) => mockJsonResponse({
+        code: 0, result: { episodes: [
+          { id: 123, cid: '9007199254740993', bvid: 'BV1L9Uoa9EUx', duration, share_copy: '番剧集' },
+        ] },
+      }, url), () => source._extractVideoInfo(id));
+      assert.deepEqual(result, {
+        cid: '9007199254740993', aid: '111298867365120',
+        duration: duration === 360000 ? 360 : 0, title: '番剧集',
+      });
+    }
+    const invalid = await withMockFetch(async (url) => mockJsonResponse({
+      code: 0, result: { episodes: [{ id: 123, cid: '0', duration: 360000 }] },
+    }, url), () => source._extractVideoInfo(id));
+    assert.equal(invalid, null);
+  }
+});
+
+test('BilibiliSource 各分段数来源与数量保持一致', async () => {
+  const fixtures = [
+    { aid: '789', duration: 721, total: 2, count: 2, source: 'view.total (pid)' },
+    { duration: 721, total: 100, count: 3, source: 'duration' },
+    { duration: 0, total: 100, count: 100, source: 'view.total (fallback)' },
+    { duration: 0, total: 0, count: 36, source: 'default (fallback)' },
+  ];
+  for (const fixture of fixtures) {
+    Globals.init({ SOURCE_CHANNELS: 'bilibili:web', LOG_LEVEL: 'info' });
+    const source = new BilibiliSource();
+    source._extractVideoInfo = async () => ({ cid: '456', aid: fixture.aid, duration: fixture.duration });
+    const result = await withMockFetch(async () => dmViewResponse(fixture.total),
+      () => source.getEpisodeDanmuSegments('https://www.bilibili.com/bangumi/play/ep123'));
+    assert.equal(result.segmentList.length, fixture.count);
+    assert.ok(globals.logBuffer.some(entry => entry.message.includes(
+      `maxLen=${fixture.count}, source=${fixture.source}`
+    )));
+  }
+});
