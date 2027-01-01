@@ -359,9 +359,22 @@ pnpm build:bun
 pnpm test:bun-build
 ```
 
-产物为 `dist/danmu-api`（Windows 为 `dist/danmu-api.exe`），面向当前构建平台；Linux 验证的是 x64/glibc，不直接用于 Alpine。复制这个文件即可运行，不需要另外安装 Node、Bun 或复制 `node_modules`。在你希望存放数据的目录里启动：首次运行会从内嵌模板生成 `config/.env`；需要本地缓存持久化时，先在同一目录建立 `.cache/`。环境变量仍优先于 `config/.env`。
+默认产物为 `dist/danmu-api`（Windows 为 `dist/danmu-api.exe`），面向当前构建平台。可通过 `--target` 交叉编译，产物名称包含目标平台，例如：
 
-单文件版的服务端 Full/Lite 均使用 dan-any JS 后端；管理面板的 JS 和 WASM 统计资源已内嵌，浏览器仍可使用 Full WASM。CI 在 Linux 上构建产物，并从独立目录验证配置写入、弹幕上传、ASS 和持久化。
+```bash
+pnpm build:bun --target bun-linux-arm64-musl
+# dist/danmu-api-linux-arm64-musl
+```
+
+支持的构建目标：Linux x64/arm64（glibc 与 musl；x64 使用 baseline 兼容较旧 CPU）、Windows x64、macOS x64/arm64。Linux x64/glibc 已通过独立启动测试，aarch64/musl 的前一版本构建已在 GL-MT6000 实机验证；CI 的交叉构建成功并不代表已在其他目标设备实测。
+
+复制单文件即可运行，不需要另外安装 Node、Bun 或复制 `node_modules`。在你希望存放数据的目录里启动：首次运行会从内嵌模板生成 `config/.env`；需要本地缓存持久化时，先在同一目录建立 `.cache/`。环境变量仍优先于 `config/.env`。Node ESM、Bun 源码和 Bun 单文件的通用缓存均以启动目录为准；如果先前使用 Bun 源码从其他目录启动，旧缓存可能仍在源码目录下，不会自动搬迁或覆盖。
+
+如果设备已安装 Bun，也可直接执行源码（先安装依赖、生成管理面板资源，再执行 `bun danmu_api/server.js`）。这一方式通常启动更快、占用内存更少；单文件侧重零依赖分发，不保证更低的 RSS。
+
+普通 PR/main 构建在 GitHub Actions 上传各平台可执行文件（Unix 为保留执行权限的 tar.gz，Windows 为 exe）及 SHA256 校验文件。main 推送时按 Docker 相同的 `danmu_api/configs/globals.js` 中 `VERSION` 检查新版本：构建全部成功后，通过 changelogen 生成更新日志并发布 `v<版本>` GitHub Release；已发布版本不覆盖，PR 与手动构建不发布。Docker 与插件 Gist 发布流程不变。
+
+单文件版的服务端 Full/Lite 均使用 dan-any JS 后端；管理面板的 JS 和 WASM 统计资源已内嵌，浏览器仍可使用 Full WASM。CI 在 Linux 上运行原生单文件烟雾测试，并独立验证 Bun 源码运行及 Node 最低版本：配置写入、弹幕上传、ASS、跨 cwd 缓存与重启恢复。
 
 ## 使用 Docker 运行
 1. **构建 Docker 镜像**：
