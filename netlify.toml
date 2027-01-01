@@ -2,6 +2,9 @@
   command = "mkdir -p netlify/functions"
   publish = "."
 
+[build.environment]
+  NODE_VERSION = "26"
+
 [functions]
   node_bundler = "esbuild"
   external_node_modules = []

@@ -4,7 +4,6 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
-import { Request as NodeFetchRequest } from 'node-fetch';
 import path from 'node:path';
 import { handleLocalDanmuUpload } from '../../apis/local-danmu-api.js';
 import { Globals } from '../../configs/globals.js';
@@ -69,7 +68,7 @@ export async function uploadResource(fields, message) {
   for (const [key, value] of Object.entries(fields)) {
     if (value !== undefined && value !== null) form.append(key, String(value));
   }
-  return handleLocalDanmuUpload(new NodeFetchRequest('http://localhost/api/local-danmu/upload', { method: 'POST', body: form }));
+  return handleLocalDanmuUpload(new Request('http://localhost/api/local-danmu/upload', { method: 'POST', body: form }));
 }
 
 export function mockRemoteSource(t) {

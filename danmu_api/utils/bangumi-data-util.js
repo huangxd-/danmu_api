@@ -1,7 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { pipeline } from 'stream/promises';
-import fetch from 'node-fetch';
+import { fetchWeb } from './legacy-web.js';
 import { globals } from '../configs/globals.js';
 import { log } from './log-util.js';
 import { prepareTitleQuery, titleMatchesPrepared, stripNonTitleChars, normalizeTitleForMatch, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle, LANGUAGE_VERSION_REGEX } from './common-util.js';
@@ -30,7 +29,7 @@ let cachedOfficialVersion = null;
 let versionQueryPromise = null; // 版本查询并发锁：serverless环境下冻结时异步信号可能不生效，共享同一Promise避免重复探测
 
 // 定义缓存目录/文件名
-const CACHE_DIR = path.join(process.cwd(), '.cache');
+const CACHE_DIR = '.cache';
 const CACHE_FILENAME = 'bangumi-data-cache.json';
 const DOWNLOAD_TIMEOUT_MS = 20000;
 // 裁剪后条目保留的字段清单：随裁剪结果写入缓存，加载时与当前清单比对。
@@ -180,7 +179,7 @@ async function fetchCdnLatestVersion(packageName) {
     try {
         const url = `https://cdn.jsdelivr.net/npm/${encodeURIComponent(packageName)}@0.3/dist/data.json`;
         log("info", `[system] [请求模拟] HTTP HEAD: ${url}`);
-        const response = await fetch(url, {
+        const response = await fetchWeb(url, {
             method: 'HEAD',
             headers: { 'Accept': '*/*' },
             signal: AbortSignal.timeout(8000)
@@ -301,7 +300,7 @@ export async function initBangumiData(deployPlatform, isDataDependentRequest = f
 
     if (deployPlatform === 'node') {
         if (fs.existsSync(CACHE_DIR)) {
-            cachePath = path.join(CACHE_DIR, CACHE_FILENAME);
+            cachePath = path.resolve(CACHE_DIR, CACHE_FILENAME);
         } else if (!hasLoggedCacheWarning) {
             log("warn", "[system] [Bangumi-Data] 未检测到根目录的 .cache 文件夹！");
             log("warn", "[system] [Bangumi-Data] 按照项目规范，请手动挂载或创建 .cache 目录以启用持久化。");
@@ -507,7 +506,7 @@ async function downloadAndCache(cachePath) {
         const racePromises = CDNS.map(async (url, index) => {
             const controller = controllers[index];
 
-            const response = await fetch(url, { ...fetchOptions, signal: controller.signal });
+            const response = await fetchWeb(url, { ...fetchOptions, signal: controller.signal });
             if (!response.ok) throw new Error(`HTTP error ${response.status} from ${url}`);
 
             // 获取并解析完整的 JSON 数据
@@ -937,7 +936,7 @@ export function clearBangumiDataCache(clearDisk = false) {
     // 同步清理物理磁盘缓存文件及其并发临时文件
     if (clearDisk && fs.existsSync(CACHE_DIR)) {
         try {
-            const cachePath = path.join(CACHE_DIR, CACHE_FILENAME);
+            const cachePath = path.resolve(CACHE_DIR, CACHE_FILENAME);
             if (fs.existsSync(cachePath)) fs.unlinkSync(cachePath);
             
             // 清理可能存在的并发流临时文件

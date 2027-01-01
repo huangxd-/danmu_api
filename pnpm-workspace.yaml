@@ -1,0 +1,5 @@
+onlyBuiltDependencies:
+  - esbuild
+minimumReleaseAgeExclude:
+  - '@ani-uni/dan-any'
+  - '@dan-uni/dan-any'

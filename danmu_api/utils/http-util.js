@@ -4,6 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import https from 'node:https';
 import http from 'node:http';
 import { extractPageTitle } from './http-shared.js';
+import { loadLegacyWeb } from './legacy-web.js';
 import {
   isPublicHttpUrl,
   isPublicIpAddress,
@@ -73,18 +74,15 @@ const IS_NODE_RUNTIME = globalThis.__FORWARD_WIDGET__ !== true
   && typeof process !== 'undefined'
   && Boolean(process.versions?.node);
 
-// 旧版 Node（<20.19.0，自带 undici 解析响应头时丢弃 Set-Cookie）与 iOS 巨魔（无 WebAssembly、无原生 fetch）改用 node-fetch v3（其 Headers 正常暴露 Set-Cookie）；降级边界与 esm-shim 的 20.19.0 一致，Node >= 20.19.0 仍用原生 fetch。判定仅依赖静态环境、进程内恒定，故模块加载时算一次并缓存。
 function detectNodeFetchDowngrade() {
-  if (!IS_NODE_RUNTIME) return typeof WebAssembly === 'undefined';
+  if (typeof globalThis.fetch !== 'function') return true;
+  if (!IS_NODE_RUNTIME) return false;
+  // 旧版 Node 需要兼容传输以保留 Set-Cookie 与自定义 DNS lookup。
   const [major, minor] = process.versions.node.split('.').map(Number);
   return major < 20 || (major === 20 && minor < 19);
 }
 
 const USE_NODE_FETCH = detectNodeFetchDowngrade();
-if (USE_NODE_FETCH) {
-  // 模块载入时 logLevel 尚未初始化，用 console.log 保证启动提示必现
-  console.log("[system] [http] 检测到旧版Node/iOS环境，已全局切换至 node-fetch v3 作为请求实现");
-}
 
 // 降级分支共享 keep-alive Agent，复用 TCP/TLS 连接以与原生 undici 连接池达到实际等价（消除重复握手开销）；按协议区分 https/http
 const nodeFetchHttpsAgent = USE_NODE_FETCH && IS_NODE_RUNTIME ? new https.Agent({ keepAlive: true, keepAliveMsecs: 1000, maxSockets: 256 }) : null;
@@ -367,7 +365,7 @@ async function sendPinnedRequest(target, init) {
   if (target.viaEnvProxy && target.envProxyUrl) {
     if (shouldUseNodeFetch()) {
       const [{ default: nodeFetch }, { HttpsProxyAgent }] = await Promise.all([
-        import('node-fetch'),
+        loadLegacyWeb(),
         import('https-proxy-agent'),
       ]);
       return nodeFetch(target.url, { ...init, agent: new HttpsProxyAgent(target.envProxyUrl) });
@@ -379,7 +377,7 @@ async function sendPinnedRequest(target, init) {
   const addresses = target.addresses?.length ? target.addresses : null;
   if (addresses) rememberPinnedAddresses(target.host, addresses);
   if (shouldUseNodeFetch()) {
-    const nodeFetch = (await import('node-fetch')).default;
+    const nodeFetch = (await loadLegacyWeb()).default;
     return nodeFetch(target.url, { ...init, agent: addresses ? pinnedNodeFetchAgent : nodeFetchAgent });
   }
   if (addresses) {
@@ -391,7 +389,7 @@ async function sendPinnedRequest(target, init) {
 
 async function sendRequestRaw(url, init) {
   if (shouldUseNodeFetch()) {
-    const nodeFetch = (await import('node-fetch')).default;
+    const nodeFetch = (await loadLegacyWeb()).default;
     return nodeFetch(url, { ...init, agent: nodeFetchAgent });
   }
   return fetch(url, init);
@@ -864,14 +862,7 @@ async function httpRequestMethodBody(method, url, body, options = {}) {
   }
 
   try {
-    // 兼容iOS巨魔或旧版Node：使用node-fetch替代内置fetch
-    let response;
-    if (shouldUseNodeFetch()) {
-      const fetch = (await import('node-fetch')).default;
-      response = await fetch(url, { ...fetchOptions, agent: nodeFetchAgent });
-    } else {
-      response = await fetch(url, fetchOptions);
-    }
+    const response = await sendRequestRaw(url, fetchOptions);
     const textData = await response.text();
 
     if (!response.ok && !validStatusCodes.includes(response.status)) {

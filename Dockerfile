@@ -1,23 +1,22 @@
-# 使用官方 Node.js 22 轻量版镜像作为基础镜像
-FROM node:22-alpine
-
-# 设置工作目录为项目根目录
+FROM node:26-alpine AS toolchain
 WORKDIR /app
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+RUN npm install --global "$(node -p 'require("./package.json").packageManager')"
 
-# 复制 package.json 和 package-lock.json（如果存在）
-COPY package*.json ./
-
-# 安装项目依赖
-RUN npm install
-
-# 复制所有源代码
+FROM toolchain AS web
+RUN pnpm install --frozen-lockfile
 COPY danmu_api/ ./danmu_api/
-COPY config/ ./config_example/
 COPY build-dan-any-web.js ./
-RUN npm run build-dan-any-web -- --optional
+RUN pnpm run build-dan-any-web --optional
 
-# 暴露端口
+FROM toolchain AS production-deps
+RUN pnpm install --frozen-lockfile --prod --no-optional
+
+FROM node:26-alpine
+WORKDIR /app
+COPY --from=production-deps /app/package.json ./
+COPY --from=production-deps /app/node_modules ./node_modules/
+COPY --from=web /app/danmu_api ./danmu_api/
+COPY config/.env.example ./config_example/.env.example
 EXPOSE 9321
-
-# 启动命令
 CMD ["node", "danmu_api/server.js"]

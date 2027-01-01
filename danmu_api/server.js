@@ -1,11 +1,10 @@
-import { createRequire } from 'module';
-import path from 'path';
-import fs from 'fs';
-import { fileURLToPath } from 'url';
-import http from 'http';
-import zlib from 'zlib';
+import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import http from 'node:http';
+import zlib from 'node:zlib';
 import dotenv from 'dotenv';
-import { Request as NodeFetchRequest } from 'node-fetch';
+import { loadLegacyWeb } from './utils/legacy-web.js';
 import { handleRequestWithTrace } from './worker.js';
 import { handleDanAnyWebAsset } from './ui/web-assets.js';
 import { Globals, globals } from './configs/globals.js';
@@ -28,22 +27,8 @@ async function readRequestBody(req) {
   return Buffer.concat(chunks);
 }
 
-// =====================
-// server.js - 本地node智能启动脚本：根据 Node.js 环境自动选择最优启动模式
-// =====================
-
-// 导入 ES module 兼容层（始终加载，但内部会根据需要启用）
-import './esm-shim.cjs';
-
-// 预加载 node-fetch v3：仅在 Node < 20.19.0 等需兼容层的环境实际加载，其他环境为无操作；必须在首个请求前完成，否则 esm-shim 的 require 代理会拒绝同步取用
-if (typeof global.loadNodeFetch === 'function') {
-  await global.loadNodeFetch();
-}
-
-// 构建 CommonJS 环境下才有的全局变量
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const require = createRequire(import.meta.url);
+const WebRequest = globalThis.Request ?? (await loadLegacyWeb()).Request;
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // 配置文件路径在项目根目录（server.js 的上一级目录）
 const configDir = path.join(__dirname, '..', 'config');
@@ -375,7 +360,7 @@ function createServer() {
       }
 
       // 创建一个 Web API 兼容的 Request 对象
-      const webRequest = new NodeFetchRequest(fullUrl, {
+      const webRequest = new WebRequest(fullUrl, {
         method: req.method,
         headers: req.headers,
         body: body || undefined, // 对于 GET/HEAD 等请求，body 为 undefined
