@@ -500,7 +500,19 @@ test('弹幕缓存过期后先保留，上游异常/空/低条数时回退旧弹
   await waitForPendingDanAnyUpgrades();
   assert.equal(fetches, 2, '先返回旧快照，并发命中只触发一次刷新');
 
+  const realNow = Date.now;
+  let clockOffset = 0;
+  context.mock.method(Date, 'now', () => realNow() + clockOffset);
+  const duringCooldown = await handleRequestWithTrace(
+    new MockRequest(`${urlPrefix}/api/v2/comment?url=${encodeURIComponent(videoUrl)}&format=json`),
+    env, 'node', 'other-ip',
+  );
+  assert.equal((await duringCooldown.json()).count, 120);
+  await waitForPendingDanAnyUpgrades();
+  assert.equal(fetches, 2, '刷新失败后的冷却按资源共享，不随客户端 IP 变化');
+
   // 3. 上游仅返回 1 条（低于 COMMENT_CACHE_MIN_COUNT=100）时也回退旧弹幕，且不覆盖旧快照
+  clockOffset += 61_000;
   mode = 'low';
   const resLow = await handleRequestWithTrace(
     new MockRequest(`${urlPrefix}/api/v2/comment?url=${encodeURIComponent(videoUrl)}&format=json`),
@@ -515,6 +527,7 @@ test('弹幕缓存过期后先保留，上游异常/空/低条数时回退旧弹
   assert.match(bodyLow.comments[0].m, /旧版可靠弹幕/);
 
   // 4. 上游恢复返回 130 条新弹幕时，覆盖更新缓存
+  clockOffset += 61_000;
   mode = 'fresh';
   const resFresh = await handleRequestWithTrace(
     new MockRequest(`${urlPrefix}/api/v2/comment?url=${encodeURIComponent(videoUrl)}&format=json`),

@@ -19,6 +19,7 @@ export const STORAGE_KEYS = {
 export const MAX_SINGLE_VALUE_CHARS = 700_000;
 export const MAX_EPHEMERAL_TOTAL_CHARS = 1_500_000;
 export const MAX_EPHEMERAL_ENTRIES = 40;
+const EPHEMERAL_TOUCH_INTERVAL_MS = 60_000;
 
 function store() {
   return typeof globalThis !== 'undefined' ? globalThis.$persistentStore : null;
@@ -114,15 +115,16 @@ export function getEphemeral(key) {
   const index = readEphemeralIndex();
   const meta = index[key];
   if (!meta) return null;
-  if (!Number.isFinite(meta.exp) || meta.exp <= Date.now()) {
+  const now = Date.now();
+  if (!Number.isFinite(meta.exp) || meta.exp <= now) {
     removeRaw(`eph:${key}`);
     delete index[key];
     writeEphemeralIndex(index);
     return null;
   }
   const value = readRaw(`eph:${key}`);
-  if (value !== null) {
-    meta.at = Date.now();
+  if (value !== null && (!Number.isFinite(meta.at) || now - meta.at >= EPHEMERAL_TOUCH_INTERVAL_MS)) {
+    meta.at = now;
     writeEphemeralIndex(index);
   }
   return value;

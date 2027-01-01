@@ -453,7 +453,25 @@ const MAX_STALE_COMMENT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const MIN_STALE_COMMENT_RETENTION_MS = 24 * 60 * 60 * 1000;
 const MAX_STALE_COMMENT_ENTRIES = 200;
 const staleCommentFallbackMap = new Map();
+const commentRefreshCooldowns = { forced: new Map(), background: new Map() };
+const commentRefreshCooldownMs = { forced: 30_000, background: 60_000 };
+const MAX_COMMENT_REFRESH_COOLDOWNS = 1000;
 let commentCacheAccess = 0;
+
+export function getCommentRefreshDelay(cacheKey, kind) {
+    const cooldowns = commentRefreshCooldowns[kind];
+    const remaining = (cooldowns.get(cacheKey) ?? 0) - Date.now();
+    if (remaining > 0) return remaining;
+    cooldowns.delete(cacheKey);
+    return 0;
+}
+
+export function markCommentRefreshCooldown(cacheKey, kind) {
+    const cooldowns = commentRefreshCooldowns[kind];
+    cooldowns.delete(cacheKey);
+    cooldowns.set(cacheKey, Date.now() + commentRefreshCooldownMs[kind]);
+    if (cooldowns.size > MAX_COMMENT_REFRESH_COOLDOWNS) cooldowns.delete(cooldowns.keys().next().value);
+}
 
 export function getCommentCacheBudgetBytes() {
     return (Number(globals.commentCacheMaxMb) || 64) * 1024 * 1024;
@@ -526,6 +544,8 @@ export function clearCommentCache() {
     commentCacheEpoch++;
     globals.commentCache = new Map();
     staleCommentFallbackMap.clear();
+    commentRefreshCooldowns.forced.clear();
+    commentRefreshCooldowns.background.clear();
     return commentCacheEpoch;
 }
 

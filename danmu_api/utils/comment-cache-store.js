@@ -20,6 +20,7 @@ const FORMAT_KEY_PREFIX = `${CACHE_KEY_PREFIX}f:`;
 const GZIP_REDIS_PREFIX = 'gz:';
 const RAW_REDIS_PREFIX = 'raw:';
 const MAX_DISK_CACHE_FILES = 200;
+const DISK_SWEEP_INTERVAL_MS = 30_000;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -27,6 +28,7 @@ const textDecoder = new TextDecoder();
 let nodeModulesPromise = null;
 let localRedisModulePromise = null;
 let diskWrites = Promise.resolve();
+let diskUsage = null;
 let fileSeq = 0;
 const pendingPersistenceWrites = new Set();
 const persistenceWritesByKey = new Map();
@@ -280,34 +282,45 @@ async function readDiskFile(fileName) {
   }
 }
 
-async function sweepDiskCache(dir, nodeMods) {
-  const now = Date.now();
-  const commentRetentionMs = Math.max(60_000, getCommentStaleRetentionMs() || ((Number(globals.commentCacheMinutes) || 3) * 60_000));
-  const formatTtlMs = Math.max(60_000, (Number(globals.commentCacheMinutes) || 3) * 60_000);
+async function removeDiskCacheFile(fs, fullPath) {
   try {
-    const entries = await nodeMods.fs.readdir(dir);
-    const cacheFiles = entries.filter(name => name.endsWith('.gz'));
-    const stats = [];
-    for (const name of cacheFiles) {
-      const fullPath = nodeMods.path.join(dir, name);
-      try {
-        const st = await nodeMods.fs.stat(fullPath);
-        const expiryMs = name.startsWith('c-') ? commentRetentionMs : formatTtlMs;
-        if (now - st.mtimeMs > expiryMs) {
-          await nodeMods.fs.unlink(fullPath).catch(() => {});
-        } else {
-          stats.push({ fullPath, lastUsed: Math.max(st.atimeMs, st.mtimeMs), size: st.size });
-        }
-      } catch {}
-    }
+    await fs.unlink(fullPath);
+    return true;
+  } catch (error) {
+    return error?.code === 'ENOENT';
+  }
+}
+
+async function sweepDiskCache(dir, nodeMods, now, budget) {
+  const { fs, path } = nodeMods;
+  const commentRetentionMs = Math.max(60_000, getCommentStaleRetentionMs());
+  const formatTtlMs = Math.max(60_000, (Number(globals.commentCacheMinutes) || 3) * 60_000);
+  const stats = [];
+  for (const name of await fs.readdir(dir)) {
+    if (!name.endsWith('.gz')) continue;
+    const fullPath = path.join(dir, name);
+    const st = await fs.stat(fullPath).catch(error => {
+      if (error?.code !== 'ENOENT') throw error;
+      return null;
+    });
+    if (!st) continue;
+    const expiryMs = name.startsWith('c-') ? commentRetentionMs : formatTtlMs;
+    if (now - st.mtimeMs > expiryMs && await removeDiskCacheFile(fs, fullPath)) continue;
+    stats.push({ fullPath, lastUsed: Math.max(st.atimeMs, st.mtimeMs), size: st.size });
+  }
+  let count = stats.length;
+  let bytes = stats.reduce((sum, entry) => sum + entry.size, 0);
+  if (count > MAX_DISK_CACHE_FILES || bytes > budget) {
     stats.sort((a, b) => a.lastUsed - b.lastUsed);
-    let bytes = stats.reduce((sum, entry) => sum + entry.size, 0);
-    const budget = getCommentCacheBudgetBytes();
-    for (let i = 0; i < stats.length && (stats.length - i > MAX_DISK_CACHE_FILES || bytes > budget); i++) {
-      await nodeMods.fs.unlink(stats[i].fullPath).catch(() => {});
-      bytes -= stats[i].size;
+    for (const entry of stats) {
+      if (count <= MAX_DISK_CACHE_FILES && bytes <= budget) break;
+      if (await removeDiskCacheFile(fs, entry.fullPath)) {
+        bytes -= entry.size;
+        count--;
+      }
     }
-  } catch {}
+  }
+  return { dir, count, bytes, checkedAt: now };
 }
 
 function writeDiskFile(fileName, bytes) {
@@ -331,9 +344,20 @@ async function writeDiskFileAndEvict(fileName, bytes) {
     } finally {
       await nodeMods.fs.unlink(tmp).catch(() => {});
     }
-    await sweepDiskCache(dir, nodeMods);
-    return true;
+    const now = Date.now();
+    const budget = getCommentCacheBudgetBytes();
+    if (diskUsage?.dir === dir) {
+      // Replacements are counted as new files until the next scan.
+      diskUsage.count++;
+      diskUsage.bytes += bytes.byteLength;
+    }
+    if (diskUsage?.dir !== dir || now - diskUsage.checkedAt >= DISK_SWEEP_INTERVAL_MS
+      || diskUsage.count > MAX_DISK_CACHE_FILES || diskUsage.bytes > budget) {
+      diskUsage = await sweepDiskCache(dir, nodeMods, now, budget);
+    }
+    return diskUsage.count <= MAX_DISK_CACHE_FILES && diskUsage.bytes <= budget;
   } catch (error) {
+    diskUsage = null;
     log('warn', `[cache] 写入磁盘弹幕缓存失败 (${fileName}): ${error.message}`);
     return false;
   }
@@ -647,6 +671,7 @@ export async function clearPersistedCommentCache() {
       const nodeMods = await getNodeModules();
       const dir = await getDiskCacheDir();
       if (!nodeMods || !dir) return;
+      if (diskUsage?.dir === dir) diskUsage = null;
       try {
         const entries = await nodeMods.fs.readdir(dir);
         await Promise.all(

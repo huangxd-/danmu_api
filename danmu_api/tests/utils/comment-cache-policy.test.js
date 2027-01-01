@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, mkdir, readdir, rm, stat } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Globals } from '../../configs/globals.js';
@@ -69,6 +69,18 @@ test('磁盘缓存按压缩字节与最近读取顺序淘汰，读取保留原�
   const root = join(dir, '.cache', 'comment-cache');
   const sizes = await Promise.all((await readdir(root)).map(async key => (await stat(join(root, key))).size));
   assert.ok(sizes.reduce((sum, size) => sum + size, 0) <= 1024 * 1024);
+
+  const expiredFormat = join(root, 'f-expired.gz');
+  await writeFile(expiredFormat, 'expired');
+  const oldTime = new Date(Date.now() - 10 * 60_000);
+  await utimes(expiredFormat, oldTime, oldTime);
+  assert.equal(await writePersistedCommentCache('disk-d', comments('新弹幕')), true);
+  assert.ok((await readdir(root)).includes('f-expired.gz'), '低于容量时跳过重复扫描');
+
+  const now = Date.now;
+  t.mock.method(Date, 'now', () => now() + 31_000);
+  assert.equal(await writePersistedCommentCache('disk-e', comments('新弹幕')), true);
+  assert.ok(!(await readdir(root)).includes('f-expired.gz'), '间隔结束后清理过期文件');
 });
 
 test('强制刷新的 Lite 版本跨冷启动取代旧 Full，但不会覆盖更新的 Full', async (t) => {

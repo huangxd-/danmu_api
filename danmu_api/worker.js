@@ -2,7 +2,7 @@ import { Globals } from './configs/globals.js';
 import { jsonResponse } from './utils/http-util.js';
 import { log, formatLogMessage } from './utils/log-util.js'
 import { getFavoriteCachesFromRedis, judgeRedisValid, initializePersistentCaches } from "./utils/redis-util.js";
-import { cleanupExpiredIPs, findUrlById, judgeLocalCacheValid } from "./utils/cache-util.js";
+import { cleanupExpiredIPs, findUrlById, getCommentRefreshDelay, judgeLocalCacheValid, markCommentRefreshCooldown } from "./utils/cache-util.js";
 import { getCommentCacheStateWithL2 } from "./utils/comment-cache-store.js";
 import { formatDanmuResponse } from "./utils/danmu-util.js";
 import { createAiVerifier } from './utils/ai-verify-util.js';
@@ -78,6 +78,20 @@ function isRateLimited(clientIp) {
   globals.requestHistory.set(clientIp, recentRequests);
   log("info", `[system] [Rate Limit] IP ${clientIp} request count: ${recentRequests.length}/${globals.rateLimitMaxRequests}`);
   return false;
+}
+
+function checkCommentRefreshCooldown(refreshKey, state) {
+  if (!state.forceRefresh) return null;
+  const delay = getCommentRefreshDelay(refreshKey, 'forced');
+  if (!delay) return null;
+  if (state.comments !== null || state.staleComments?.length) {
+    state.forceRefresh = false;
+    state.suppressRefresh = true;
+    return null;
+  }
+  const response = jsonResponse({ errorCode: 429, success: false, errorMessage: 'Comment refresh is on cooldown' }, 429);
+  response.headers.set('Retry-After', String(Math.ceil(delay / 1000)));
+  return response;
 }
 
 function isFongmiDanmakuRequest(path, method, url) {
@@ -544,10 +558,12 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
     // 如果有url参数，则通过URL获取弹幕
     if (videoUrl) {
       // 先检查缓存（含 L2 持久化弹幕缓存）
-      const cacheKey = resolveCommentCacheKey(videoUrl);
+      const cacheKey = resolveCommentCacheKey(videoUrl.trim());
       const cacheState = { ...(await getCommentCacheStateWithL2(cacheKey)), cacheKey, cacheOnly, requestedRevision, forceRefresh,
         canRefresh: () => !isRateLimited(clientIp) };
-      if (!forceRefresh && (cacheOnly || cacheState.comments !== null || (!segmentFlag && cacheState.expired))) {
+      const cooldown = checkCommentRefreshCooldown(cacheKey, cacheState);
+      if (cooldown) return cooldown;
+      if (!cacheState.forceRefresh && (cacheOnly || cacheState.comments !== null || cacheState.suppressRefresh || (!segmentFlag && cacheState.expired))) {
         log("info", `[system] [Rate Limit] Cache hit for URL: ${videoUrl}, skipping rate limit check`);
         return getCommentByUrl(videoUrl, commentFormat, segmentFlag, includeDuration, cacheState);
       }
@@ -560,7 +576,7 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
         );
       }
 
-      // 通过URL获取弹幕
+      if (cacheState.forceRefresh) markCommentRefreshCooldown(cacheKey, 'forced');
       return getCommentByUrl(videoUrl, commentFormat, segmentFlag, includeDuration, cacheState);
     }
 
@@ -574,7 +590,8 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
     }
 
     const commentId = parseInt(path.split("/").pop());
-    let urlForComment = findUrlById(commentId);
+    const urlForComment = findUrlById(commentId);
+    const refreshKey = urlForComment ? resolveCommentCacheKey(urlForComment.trim()) : null;
 
     let cacheState = null;
     if (urlForComment) {
@@ -582,7 +599,9 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
       const cacheKey = resolveCommentCacheKey(urlForComment, globals.envs?.danmuOffset);
       cacheState = { ...(await getCommentCacheStateWithL2(cacheKey)), cacheKey, cacheOnly, requestedRevision, forceRefresh,
         canRefresh: () => !isRateLimited(clientIp) };
-      if (!forceRefresh && (cacheOnly || cacheState.comments !== null || (!segmentFlag && cacheState.expired))) {
+      const cooldown = checkCommentRefreshCooldown(refreshKey, cacheState);
+      if (cooldown) return cooldown;
+      if (!cacheState.forceRefresh && (cacheOnly || cacheState.comments !== null || cacheState.suppressRefresh || (!segmentFlag && cacheState.expired))) {
         log("info", `[system] [Rate Limit] Cache hit for URL: ${urlForComment}, skipping rate limit check`);
         return getComment(path, commentFormat, segmentFlag, clientIp, includeDuration, false, cacheState);
       }
@@ -598,6 +617,7 @@ async function handleRequest(req, env, deployPlatform, clientIp, lifecycleContex
       );
     }
 
+    if (cacheState?.forceRefresh) markCommentRefreshCooldown(refreshKey, 'forced');
     return getComment(path, commentFormat, segmentFlag, clientIp, includeDuration, false, cacheState);
   }
 

@@ -10,7 +10,7 @@ import {
     addAnime, findAnimeIdByCommentId, findTitleById, findUrlById, getCommentCache, getPreferAnimeId,
     getSearchCache, getExactMatchCache, matchSearchCacheKey, setMatchSearchCache, removeRelatedSearchCaches, relatedAnimeDetails, removeEarliestAnime, resolveAnimeById, resolveAnimeByIdFromDetailStore, setPreferByAnimeId, setPreferForTitle, setSearchCache, storeAnimeIdsToMap, writeCacheToFile,
     updateLocalCaches, setLastSearch, getLastSearch, findAnimeTitleById, findIndexById, hasSeasonSpecificPreference, hasLegacySeasonPreference, getAddAnimeError, mergeAddAnimeError,
-    createRecoveryMatchCache
+    createRecoveryMatchCache, getCommentRefreshDelay, markCommentRefreshCooldown
 } from "../utils/cache-util.js";
 import { resolveFavoriteForSearchKeyword, resolveFileFavorite, fileFavoriteKey } from "../utils/favorite-util.js";
 import { formatDanmuResponse, convertToDanmakuJson, prewarmCommentFormats } from "../utils/danmu-util.js";
@@ -242,12 +242,21 @@ function selectCachedComments(state, cacheKey, epoch, refresh) {
   if (state.comments !== null) return state.comments;
   if (!state.staleComments?.length || state.refresh) return null;
   if (state.cacheOnly) return state.staleComments;
+  if (state.suppressRefresh) return state.staleComments;
   if (!state.expired) return null;
+  if (getCommentRefreshDelay(cacheKey, 'background')) return state.staleComments;
   const scheduled = scheduleDanAnyBackgroundTask(`refresh:${cacheKey}:${epoch}`, async () => {
     if (getCommentCacheEpoch() !== epoch || !(globals.commentCacheMinutes > 0)) return;
-    const current = getCommentCacheEntry(cacheKey);
-    if ((current && (current.tier === 'full' || globals.danAnyMode !== 'full')) || state.canRefresh?.() === false) return;
-    await refresh({ cacheKey, comments: null, staleComments: state.staleComments, videoDuration: state.videoDuration, refresh: true });
+    const hasFreshComments = () => {
+      const entry = getCommentCacheEntry(cacheKey);
+      return entry && (entry.tier === 'full' || globals.danAnyMode !== 'full');
+    };
+    if (hasFreshComments() || state.canRefresh?.() === false) return;
+    try {
+      await refresh({ cacheKey, comments: null, staleComments: state.staleComments, videoDuration: state.videoDuration, refresh: true });
+    } finally {
+      if (getCommentCacheEpoch() === epoch && !hasFreshComments()) markCommentRefreshCooldown(cacheKey, 'background');
+    }
   }, { checkMemoryPressure: false });
   return scheduled ? state.staleComments : null;
 }
@@ -255,11 +264,18 @@ function selectCachedComments(state, cacheKey, epoch, refresh) {
 async function getLocalCommentResponse(resourceKey, queryFormat, { cacheState, cacheEpoch, allowEmpty = false }) {
   const cacheKey = resolveCommentCacheKey(resourceKey);
   let comments;
-  if (cacheState?.cacheOnly) {
-    const state = { ...(await getCommentCacheStateWithL2(cacheKey)), cacheOnly: true,
-      requestedRevision: cacheState.requestedRevision };
+  let cacheRevision;
+  let stale = false;
+  if (cacheState?.cacheOnly || cacheState?.suppressRefresh) {
+    const state = { ...(await getCommentCacheStateWithL2(cacheKey)), cacheOnly: cacheState.cacheOnly,
+      suppressRefresh: cacheState.suppressRefresh, requestedRevision: cacheState.requestedRevision };
     comments = selectCachedComments(state, cacheKey, cacheEpoch);
-  } else {
+    if (comments != null) {
+      cacheRevision = state.revision;
+      stale = state.comments === null;
+    }
+  }
+  if (!cacheState?.cacheOnly && comments == null) {
     comments = await localSource.getComments(resourceKey.slice(6), 'local');
     if (comments.length && globals.commentCacheMinutes > 0 && (!queryFormat || queryFormat.toLowerCase() === 'json')) {
       const generation = setCommentCache(cacheKey, comments, { tier: 'lite', expectedEpoch: cacheEpoch });
@@ -272,7 +288,7 @@ async function getLocalCommentResponse(resourceKey, queryFormat, { cacheState, c
     return { count, response: jsonResponse({ success: false, count, comments: [] }, 404) };
   }
   const response = await formatDanmuResponse(buildDanmuResponse({ count, comments }, null), queryFormat, {
-    resourceKey, cacheKey, cacheEpoch, stale: cacheState?.cacheOnly,
+    resourceKey, cacheKey, cacheEpoch, stale, cacheRevision,
   });
   return { count, response };
 }

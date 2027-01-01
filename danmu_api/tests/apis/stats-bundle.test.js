@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { handleRequest, netlifyHandler, vercelHandler } from '../../worker.js';
 import { getSourceByKey } from '../../sources/registry.js';
 import { Globals } from '../../configs/globals.js';
+import { clearCommentCache } from '../../utils/cache-util.js';
 import { buildLocalDanmuResourceKey } from '../../utils/local-danmu-parser.js';
 import { saveLocalDanmu } from '../../utils/local-danmu-store.js';
 import { createLiteClient, danuniV3BundleComponent } from '../../ui/web/ui/dan-any/dan-any-lite.js';
@@ -165,4 +166,31 @@ test('未缓存的小弹幕 commentId 仅抓取一次，inline Bundle 与 JSON �
     assert.equal((await (await get('')).json()).comments[0].m, '抓取 4');
     assert.equal((await get(`&statsbundle=cached&refresh_cache=1&statsrevision=${beforeRevision}`)).status, 404);
     assert.equal(fullFetches, 4);
+
+    const url = 'http://localhost/api/v2/comment?format=json&refresh_cache=1&url=' + encodeURIComponent(Globals.episodeIds[0].url);
+    const throttled = await handleRequest(new Request(url), regularCache, 'node', '127.0.0.2');
+    assert.equal((await throttled.json()).comments[0].m, '抓取 4');
+    assert.equal(fullFetches, 4, '按 URL 与按 ID 强刷同一资源时共享冷却');
+
+    const now = Date.now;
+    t.mock.method(Date, 'now', () => now() + 31_000);
+    assert.equal((await (await get('&refresh_cache=1')).json()).comments[0].m, '抓取 5');
+    assert.equal(fullFetches, 5);
+});
+
+test('没有可复用快照时，重复强刷返回 429，但普通请求仍可回源', async t => {
+    clearCommentCache();
+    t.after(clearCommentCache);
+    const env = { DAN_ANY_MODE: 'lite', COMMENT_CACHE_MINUTES: '0', RATE_LIMIT_MAX_REQUESTS: '0', LOG_LEVEL: 'error' };
+    const source = t.mock.method(getSourceByKey('tencent'), 'getComments', async () => [{ p: '1,1,16777215', m: '弹幕' }]);
+    const url = 'http://localhost/api/v2/comment?format=json&url=https%3A%2F%2Fv.qq.com%2Frefresh-no-cache';
+    const get = (suffix, ip) => handleRequest(new Request(url + suffix), env, 'node', ip);
+    assert.equal((await get('&refresh_cache=1', '127.0.0.1')).status, 200);
+    const throttled = await get('&refresh_cache=1', '127.0.0.2');
+    assert.equal(throttled.status, 429);
+    const delay = Number(throttled.headers.get('retry-after'));
+    assert.ok(delay > 0 && delay <= 30);
+    assert.equal(source.mock.callCount(), 1);
+    assert.equal((await get('', '127.0.0.2')).status, 200);
+    assert.equal(source.mock.callCount(), 2);
 });
