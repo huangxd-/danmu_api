@@ -747,7 +747,7 @@ AI_API_KEY=<你的 API Key>
 
 `AI_PROVIDER` 只指定接口协议，忽略首尾空白和大小写，留空时使用 `openai`。`AI_BASE_URL` 可独立设置为任意支持该协议的服务地址。填写基础 URL 时，系统按下表追加路径。填写包含对应路径的完整接口 URL 时，直接使用该地址。
 
-| AI_PROVIDER | 基础 URL 需追加的路径 |
+| `AI_PROVIDER` | 基础 URL 需追加的路径 |
 | --- | --- |
 | `openai`（默认） | `/chat/completions` |
 | `systemone`（别名 `jev`） | `/systemone` |

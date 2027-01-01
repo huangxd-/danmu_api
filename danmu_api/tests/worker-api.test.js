@@ -1934,31 +1934,54 @@ test('Cloudflare returns the response while waitUntil owns AI verification', asy
   await Promise.all(background);
 });
 
-test('POST /api/ai/verify 归一化协议并返回脱敏的决策接口错误', async () => {
-  const verify = aiProvider => callWorker('http://localhost/admin-tok/api/ai/verify', {
+function verifyAiProvider(aiProvider, savedProvider = 'jev') {
+  return callWorker('http://localhost/admin-tok/api/ai/verify', {
     method: 'POST',
-    env: { ADMIN_TOKEN: 'admin-tok', AI_PROVIDER: 'jev', USE_BANGUMI_DATA: 'false' },
+    env: { ADMIN_TOKEN: 'admin-tok', AI_PROVIDER: savedProvider, USE_BANGUMI_DATA: 'false' },
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       aiProvider, aiBaseUrl: 'https://proxy.example/v1', aiModel: 'group/decision', aiApiKey: 'fixture/credential',
     }),
   });
+}
+
+test('POST /api/ai/verify 未读到协议时沿用已保存配置，显式选择 OpenAI 时覆盖', async () => {
+  const calls = [];
+  await withMockFetch(async (url, options) => {
+    const body = JSON.parse(options.body);
+    calls.push({ url: String(url), body });
+    return Response.json(body.messages
+      ? { choices: [{ message: { content: 'OK' } }] }
+      : { answers: { match: { type: 'choice', choice: 'ok' } } });
+  }, async () => {
+    for (const saved of ['jev', 'systemone', 'gemini-decision']) {
+      const gemini = saved === 'gemini-decision';
+      for (const value of [undefined, null, '', '  ']) {
+        assert.equal((await verifyAiProvider(value, saved)).json.ok, true);
+        const { url, body } = calls.at(-1);
+        assert.equal(url, gemini ? 'https://proxy.example/v1/decisions' : 'https://proxy.example/v1/systemone');
+        assert.equal(body[gemini ? 'input' : 'state'], 'OK');
+        assert.equal(body.model, 'group/decision');
+      }
+      assert.equal((await verifyAiProvider(' OpenAI ', saved)).json.ok, true);
+      assert.equal(calls.at(-1).url, 'https://proxy.example/v1/chat/completions');
+      assert.ok(calls.at(-1).body.messages);
+    }
+    assert.equal(calls.length, 15);
+  });
+});
+
+test('POST /api/ai/verify 归一化协议并返回脱敏的决策接口错误', async () => {
   const calls = [];
   let reply;
   await withMockFetch(async (url, options) => {
     calls.push({ url: String(url), model: JSON.parse(options.body).model });
     return reply;
   }, async () => {
-    const unknown = await verify('unsupported');
+    const unknown = await verifyAiProvider('unsupported');
     assert.equal(unknown.json.ok, false);
     assert.match(unknown.json.message, /AI_PROVIDER.*openai.*systemone.*gemini-decision/);
     assert.equal(calls.length, 0);
-
-    for (const value of ['', '  ', ' OpenAI ']) {
-      reply = Response.json({ choices: [{ message: { content: 'OK' } }] });
-      assert.equal((await verify(value)).json.ok, true);
-      assert.equal(calls.at(-1).url, 'https://proxy.example/v1/chat/completions');
-    }
 
     for (const [status, data, expected] of [
       [400, { error: { message: 'Unknown model' } }, 'Unknown model'],
@@ -1971,7 +1994,7 @@ test('POST /api/ai/verify 归一化协议并返回脱敏的决策接口错误', 
       [503, 'hidden-value', 'HTTP 503'],
     ]) {
       reply = typeof data === 'string' ? new Response(data, { status }) : Response.json(data, { status });
-      const { json } = await verify(' GeMiNi-DeCiSiOn ');
+      const { json } = await verifyAiProvider(' GeMiNi-DeCiSiOn ');
       assert.equal(json.ok, false);
       assert.ok(json.message.includes(`HTTP ${status}`));
       assert.ok(json.message.includes(expected));
@@ -1979,6 +2002,6 @@ test('POST /api/ai/verify 归一化协议并返回脱敏的决策接口错误', 
       assert.doesNotMatch(json.message, /credential|hidden-value|[\r\n]/);
       assert.deepEqual(calls.at(-1), { url: 'https://proxy.example/v1/decisions', model: 'group/decision' });
     }
-    assert.equal(calls.length, 11);
+    assert.equal(calls.length, 8);
   });
 });
