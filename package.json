@@ -18,6 +18,7 @@
     "build:bun": "node scripts/build-bun.js",
     "test": "node --test --test-concurrency=1",
     "test:node-min": "node build-dan-any-web.js && node --test --test-reporter=spec --test-concurrency=1 danmu_api/tests/runtime/legacy-http.test.js danmu_api/tests/utils/legacy-web.test.js danmu_api/tests/utils/server-listen-util.test.js danmu_api/tests/utils/comment-cache-policy.test.js danmu_api/tests/apis/local-danmu-api.test.js && node scripts/smoke-runtime.js",
+    "test:bun-source": "node build-dan-any-web.js && node scripts/smoke-runtime.js --bun-source",
     "test:bun-build": "node scripts/smoke-runtime.js --standalone",
     "pretest:api": "node build-dan-any-web.js",
     "test:api": "node --test --test-concurrency=1 \"danmu_api/tests/apis/*.test.js\"",

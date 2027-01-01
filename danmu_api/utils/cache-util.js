@@ -1362,7 +1362,8 @@ function backupQueryCacheFile(key) {
 
 // 获取当前文件目录的兼容方式
 export function getDirname() {
-  if (!standaloneServer && typeof __dirname !== 'undefined') {
+  // Bun exposes __dirname in ESM too; only retain the old CJS path on Node.
+  if (!standaloneServer && typeof process.versions?.bun === 'undefined' && typeof __dirname !== 'undefined') {
     // CommonJS 环境 (Vercel)
     return __dirname;
   }
