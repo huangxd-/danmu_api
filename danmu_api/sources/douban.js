@@ -1,3 +1,4 @@
+import { runWithHttpCache } from '../utils/http-util.js';
 import BaseSource from './base.js';
 import { log } from "../utils/log-util.js";
 import { getDoubanDetail, searchDoubanTitles, searchDoubanTitlesByPublic } from "../utils/douban-util.js";
@@ -123,6 +124,8 @@ export default class DoubanSource extends BaseSource {
    */
   async handleAnimes(sourceAnimes, queryTitle, curAnimes, detailStore = null, querySeason = null) {
     const doubanAnimes = [];
+    // 豆瓣可能将同一个 B 站季拆成多个篇章。按播放季聚合后只写一次候选和详情。
+    const biliSeasons = new Map();
 
     // 添加错误处理，确保sourceAnimes是数组
     if (!sourceAnimes || !Array.isArray(sourceAnimes)) {
@@ -239,10 +242,10 @@ export default class DoubanSource extends BaseSource {
             }
             case "bilibili": {
               const seasonId = new URL(vendor.uri).pathname.split('/').pop();
-              if (seasonId) {
-                tmpAnimes[0].provider = "bilibili";
-                tmpAnimes[0].mediaId = `ss${seasonId}`;
-                await this.bilibiliSource.handleAnimes(tmpAnimes, response.data?.title, doubanAnimes, detailStore, querySeason)
+              if (seasonId && tmpAnimes[0].title) {
+                const mediaId = `ss${seasonId}`;
+                if (!biliSeasons.has(mediaId)) biliSeasons.set(mediaId, []);
+                biliSeasons.get(mediaId).push(tmpAnimes[0]);
               }
               break;
             }
@@ -266,6 +269,40 @@ export default class DoubanSource extends BaseSource {
       } catch (error) {
         log("error", `[douban] Error processing anime: ${error.message}`);
         return [];
+      }
+    }));
+
+    const pendingSiblings = new Map();
+    await Promise.all([...biliSeasons].map(async ([mediaId, chapters]) => {
+      // 无首播信息时优先最早的有效年份，同年按标题、封面打破平局。
+      const year = item => /^(19|20)\d{2}$/.test(item.year) ? Number(item.year) : Infinity;
+      chapters.sort((a, b) => year(a) - year(b)
+        || String(a.title).localeCompare(String(b.title))
+        || String(a.type).localeCompare(String(b.type))
+        || String(a.imageUrl).localeCompare(String(b.imageUrl)));
+      const anime = {
+        ...chapters[0], provider: 'bilibili', mediaId,
+        aliases: [...new Set(chapters.map(item => item.title).filter(Boolean))],
+        _doubanChapters: chapters,
+        _doubanSiblings: pendingSiblings,
+      };
+      try {
+        await this.bilibiliSource.handleAnimes([anime], anime.title, doubanAnimes, detailStore, querySeason);
+      } catch (error) {
+        log("error", `[douban] Error processing ${mediaId}: ${error.message}`);
+      }
+    }));
+
+    // 豆瓣给出播放链接并不代表对应季通过了标题过滤且有分集。直接候选全部处理完后再补缺。
+    const published = new Set(doubanAnimes.filter(item => item.source === 'bilibili').map(item => item.bangumiId));
+    await Promise.all([...pendingSiblings].map(async ([mediaId, { load }]) => {
+      if (published.has(mediaId)) return;
+      try {
+        // 直接查询的空响应也会被请求内缓存复用，补查时单独使用一次新缓存。
+        if (biliSeasons.has(mediaId)) await runWithHttpCache(() => load(doubanAnimes));
+        else await load(doubanAnimes);
+      } catch (error) {
+        log("error", `[douban] Error processing sibling ${mediaId}: ${error.message}`);
       }
     }));
 
