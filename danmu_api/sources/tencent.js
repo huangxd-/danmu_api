@@ -288,15 +288,18 @@ export default class TencentSource extends BaseSource {
     }
   }
 
-  // 从 videoInfo 的 episodeSites/playSites 中提取各季章节标题，用于综艺等多季内容逐季补全分集
+  // 从 videoInfo 的 episodeSites/playSites 中提取各季章节标题，用于综艺等多季内容逐季补全分集；
+  // 两个 site 可能下发同一份章节列表，按 title 去重避免重复请求（保留首次出现顺序）
   extractChapterContexts(videoInfo) {
     const chapters = [];
+    const seenTitles = new Set();
     if (!videoInfo) return chapters;
     const sites = [...(videoInfo.episodeSites || []), ...(videoInfo.playSites || [])];
     for (const site of sites) {
       if (site && site.chapterInfo && Array.isArray(site.chapterInfo.chapters)) {
         for (const ch of site.chapterInfo.chapters) {
-          if (ch && ch.title) {
+          if (ch && ch.title && !seenTitles.has(ch.title)) {
+            seenTitles.add(ch.title);
             chapters.push({ title: ch.title });
           }
         }
@@ -312,13 +315,16 @@ export default class TencentSource extends BaseSource {
   }
 
   // 章节请求顺序：子分类章节以“正片”打头、其余子分类保持接口原顺序；
-  // 分季章节（标题如 2021冬）按年份与播出季序排列。
+  // 分季章节（标题含四位年份，如 2021冬）按年份与播出季序排列，其余标题保持原顺序。
   orderChapters(chapterContexts) {
     const zhengpian = chapterContexts.filter((ch) => this.isZhengpianChapter(ch));
     if (zhengpian.length > 0) {
       return [...zhengpian, ...chapterContexts.filter((ch) => !this.isZhengpianChapter(ch))];
     }
-    return chapterContexts.slice().sort((a, b) => this.seasonOrderKey(a.title) - this.seasonOrderKey(b.title));
+    if (chapterContexts.every((ch) => /(?:19|20)\d{2}/.test(ch.title || ''))) {
+      return chapterContexts.slice().sort((a, b) => this.seasonOrderKey(a.title) - this.seasonOrderKey(b.title));
+    }
+    return chapterContexts.slice();
   }
 
   // 将季标题(如 2021冬)转为可排序的时间键，用于多季按时间先后排列；
@@ -338,27 +344,34 @@ export default class TencentSource extends BaseSource {
   // 按分页 tabs 下发的 page_context 结构构造章节请求参数；
   // chapterInfo 自带的 pageContext 缺少 cid/page_num/req_type 等必填项，服务端会忽略并回落默认视图
   buildChapterPageContext(cid, chapterName, pageNum) {
-    return `lid=&cid=${cid}&page_num=${pageNum}&page_size=30&id_type=1&req_type=6&req_from=web_vsite&req_from_second_type=&detail_page_type=1&year=&tab_type=4&chapter_name=${chapterName}&is_nocopyright=false`;
+    // 服务端只认原始中文的 chapter_name（percent-encoded 中文会回落默认视图返回正片）；
+    // 仅转义会破坏查询串分隔含义的保留字符，避免标题含 & = # % + 空格时截断或串参数
+    const safeChapterName = String(chapterName || '').replace(/[&=#%+\s]/g, ch => encodeURIComponent(ch));
+    return `lid=&cid=${cid}&page_num=${pageNum}&page_size=30&id_type=1&req_type=6&req_from=web_vsite&req_from_second_type=&detail_page_type=1&year=&tab_type=4&chapter_name=${safeChapterName}&is_nocopyright=false`;
   }
 
   // 从 page_context 中提取 chapter_name，用于判断 tabs 已覆盖的章节，避免重复请求
   chapterNameFromPageContext(pageContext) {
     if (!pageContext) return '';
-    const match = String(pageContext).match(/chapter_name=([^&]*)/);
+    const match = String(pageContext).match(/(?:^|&)chapter_name=([^&]*)/);
     if (!match) return '';
+    const raw = match[1].replace(/\+/g, ' ');
     try {
-      return decodeURIComponent(match[1]);
+      return decodeURIComponent(raw);
     } catch {
-      return match[1];
+      return raw;
     }
   }
 
-  // 翻页拉取单个章节（子分类或单季）的全部分集，仅排除 is_trailer=1 的预告
+  // 拉取单个章节（子分类或单季）全部分集，仅排除 is_trailer=1 的预告；
+  // 单页请求失败或超时返回已收集的部分，不丢弃前面页（调用方仍可拿到其余分集）
   async fetchChapterEpisodes(episodesUrl, headers, cid, chapterName) {
     const chapterEpisodes = [];
     let pageNum = 0;
     let hasNext = true;
-    while (hasNext) {
+    const MAX_CHAPTER_PAGES = 50;
+    let previousPageVids = null;
+    while (hasNext && pageNum < MAX_CHAPTER_PAGES) {
       const chapterPayload = {
         has_cache: 1,
         page_params: {
@@ -375,12 +388,19 @@ export default class TencentSource extends BaseSource {
           detail_page_type: "1"
         }
       };
-      const chapterResponse = await httpPost(episodesUrl, JSON.stringify(chapterPayload), { headers });
-      if (!chapterResponse || !chapterResponse.data) break;
-      const chapterData = typeof chapterResponse.data === "string" ? JSON.parse(chapterResponse.data) : chapterResponse.data;
+      let chapterData;
+      try {
+        const chapterResponse = await httpPost(episodesUrl, JSON.stringify(chapterPayload), { headers });
+        if (!chapterResponse || !chapterResponse.data) break;
+        chapterData = typeof chapterResponse.data === "string" ? JSON.parse(chapterResponse.data) : chapterResponse.data;
+      } catch (error) {
+        log("error", `[tencent] 章节「${chapterName}」第 ${pageNum + 1} 页请求失败: ${error.message}`);
+        break;
+      }
       if (chapterData.ret !== 0 || !chapterData.data) break;
       hasNext = false;
       let pageItemCount = 0;
+      const pageVids = new Set();
       if (chapterData.data.module_list_datas) {
         for (const moduleListData of chapterData.data.module_list_datas) {
           for (const moduleData of moduleListData.module_datas) {
@@ -390,6 +410,7 @@ export default class TencentSource extends BaseSource {
               for (const item of moduleData.item_data_lists.item_datas) {
                 if (item.item_params && item.item_params.vid && item.item_params.is_trailer !== "1") {
                   pageItemCount++;
+                  pageVids.add(item.item_params.vid);
                   chapterEpisodes.push({
                     ...this.extractEpisodeMeta(item.item_params),
                     order: parseInt(item.item_params.episode_on_chapter, 10) || 0
@@ -401,12 +422,31 @@ export default class TencentSource extends BaseSource {
         }
       }
       if (pageItemCount === 0) break;
+      // 连续两页 vid 相同说明服务端回落默认视图并重复下发同一页，停止翻页
+      if (previousPageVids && pageVids.size === previousPageVids.size && [...pageVids].every(vid => previousPageVids.has(vid))) break;
+      previousPageVids = pageVids;
       pageNum++;
     }
     // 单章节内按集序号排序（接口已按顺序返回时保持稳定）
     chapterEpisodes.sort((a, b) => a.order - b.order);
     // order 仅用于章节内排序，不进入分集数据
     return chapterEpisodes.map(({ order, ...epMeta }) => epMeta);
+  }
+
+  // 逐章拉取并合并分集，跨章按 vid 去重；初始响应与 tabs 两条路径共用
+  async appendChapterEpisodes({ episodesUrl, headers, cid, chapters, allEpisodes, seenVids, logLabel }) {
+    for (const ch of chapters) {
+      try {
+        const chapterEpisodes = await this.fetchChapterEpisodes(episodesUrl, headers, cid, ch.title);
+        for (const ep of chapterEpisodes) {
+          if (seenVids.has(ep.vid)) continue;
+          seenVids.add(ep.vid);
+          allEpisodes.push(ep);
+        }
+      } catch (error) {
+        log("error", `[tencent] ${logLabel}分集请求失败: ${error.message}`);
+      }
+    }
   }
 
   // 从分集接口的 item_params 中提取标题相关字段，供 buildEpisodeTitle 统一组装。
@@ -587,19 +627,15 @@ export default class TencentSource extends BaseSource {
         // 综艺等分季/分章节内容：各季与各子分类（正片/纯享/陪看/特辑等）收在 chapterInfo 下，
         // 全部收集后按章节顺序分页请求并合并，避免只取正片导致其他分类弹幕搜索不到
         if (chapterContexts.length > 0) {
-          const orderedChapters = this.orderChapters(chapterContexts);
-          for (const ch of orderedChapters) {
-            try {
-              const chapterEpisodes = await this.fetchChapterEpisodes(episodesUrl, headers, id, ch.title);
-              for (const ep of chapterEpisodes) {
-                if (seenVids.has(ep.vid)) continue;
-                seenVids.add(ep.vid);
-                allEpisodes.push(ep);
-              }
-            } catch (error) {
-              log("error", `[tencent] 分季分集请求失败: ${error.message}`);
-            }
-          }
+          await this.appendChapterEpisodes({
+            episodesUrl,
+            headers,
+            cid: id,
+            chapters: this.orderChapters(chapterContexts),
+            allEpisodes,
+            seenVids,
+            logLabel: '分季',
+          });
         }
 
         if (allEpisodes.length === 0) {
@@ -611,7 +647,9 @@ export default class TencentSource extends BaseSource {
       } else {
         log("info", `[tencent] 找到 ${tabs.length} 个分页`);
 
-        // 获取所有分页的分集
+        // 获取所有分页的分集；tab 请求失败时不标记已覆盖，交由下方章节补拉兜底
+        const coveredChapterNames = new Set();
+        let allTabsFailed = tabs.length > 0;
         for (const tab of tabs) {
           if (!tab.page_context) continue;
 
@@ -632,13 +670,20 @@ export default class TencentSource extends BaseSource {
             }
           };
 
-          const tabResponse = await httpPost(episodesUrl, JSON.stringify(tabPayload), { headers });
-
-          if (!tabResponse || !tabResponse.data) continue;
-
-          const tabData = typeof tabResponse.data === "string" ? JSON.parse(tabResponse.data) : tabResponse.data;
+          let tabData;
+          try {
+            const tabResponse = await httpPost(episodesUrl, JSON.stringify(tabPayload), { headers });
+            if (!tabResponse || !tabResponse.data) continue;
+            tabData = typeof tabResponse.data === "string" ? JSON.parse(tabResponse.data) : tabResponse.data;
+          } catch (error) {
+            log("error", `[tencent] tabs 分组请求失败: ${error.message}`);
+            continue;
+          }
 
           if (tabData.ret !== 0 || !tabData.data) continue;
+          allTabsFailed = false;
+          const tabChapterName = this.chapterNameFromPageContext(tab.page_context);
+          if (tabChapterName) coveredChapterNames.add(tabChapterName);
 
           // 提取分集
           if (tabData.data.module_list_datas) {
@@ -658,27 +703,20 @@ export default class TencentSource extends BaseSource {
           }
         }
 
-        // tabs 仅下发当前章节（正片）的分页；其余子分类（纯享/陪看/特辑等）需按 chapterInfo 补拉
+        // tabs 仅下发当前章节（正片）的分页；其余子分类（纯享/陪看/特辑等）需按 chapterInfo 补拉。
+        // tabs 全部失败时也按 chapterInfo 逐章补拉，避免整部剧分集丢失。
         if (chapterContexts.length > 0) {
-          const coveredChapterNames = new Set();
-          for (const tab of tabs) {
-            const name = this.chapterNameFromPageContext(tab.page_context);
-            if (name) coveredChapterNames.add(name);
-          }
           const orderedChapters = this.orderChapters(chapterContexts)
-            .filter((ch) => !coveredChapterNames.has(ch.title));
-          for (const ch of orderedChapters) {
-            try {
-              const chapterEpisodes = await this.fetchChapterEpisodes(episodesUrl, headers, id, ch.title);
-              for (const ep of chapterEpisodes) {
-                if (seenVids.has(ep.vid)) continue;
-                seenVids.add(ep.vid);
-                allEpisodes.push(ep);
-              }
-            } catch (error) {
-              log("error", `[tencent] 分章分集请求失败: ${error.message}`);
-            }
-          }
+            .filter((ch) => allTabsFailed || !coveredChapterNames.has(ch.title));
+          await this.appendChapterEpisodes({
+            episodesUrl,
+            headers,
+            cid: id,
+            chapters: orderedChapters,
+            allEpisodes,
+            seenVids,
+            logLabel: '分章',
+          });
         }
       }
 
