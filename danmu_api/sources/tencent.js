@@ -401,26 +401,33 @@ export default class TencentSource extends BaseSource {
       hasNext = false;
       let pageItemCount = 0;
       const pageVids = new Set();
-      if (chapterData.data.module_list_datas) {
-        for (const moduleListData of chapterData.data.module_list_datas) {
-          for (const moduleData of moduleListData.module_datas) {
-            const hasNextFlag = moduleData.module_params && moduleData.module_params.has_next;
-            if (hasNextFlag === true || hasNextFlag === "true") hasNext = true;
-            if (moduleData.item_data_lists && moduleData.item_data_lists.item_datas) {
-              for (const item of moduleData.item_data_lists.item_datas) {
-                if (item.item_params && item.item_params.vid && item.item_params.is_trailer !== "1") {
-                  pageItemCount++;
-                  pageVids.add(item.item_params.vid);
-                  chapterEpisodes.push({
-                    ...this.extractEpisodeMeta(item.item_params),
-                    order: parseInt(item.item_params.episode_on_chapter, 10) || 0
-                  });
-                }
+      // 服务端返回结构畸形（如 module_datas/item_datas 非数组）时不抛出，保留前面已拉取的页
+      let pageHasNext = false;
+      try {
+        const moduleListDatas = Array.isArray(chapterData.data.module_list_datas) ? chapterData.data.module_list_datas : [];
+        for (const moduleListData of moduleListDatas) {
+          const moduleDatas = Array.isArray(moduleListData?.module_datas) ? moduleListData.module_datas : [];
+          for (const moduleData of moduleDatas) {
+            const hasNextFlag = moduleData?.module_params && moduleData.module_params.has_next;
+            if (hasNextFlag === true || hasNextFlag === "true") pageHasNext = true;
+            const itemDatas = Array.isArray(moduleData?.item_data_lists?.item_datas) ? moduleData.item_data_lists.item_datas : [];
+            for (const item of itemDatas) {
+              if (item?.item_params && item.item_params.vid && item.item_params.is_trailer !== "1") {
+                pageItemCount++;
+                pageVids.add(item.item_params.vid);
+                chapterEpisodes.push({
+                  ...this.extractEpisodeMeta(item.item_params),
+                  order: parseInt(item.item_params.episode_on_chapter, 10) || 0
+                });
               }
             }
           }
         }
+      } catch (error) {
+        log("error", `[tencent] 章节「${chapterName}」第 ${pageNum + 1} 页解析失败: ${error.message}`);
+        pageHasNext = false;
       }
+      hasNext = pageHasNext;
       if (pageItemCount === 0) break;
       // 连续两页 vid 相同说明服务端回落默认视图并重复下发同一页，停止翻页
       if (previousPageVids && pageVids.size === previousPageVids.size && [...pageVids].every(vid => previousPageVids.has(vid))) break;
@@ -649,9 +656,13 @@ export default class TencentSource extends BaseSource {
 
         // 获取所有分页的分集；tab 请求失败时不标记已覆盖，交由下方章节补拉兜底
         const coveredChapterNames = new Set();
+        // 同一章节可能有多个 tab 分页：任一 tab 失败就把该章节移出已覆盖，
+        // 由下方 chapterInfo 逐章补拉（靠 seenVids 去重，不会重复）
+        const failedTabChapterNames = new Set();
         let allTabsFailed = tabs.length > 0;
         for (const tab of tabs) {
           if (!tab.page_context) continue;
+          const tabChapterName = this.chapterNameFromPageContext(tab.page_context);
 
           const tabPayload = {
             has_cache: 1,
@@ -673,16 +684,22 @@ export default class TencentSource extends BaseSource {
           let tabData;
           try {
             const tabResponse = await httpPost(episodesUrl, JSON.stringify(tabPayload), { headers });
-            if (!tabResponse || !tabResponse.data) continue;
+            if (!tabResponse || !tabResponse.data) {
+              if (tabChapterName) failedTabChapterNames.add(tabChapterName);
+              continue;
+            }
             tabData = typeof tabResponse.data === "string" ? JSON.parse(tabResponse.data) : tabResponse.data;
           } catch (error) {
             log("error", `[tencent] tabs 分组请求失败: ${error.message}`);
+            if (tabChapterName) failedTabChapterNames.add(tabChapterName);
             continue;
           }
 
-          if (tabData.ret !== 0 || !tabData.data) continue;
+          if (tabData.ret !== 0 || !tabData.data) {
+            if (tabChapterName) failedTabChapterNames.add(tabChapterName);
+            continue;
+          }
           allTabsFailed = false;
-          const tabChapterName = this.chapterNameFromPageContext(tab.page_context);
           if (tabChapterName) coveredChapterNames.add(tabChapterName);
 
           // 提取分集
@@ -707,7 +724,9 @@ export default class TencentSource extends BaseSource {
         // tabs 全部失败时也按 chapterInfo 逐章补拉，避免整部剧分集丢失。
         if (chapterContexts.length > 0) {
           const orderedChapters = this.orderChapters(chapterContexts)
-            .filter((ch) => allTabsFailed || !coveredChapterNames.has(ch.title));
+            .filter((ch) => allTabsFailed
+              || failedTabChapterNames.has(ch.title)
+              || !coveredChapterNames.has(ch.title));
           await this.appendChapterEpisodes({
             episodesUrl,
             headers,

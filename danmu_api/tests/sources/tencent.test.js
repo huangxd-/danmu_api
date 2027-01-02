@@ -785,6 +785,108 @@ test('tencent tabs 全部失败时回退章节补拉', async () => {
   assert.deepEqual(requestedChapters, ['tab-failed', '正片']);
 });
 
+test('tencent 章节多页翻页时畸形响应不抛错且保留已拉取分集', async () => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  const fetchImpl = async (url, init) => {
+    const pageContext = JSON.parse(init.body).page_params.page_context;
+    const match = pageContext.match(/(?:^|&)chapter_name=([^&]*)/);
+    const chapter = match ? decodeURIComponent(match[1]) : '';
+    if (!match) {
+      return mockResponse({ ret: 0, data: { module_list_datas: [{ module_datas: [{ module_params: {} }] }] } });
+    }
+    const pageNum = Number(pageContext.match(/page_num=(\d+)/)[1]);
+    if (chapter === '正片' && pageNum === 0) {
+      return mockResponse({
+        ret: 0,
+        data: {
+          module_list_datas: [{
+            module_datas: [{
+              module_params: { has_next: 'true' },
+              item_data_lists: { item_datas: [{ item_params: { vid: 'zp1', play_title: '第1集' } }] },
+            }],
+          }],
+        },
+      });
+    }
+    // 第 2 页返回畸形结构（module_datas 非数组，旧实现遍历时会抛错丢页）
+    return mockResponse({ ret: 0, data: { module_list_datas: [{ module_datas: { not: 'array' } }] } });
+  };
+
+  const eps = await withMockFetch(fetchImpl, () => new TencentSource().getEpisodes('cid', [
+    { title: '正片' },
+  ]));
+
+  assert.deepEqual(eps.map(ep => ep.vid), ['zp1'], '第一页分集保留，畸形第二页不抛出');
+});
+
+test('tencent tabs 同一章节部分 tab 失败时回退章节补拉且不重复', async () => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    const pageContext = JSON.parse(init.body).page_params.page_context;
+    const match = pageContext.match(/(?:^|&)chapter_name=([^&]*)/);
+    const chapter = match ? decodeURIComponent(match[1]) : '';
+    const pageNum = match ? Number(pageContext.match(/page_num=(\d+)/)[1]) : -1;
+    if (!match) {
+      calls.push('init');
+      return mockResponse({
+        ret: 0,
+        data: {
+          module_list_datas: [{
+            module_datas: [{
+              module_params: {
+                tabs: JSON.stringify([
+                  { page_context: 'lid=&cid=cid&page_num=0&chapter_name=%E6%AD%A3%E7%89%87' },
+                  { page_context: 'lid=&cid=cid&page_num=1&chapter_name=%E6%AD%A3%E7%89%87' },
+                ]),
+              },
+            }],
+          }],
+        },
+      });
+    }
+    calls.push(`req:${chapter}:${pageNum}`);
+    // tabs 第 1 页成功、第 2 页失败
+    if (calls.length === 2) {
+      return mockResponse({
+        ret: 0,
+        data: {
+          module_list_datas: [{
+            module_datas: [{
+              module_params: { has_next: 'false' },
+              item_data_lists: { item_datas: [{ item_params: { vid: 'zp1', play_title: '第1集' } }] },
+            }],
+          }],
+        },
+      });
+    }
+    if (calls.length === 3) {
+      return mockResponse({ ret: -1, msg: 'err' });
+    }
+    const items = chapter === '正片'
+      ? [{ vid: 'zp1', play_title: '第1集' }, { vid: 'zp2', play_title: '第2集' }]
+      : [{ vid: 'cx1', play_title: '第1期纯享版' }];
+    return mockResponse({
+      ret: 0,
+      data: {
+        module_list_datas: [{
+          module_datas: [{
+            module_params: { has_next: 'false' },
+            item_data_lists: { item_datas: items.map(p => ({ item_params: p })) },
+          }],
+        }],
+      },
+    });
+  };
+
+  const eps = await withMockFetch(fetchImpl, () => new TencentSource().getEpisodes('cid', [
+    { title: '正片' }, { title: '纯享' },
+  ]));
+
+  assert.deepEqual(eps.map(ep => ep.vid), ['zp1', 'zp2', 'cx1'], '失败的 tab 章节被补拉，已获取分集不重复');
+  assert.deepEqual(calls, ['init', 'req:正片:0', 'req:正片:1', 'req:正片:0', 'req:纯享:0']);
+});
+
 test('tencent chapterNameFromPageContext 锚定参数边界并还原加号空格', () => {
   const source = new TencentSource();
   assert.equal(source.chapterNameFromPageContext('lid=&chapter_name=%E6%AD%A3%E7%89%87&tab_type=4'), '正片');
