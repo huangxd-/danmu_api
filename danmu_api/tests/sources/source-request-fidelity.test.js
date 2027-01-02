@@ -151,6 +151,7 @@ function assertAppSegmentRequest(target, expected) {
   const url = new URL(target);
   assert.equal(`${url.origin}${url.pathname}`, 'https://api.bilibili.com/x/v2/dm/list/seg.so');
   assert.equal(url.hash, '');
+  assert.equal(new Set(url.searchParams.keys()).size, url.searchParams.size, '请求参数不得重复');
   const { sign, ts, ...params } = Object.fromEntries(url.searchParams);
   assert.deepEqual(params, {
     access_key: expected.access_key,
@@ -163,7 +164,7 @@ function assertAppSegmentRequest(target, expected) {
     segment_index: expected.segment_index,
     type: '1',
   });
-  assert.ok(Math.abs(Number(ts) - Math.floor(Date.now() / 1000)) < 60, `ts 应为当前时间: ${ts}`);
+  assert.ok(Math.abs(Number(ts) - Math.floor(Date.now() / 1000)) < 5, `ts 应为当前时间: ${ts}`);
   const unsigned = Object.keys(params).concat('ts').sort().map(k => `${k}=${k === 'ts' ? ts : params[k]}`).join('&');
   assert.equal(sign, md5(unsigned + BilibiliSource.APP_SEC));
 }
@@ -533,6 +534,24 @@ test('bilibili 序列化后的 app 分段按原 query 重新签名且不带 hash
   assert.equal(calls.length, 1);
   assertAppSegmentRequest(calls[0].target, { access_key: 'access123', oid: '123', pid: '456', segment_index: '1' });
   assert.equal(calls[0].headers['User-Agent'], 'Mozilla/5.0 Android');
+});
+
+test('bilibili 序列化后的 app 分段已带旧签名且缺少 pid 时重建为唯一有效签名', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'bilibili:app', BILIBILI_ACCESS_KEY: 'access123' });
+  const source = new BilibiliSource();
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(String(url));
+    return mockBinaryResponse(new Uint8Array(0));
+  };
+  const items = await withMockFetch(fetchImpl, () => source.getEpisodeSegmentDanmu({
+    type: 'bilibili1',
+    channel: 'app',
+    url: 'https://api.bilibili.com/x/v2/dm/list/seg.so?type=1&oid=123&segment_index=1&access_key=stale&appkey=stale&ts=1&sign=stale',
+  }));
+  assert.deepEqual(items, []);
+  assert.equal(calls.length, 1);
+  assertAppSegmentRequest(calls[0], { access_key: 'access123', oid: '123', segment_index: '1' });
 });
 
 test('bilibili 序列化后的 app 分段缺少 access_key 时保持原 URL', async () => {

@@ -1596,6 +1596,7 @@ export default class BilibiliSource extends BaseSource {
     const accessKey = String(globals.bilibiliAccessKey || '').trim();
     if (!ctx) {
       const urlParams = Object.fromEntries(urlObj.searchParams);
+      delete urlParams.sign;
       const requestUrl = segment.channel === 'app' && accessKey && urlParams.oid && urlParams.segment_index
         ? this._buildAppSegmentUrl(urlParams, accessKey)
         : segment.url.split('#')[0];
@@ -1674,7 +1675,6 @@ export default class BilibiliSource extends BaseSource {
       .replace(/%20/g, '+');
   }
 
-  // APP 参数按 key 排序后序列化为 query
   _stringifyAppParams(params) {
     return Object.keys(params)
       .sort()
@@ -1686,7 +1686,6 @@ export default class BilibiliSource extends BaseSource {
     return md5(this._stringifyAppParams(params) + BilibiliSource.APP_SEC);
   }
 
-  // 补齐 Android 客户端公共参数并签名
   // seg.so 仅在 platform=android 时校验 access_key，缺失则按匿名返回
   _buildAppSignedQuery(params) {
     const signed = {
