@@ -10,7 +10,7 @@ import TencentSource from '../../sources/tencent.js';
 import AIClient from '../../utils/ai-util.js';
 import { addFavorite } from '../../utils/favorite-util.js';
 import { getLastSearch, setLastSearch, setSearchCache } from '../../utils/cache-util.js';
-import { parseResponse } from '../helpers/context.js';
+import { parseResponse, withMockFetch } from '../helpers/context.js';
 import { createFavoriteAnime, favoriteSearchResult, resetFavoriteState } from '../helpers/favorites.js';
 
 test('POST /api/v2/match 自动匹配接口（离线）', async t => {
@@ -735,6 +735,41 @@ test('POST /api/v2/match 自动匹配接口（离线）', async t => {
       assert.deepStrictEqual(withAi.body.matches, normal.body.matches);
       assert.equal(withAi.body.matches[0].episodeId, 9300031);
     });
+
+    for (const [provider, model, path, baseURL = 'https://ai.example/v1/'] of [
+      [' SystemOne ', 'group/decision', 'systemone', 'https://ai.example/v1/systemone'],
+      ['jev', 'jev-latest', 'systemone'],
+      ['gemini-decision', 'gemini-decision-2', 'decisions'],
+    ]) {
+      await t.test(`F ${provider} 决策选择第二项，拒选或越界时回落普通匹配`, async () => {
+        for (const choice of ['anime_1', 'none', 'anime_9', 'rate-limit']) {
+          const requests = [];
+          const { body } = await withMockFetch(async (url, options) => {
+            requests.push({ url: String(url), headers: new Headers(options.headers), data: JSON.parse(options.body) });
+            if (choice === 'rate-limit') return Response.json({ error: { message: 'Too many requests' } }, { status: 429 });
+            return Response.json({ answers: { match: { type: 'choice', choice } } });
+          }, () => runMatch({
+            body: { fileName: '决策样本 S01E02' },
+            scn: 'platform',
+            ai: '选择最佳匹配',
+            env: { AI_PROVIDER: provider, AI_BASE_URL: baseURL, AI_API_KEY: 'fixture', AI_MODEL: model },
+          }));
+          assert.equal(requests.length, 1);
+          const [{ url, headers, data }] = requests;
+          assert.equal(url, `https://ai.example/v1/${path}`);
+          assert.equal(headers.get('authorization'), path === 'systemone' ? 'Bearer fixture' : null);
+          assert.equal(headers.get('x-goog-api-key'), path === 'systemone' ? null : 'fixture');
+          const field = path === 'systemone' ? 'state' : 'input';
+          assert.deepStrictEqual(Object.keys(data).sort(), [field, 'model', 'questions'].sort());
+          assert.equal(data.model, model);
+          assert.equal(JSON.parse(data[field]).episode, 2);
+          assert.equal(data.questions.match.type, 'choice');
+          assert.equal(JSON.parse(data.questions.match.criteria.anime_1).animeId, 930005);
+          assert.ok(data.questions.match.criteria.none);
+          assert.equal(body.matches[0].episodeId, choice === 'anime_1' ? 9300052 : 9300042);
+        }
+      });
+    }
 
     await t.test('F AI 分支保留聚合源的目标平台条目', async () => {
       let aiCalls = 0;

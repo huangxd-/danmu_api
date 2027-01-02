@@ -1057,7 +1057,7 @@ function renderValueInput(item) {
                 <div class="ai-apikey-editor">
                     <label>API Key 值</label>
                     <textarea class="form-group" id="text-value" placeholder="请输入 AI API Key" rows="3">\${escapeHtml(value || '')}</textarea>
-                    <div class="form-help">支持 OpenAI 兼容的 API，需配合 AI_BASE_URL 和 AI_MODEL 配置使用</div>
+                    <div class="form-help">支持 OpenAI 兼容接口、System One（Jev）和 Gemini Decision，请同时设置 AI_PROVIDER、AI_BASE_URL 和 AI_MODEL</div>
 
                     <div class="ai-apikey-status" id="ai-apikey-status">
                         <span class="ai-status-icon">\${uiIcon('search')}</span>
@@ -3110,6 +3110,7 @@ async function verifyAiConnection() {
     // 地址与模型始终随请求提交，避免云部署下因未重新部署而取不到新配置；密钥为脱敏值时省略该字段，由服务端使用已保存的密钥
     const isMasked = /^[*]+$/.test(apiKey);
     const payload = {
+        aiProvider: readLocalEnvValue('AI_PROVIDER'),
         aiBaseUrl: readLocalEnvValue('AI_BASE_URL'),
         aiModel: readLocalEnvValue('AI_MODEL')
     };

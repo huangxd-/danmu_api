@@ -1,3 +1,7 @@
+export function normalizeAiProvider(value) {
+  return String(value ?? '').trim().toLowerCase() || 'openai';
+}
+
 /** Coalesce verification per configuration and ignore stale completions. */
 export function createAiVerifier({ verify, onStatus, onError = () => {}, now = Date.now, retryIntervalMs = 5 * 60 * 1000 }) {
   let configurationKey = '';
@@ -7,7 +11,7 @@ export function createAiVerifier({ verify, onStatus, onError = () => {}, now = D
   let retryAt = 0;
 
   return function schedule(config) {
-    const key = JSON.stringify([config.baseURL, config.model, config.apiKey]);
+    const key = JSON.stringify([config.provider, config.baseURL, config.model, config.apiKey]);
     if (key !== configurationKey) {
       configurationKey = key;
       generation++;
