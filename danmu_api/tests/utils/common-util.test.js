@@ -242,10 +242,23 @@ test('common-util titleMatches 查询年份与候选年份不一致时拒绝', (
   // 数字标题不识别为年份，不发生误过滤
   assert.strictEqual(titleMatches('2077(2020)【TV】from tencent', '2077'), true);
   assert.strictEqual(titleMatches('测试剧2020(2024)【TV】from tencent', '测试剧2020'), true, '标题正文中的数字年份不被剥离');
-  // 严格模式同样按年份过滤
+  // 范围内纯年份作品名（1917/1923）不得被当作年份过滤条件
+  assert.strictEqual(titleMatches('1917(2019)【电影】from tencent', '1917'), true);
+  assert.strictEqual(titleMatches('1923(2022)【TV】from tencent', '1923'), true);
+  // 续季（parsedSeason > 1）允许候选年份晚于查询年份
+  assert.strictEqual(titleMatches('某剧 第二季(2027)【TV】from tencent', '某剧 2026', 2), true);
+  assert.strictEqual(titleMatches('某剧 第二季(2025)【TV】from tencent', '某剧 2026', 2), false);
+  assert.strictEqual(titleMatches('某剧(2027)【TV】from tencent', '某剧 2026', 1), false);
+  // 全角括号候选年份同样识别
+  assert.strictEqual(titleMatches('某剧（2025）【TV】from tencent', '某剧 2026'), false);
+  // 年份不在末尾时保留旧兜底，不作硬过滤
+  assert.strictEqual(titleMatches('某剧 第二季', '某剧(2026)第二季'), true);
+  assert.strictEqual(titleMatches('某剧(2025)第二季', '某剧(2026)第二季'), true);
+  // 严格模式同样按年份过滤，并保留未标年份候选
   Globals.init({ ...quietEnv, STRICT_TITLE_MATCH: 'true' });
   assert.strictEqual(titleMatches('某剧(2026)【TV】from tencent', '某剧(2026)'), true);
   assert.strictEqual(titleMatches('某剧(2025)【TV】from tencent', '某剧(2026)'), false);
+  assert.strictEqual(titleMatches('某剧【TV】from tencent', '某剧(2026)'), true);
 });
 
 test('common-util sanitizeSearchKeyword 去掉零宽字符并 trim，保留合法标点', () => {

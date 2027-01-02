@@ -41,7 +41,7 @@ import { ensureRemoteAutoMatchMapping, getEffectiveAutoMatchMappingRules } from 
 import { 
   extractEpisodeTitle, stripEpisodePlatform, convertChineseNumber, parseFileName, createDynamicPlatformOrder, normalizeTitleForMatch,
   extractYear, titleMatches, extractAnimeInfo, extractEpisodeNumberFromTitle, extractSeasonNumberFromAnimeTitle, extractSeasonZeroBaseTitle, extractAnimeTitle, formatDubVersionTitle,
-  extractQueryYear, stripQueryYear
+  extractQueryYear, stripQueryYear, matchesQueryYear as matchesTitleQueryYear
 } from "../utils/common-util.js";
 import { getTMDBChineseTitle, getTmdbSeasonBoundaries, resolveRecoveryContext, inspectRecoveryCandidate, isProvenWrongEpisode } from "../utils/tmdb-util.js";
 import { applyMergeLogic, mergeDanmakuList, MERGE_DELIMITER, alignSourceTimelines, sanitizeUrl } from "../utils/merge-util.js";
@@ -970,12 +970,7 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
   if (queryYear && searchTitle !== queryTitle) {
     log("info", `[system] [searchAnime] Search keyword year ${queryYear} stripped: ${queryTitle} -> ${searchTitle}`);
   }
-  const matchesQueryYear = anime => {
-    if (queryYear == null) return true;
-    const animeTitle = String(anime?.animeTitle || '');
-    const candidateYear = extractYear(animeTitle) ?? extractQueryYear(animeTitle);
-    return candidateYear === null || candidateYear === queryYear;
-  };
+  const matchesQueryYear = anime => matchesTitleQueryYear(anime?.animeTitle || '', queryYear, querySeason);
 
   const requestAnimeDetailsMap = detailStore instanceof Map ? detailStore : new Map();
   const cacheKey = querySeason !== null ? `${queryTitle}_S${querySeason}` : queryTitle;
@@ -1554,17 +1549,17 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
             for (let s = expansionStart; s <= expansionEnd; s++) {
               const seasonAnimes = [];
               await executeSourceHandlers({ [source]: resultData[source] }, searchTitle, seasonAnimes, requestAnimeDetailsMap, s, preferAnimeId, preferSource);
-              if (seasonAnimes.length > 0) {
-                storeSearchResults(s, seasonAnimes.map(({ links, ...pureAnime }) => pureAnime));
+              const keptAnimes = queryYear != null ? seasonAnimes.filter(matchesQueryYear) : seasonAnimes;
+              if (keptAnimes.length > 0) {
+                storeSearchResults(s, keptAnimes.map(({ links, ...pureAnime }) => pureAnime));
               }
-              sourceResults.push(seasonAnimes);
+              sourceResults.push(keptAnimes);
             }
             return sourceResults;
           })());
         }
         const expandedResults = (await Promise.all(expandPromises)).flat();
         for (const res of expandedResults) {
-          if (queryYear != null && !matchesQueryYear(res)) continue;
           curAnimes.push(...res);
         }
       }

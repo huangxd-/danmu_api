@@ -84,21 +84,55 @@ export function extractYear(animeTitle) {
   return match ? parseInt(match[1]) : null;
 }
 
-// 搜索词尾部的年份标识：括号年份或分隔符后的 4 位年份（限定常见作品年份范围，避免误伤 2077、测试剧2020 等标题数字）
-const QUERY_YEAR_TOKEN = String.raw`(?:19\d{2}|20[0-2]\d)`;
+// 搜索词尾部的年份标识：括号年份或分隔符后的 4 位年份
+// 20\d{2} 覆盖远期年份，误伤防护依靠「位于末尾且须有括号或分隔符」，纯数字标题 2077、正文数字 测试剧2020 不会被剥离
+const QUERY_YEAR_TOKEN = String.raw`(?:19\d{2}|20\d{2})`;
 const QUERY_YEAR_EXTRACT_SOURCE = String.raw`(?:[\(\（]\s*(${QUERY_YEAR_TOKEN})\s*[\)\）]|(?:^|[\s._-])(${QUERY_YEAR_TOKEN}))\s*$`;
 const QUERY_YEAR_STRIP_SOURCE = String.raw`(?:[\(\（]\s*${QUERY_YEAR_TOKEN}\s*[\)\）]|(?:^|[\s._-])${QUERY_YEAR_TOKEN})\s*$`;
-// 用 createCompatRegExp 包装以兼容老版本 JSC 引擎（lookbehind 不可用）
-const QUERY_YEAR_EXTRACT_PATTERN = createCompatRegExp(QUERY_YEAR_EXTRACT_SOURCE, '', QUERY_YEAR_EXTRACT_SOURCE);
-const QUERY_YEAR_STRIP_PATTERN = createCompatRegExp(QUERY_YEAR_STRIP_SOURCE, '', QUERY_YEAR_STRIP_SOURCE);
+// 模式无 lookbehind，可直接用原生正则构造
+const QUERY_YEAR_EXTRACT_PATTERN = new RegExp(QUERY_YEAR_EXTRACT_SOURCE);
+const QUERY_YEAR_STRIP_PATTERN = new RegExp(QUERY_YEAR_STRIP_SOURCE);
+
+// 候选标题中的年份（兼容半角/全角括号），源站格式通常为「剧名(年份)【类型】from 源」
+const CANDIDATE_YEAR_PATTERN = /[（(]\s*((?:19|20)\d{2})\s*[)）]/;
+
+export function candidateYearOf(title) {
+  const match = String(title ?? '').match(CANDIDATE_YEAR_PATTERN);
+  return match ? Number(match[1]) : null;
+}
 
 export function extractQueryYear(text) {
   const match = String(text ?? '').match(QUERY_YEAR_EXTRACT_PATTERN);
-  return match ? Number(match[1] || match[2]) : null;
+  if (!match) return null;
+  // 剥离后为空说明搜索词本身就是纯年份标题（如 1917），不能当作年份过滤条件
+  if (!stripQueryYear(text)) return null;
+  return Number(match[1] || match[2]);
 }
 
 export function stripQueryYear(text) {
   return String(text ?? '').replace(QUERY_YEAR_STRIP_PATTERN, '').replace(/[\s._-]+$/, '').trim();
+}
+
+// 查询年份与候选年份一致性：候选无年份无法排除时保留；续季（season > 1）候选年份通常晚于首播/查询年份，允许 >= 查询年份
+export function matchesQueryYear(title, queryYear, season = null) {
+  if (queryYear == null) return true;
+  const candidateYear = candidateYearOf(title);
+  if (candidateYear === null) return true;
+  if (candidateYear === queryYear) return true;
+  return Number(season) > 1 && candidateYear >= queryYear;
+}
+
+// 剥离候选标题尾部的「(年份)」与「【类型】from 源」，供严格匹配对比
+const CANDIDATE_RELEASE_SUFFIX_PATTERN = /(?:[（(]\s*(?:19|20)\d{2}\s*[)）]|【[^】]*】\s*from\s+\S+)\s*$/i;
+
+export function stripCandidateReleaseSuffix(title) {
+  let text = String(title ?? '').trim();
+  for (let i = 0; i < 2; i++) {
+    const next = text.replace(CANDIDATE_RELEASE_SUFFIX_PATTERN, '').trim();
+    if (next === text) break;
+    text = next;
+  }
+  return text;
 }
 
 // 语言版本词表：中文配音分组、字幕标识与日文音轨标识，bangumi-data 站点分发与标题标注共用同一份定义
@@ -536,6 +570,14 @@ export function prepareTitleQuery(query, parsedSeason = null, forceNonStrict = f
       yearQ = normalizeTitleForMatch(cleanYear).toLowerCase();
       // 年份是过滤条件而非标题内容：去年份后的干净剧名也加入候选池，候选年份一致性由年份校验把关
       if (yearQ) qList = [...new Set([...qList, yearQ])];
+    } else {
+      // 年份不在末尾（如「某剧(2026)第二季」）时不做年份过滤，但保留旧兜底：剥离任意位置括号年份用于匹配
+      const anywhereStripped = queryText.replace(/(?:[\(\（]\s*(?:19|20)\d{2}\s*[\)\）])/g, '').trim();
+      if (anywhereStripped && anywhereStripped !== queryText) {
+        titleHasYearQuery = true;
+        const cleanYear = tagFilter ? anywhereStripped.replace(tagFilter, '').trim() : anywhereStripped;
+        yearQ = normalizeTitleForMatch(cleanYear).toLowerCase();
+      }
     }
   }
 
@@ -572,16 +614,15 @@ export function titleMatchesPrepared(title, prepared, group = null, normalizedTi
   const titleText = String(title);
   if (!titleText || !queryText) return finish(false, '标题或搜索词为空');
 
-  // 年份校验：查询词带年份且候选标题有明确年份时，年份不一致直接拒绝
-  // 候选标题年份来自源站格式「剧名(年份)【类型】from 源」，用 extractYear 取括号年份
-  const candidateYear = queryYear != null ? (extractYear(titleText) ?? extractQueryYear(titleText)) : null;
-  if (queryYear != null && candidateYear !== null && candidateYear !== queryYear) {
+  // 年份校验：查询词带年份且候选标题有明确年份时，年份不一致直接拒绝（续季允许候选年份 >= 查询年份）
+  const candidateYear = queryYear != null ? candidateYearOf(titleText) : null;
+  if (queryYear != null && !matchesQueryYear(titleText, queryYear, querySeason)) {
     return finish(false, `年份校验：标题 ${candidateYear} 与查询 ${queryYear} 不一致`);
   }
 
   // 策略1：严格模式仅允许头部或完全匹配（forceNonStrict 为 true 时跳过，用于偏好记录等场景）
   if (strictMode) {
-    const strictTitle = queryYear != null ? stripQueryYear(titleText) : titleText;
+    const strictTitle = queryYear != null ? stripCandidateReleaseSuffix(titleText) : titleText;
     const strictQuery = queryYear != null ? stripQueryYear(queryText) : queryText;
     const matched = strictTitleMatch(strictTitle, strictQuery, parsedSeason);
     return finish(matched, matched ? '严格匹配：完全相等或搜索词开头加季号' : '严格匹配：标题不以搜索词开头');

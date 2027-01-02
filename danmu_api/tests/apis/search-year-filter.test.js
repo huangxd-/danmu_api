@@ -20,7 +20,8 @@ test('搜索词年份剥离后检索并按候选年份过滤', async suite => {
   });
   suite.mock.method(TencentSource.prototype, 'search', async keyword => {
     searchCalls.push(keyword);
-    return [{}];
+    // 返回带标题的原始候选，供跨季扩展推导最大季
+    return records.map(anime => ({ animeTitle: anime.animeTitle }));
   });
   suite.mock.method(TencentSource.prototype, 'handleAnimes', async (_items, _title, results, details) => {
     for (const anime of records) {
@@ -29,12 +30,13 @@ test('搜索词年份剥离后检索并按候选年份过滤', async suite => {
     }
   });
 
-  const run = async (keyword, animes) => {
+  const run = async (keyword, animes, params = {}) => {
     resetFavoriteState({ LOG_LEVEL: 'error' });
     Globals.envs.sourceOrderArr = ['tencent'];
     searchCalls = [];
     records = animes;
     const url = new URL('http://localhost/api/v2/search/anime?keyword=' + encodeURIComponent(keyword));
+    for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
     const response = await searchAnime(url);
     assert.equal(response.status, 200);
     return (await response.json()).animes.map(anime => anime.animeId);
@@ -58,4 +60,30 @@ test('搜索词年份剥离后检索并按候选年份过滤', async suite => {
   // 数字标题不被误认作年份
   assert.deepEqual(await run('2077', [candidate('2077(2020)【TV】from tencent', 960004)]), [960004]);
   assert.deepEqual(searchCalls, ['2077']);
+  // 范围内纯年份作品名（1917/1923）不能当成年份过滤条件
+  assert.deepEqual(await run('1917', [candidate('1917(2019)【电影】from tencent', 960005)]), [960005]);
+  assert.deepEqual(searchCalls, ['1917']);
+  assert.deepEqual(await run('1923', [candidate('1923(2022)【TV】from tencent', 960006)]), [960006]);
+  assert.deepEqual(searchCalls, ['1923']);
+  // 续季搜索：首播年份关键词不误杀年份晚于查询年份的续季候选，早于查询年份的仍过滤
+  const season2 = candidate('碧蓝之海 第二季(2027)【TV】from tencent', 960007);
+  const season2Old = candidate('碧蓝之海 第二季(2018)【TV】from tencent', 960012);
+  const season2Result = await run('碧蓝之海 2026', [old, current, season2, season2Old], { season: 2 });
+  assert.ok(season2Result.includes(960007), '续季晚于查询年份的候选保留');
+  assert.ok(!season2Result.includes(960001), '早于查询年份的候选过滤');
+  assert.ok(!season2Result.includes(960012), '续季早于查询年份的候选过滤');
+  // 全角括号候选年份同样识别
+  assert.deepEqual(await run('碧蓝之海 2026', [candidate('碧蓝之海（2018）【TV】from tencent', 960008), current]), [960002]);
+
+  // 跨季扩展：扩展季的异年候选不进入响应也不写入季缓存
+  const s2Old = candidate('碧蓝之海 第二季(2018)【TV】from tencent', 960009);
+  const s2Current = candidate('碧蓝之海 第二季(2026)【TV】from tencent', 960010);
+  const shortCurrent = { ...candidate('碧蓝之海(2026)【TV】from tencent', 960011), links: [candidate('x', 1).links[0]] };
+  const expanded = await run('碧蓝之海 2026', [shortCurrent, s2Old, s2Current], { season: 1, episode: 3 });
+  assert.ok(expanded.includes(960010), '扩展季同年候选返回');
+  assert.ok(!expanded.includes(960009), '扩展季异年候选不进入响应');
+  const cachedSeason2 = Globals.searchCache.get('碧蓝之海 2026_S2');
+  assert.ok(cachedSeason2, '扩展季缓存已写入');
+  assert.ok(!cachedSeason2.results.some(anime => anime.animeId === 960009), '异年候选不写入扩展季缓存');
+  assert.ok(cachedSeason2.results.some(anime => anime.animeId === 960010), '同年候写入扩展季缓存');
 });
