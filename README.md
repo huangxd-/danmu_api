@@ -348,16 +348,16 @@ search/match 软截止（Loon 版专属，固定预算不可配置）：search �
 
 2. **运行容器**：
    ```bash
-   docker run -d -p 9321:9321 --name danmu-api -e TOKEN=87654321 danmu-api
+   docker run -d --memory "${DANMU_MEMORY_LIMIT:-256m}" -p 9321:9321 --name danmu-api -e TOKEN=87654321 danmu-api
    ```
    - 使用`-e TOKEN=87654321`设置`TOKEN`环境变量，覆盖Dockerfile中的默认值。
-   - 或使用 `--env-file .env` 加载 .env 文件中的所有环境变量：`docker run -d -p 9321:9321 --name danmu-api --env-file .env danmu-api`
+   - 或使用 `--env-file .env` 加载 .env 文件中的所有环境变量：`docker run -d --memory "${DANMU_MEMORY_LIMIT:-256m}" -p 9321:9321 --name danmu-api --env-file .env danmu-api`
 
    > 容器内服务默认启用 IPv4/IPv6 双栈监听。通过 IPv6 从宿主机访问时，Docker 守护进程及容器网络也需要启用 IPv6；否则仍可正常使用 IPv4。
 
    **热更新支持**：如需支持环境变量热更新（修改 `.env` 文件后无需重启容器），请使用 Volume 挂载：
    ```bash
-   docker run -d -p 9321:9321 --name danmu-api -v $(pwd)/.env:/app/.env --env-file .env danmu-api
+   docker run -d --memory "${DANMU_MEMORY_LIMIT:-256m}" -p 9321:9321 --name danmu-api -v $(pwd)/.env:/app/.env --env-file .env danmu-api
    ```
 
    > **推荐**：使用 docker compose 部署可以更方便地管理配置和支持热更新，详见下方"Docker 一键启动"部分。
@@ -374,14 +374,14 @@ search/match 软截止（Loon 版专属，固定预算不可配置）：search �
 
 2. **运行容器**：
    ```bash
-   docker run -d -p 9321:9321 --name danmu-api -e TOKEN=87654321 logvar/danmu-api:latest
+   docker run -d --memory "${DANMU_MEMORY_LIMIT:-256m}" -p 9321:9321 --name danmu-api -e TOKEN=87654321 logvar/danmu-api:latest
    ```
    - 使用`-e TOKEN=87654321`设置`TOKEN`环境变量。
-   - 或使用 `--env-file .env` 加载 .env 文件中的所有环境变量：`docker run -d -p 9321:9321 --name danmu-api --env-file .env logvar/danmu-api:latest`
+   - 或使用 `--env-file .env` 加载 .env 文件中的所有环境变量：`docker run -d --memory "${DANMU_MEMORY_LIMIT:-256m}" -p 9321:9321 --name danmu-api --env-file .env logvar/danmu-api:latest`
 
    **热更新支持**：如需支持环境变量热更新（修改 `config/.env` 文件后无需重启容器），请使用 Volume 挂载：
    ```bash
-   docker run -d -p 9321:9321 --name danmu-api -v $(pwd)/config:/app/config --env-file .env logvar/danmu-api:latest
+   docker run -d --memory "${DANMU_MEMORY_LIMIT:-256m}" -p 9321:9321 --name danmu-api -v $(pwd)/config:/app/config --env-file .env logvar/danmu-api:latest
    ```
 
    或使用 docker compose 部署（**推荐，支持环境变量热更新**）：
@@ -389,6 +389,7 @@ search/match 软截止（Loon 版专属，固定预算不可配置）：search �
    services:
      danmu-api:
        image: logvar/danmu-api:latest
+       mem_limit: "${DANMU_MEMORY_LIMIT:-256m}"
        ports:
          - "9321:9321"
        # 热更新支持：挂载 config/.env 文件，修改后容器会自动重新加载配置（无需重启容器）
@@ -397,6 +398,31 @@ search/match 软截止（Loon 版专属，固定预算不可配置）：search �
          - ./.chche:/app/.cache    # 配置.chche目录，会将缓存实时保存在本地文件
        restart: unless-stopped
    ```
+
+   **内存限制**：未配置 `DAN_ANY_MODE` 时默认使用 `lite`（不会自动后台升级 Full；普通弹幕 L1 缓存仍可用，但现有 L2 持久化仅写入 Full 级产物，需要该行为时请显式选择支持 Full 的模式）。上面的 Docker 命令及 Compose 示例对默认 Lite 设置 256 MiB 的容器内存上限作为起始值。尚未在 256 MiB 容器内实测大弹幕量及高并发时的峰值负载；请按实际使用模式和负载调整 `DANMU_MEMORY_LIMIT`（Docker 启动参数/Compose 插值变量，不是容器内应用配置项）：
+
+   | DAN_ANY_MODE | 容器内存上限起始值 |
+   | --- | --- |
+   | lite（默认） | `256m` |
+   | auto | `512m` |
+   | full / dual | `2g` |
+
+   例如，将模式明确指定为 `auto` 或 `full`，可用以下命令按模式自动选择默认上限（也可设置 `DANMU_MEMORY_LIMIT` 覆盖）：
+
+   ```bash
+   DAN_ANY_MODE=${DAN_ANY_MODE:-lite}
+   DAN_ANY_MODE="${DAN_ANY_MODE#"${DAN_ANY_MODE%%[![:space:]]*}"}"
+   DAN_ANY_MODE="${DAN_ANY_MODE%"${DAN_ANY_MODE##*[![:space:]]}"}"
+   DAN_ANY_MODE="${DAN_ANY_MODE,,}"
+   case "$DAN_ANY_MODE" in
+     auto) default_limit=512m ;;
+     full|dual) default_limit=2g ;;
+     *) DAN_ANY_MODE=lite; default_limit=256m ;;
+   esac
+   docker run -d --memory "${DANMU_MEMORY_LIMIT:-$default_limit}" -p 9321:9321 --name danmu-api -e "DAN_ANY_MODE=$DAN_ANY_MODE" -e TOKEN=87654321 logvar/danmu-api:latest
+   ```
+
+   Compose 中如切换模式，需同步设置启动目录 `.env` 中的 `DANMU_MEMORY_LIMIT`（如 `512m` 或 `2g`），或直接修改 `mem_limit`，并重新创建容器。应用配置里的 `DAN_ANY_MODE` 仍可按原方式设置/热更新。Docker 内存限制由容器运行时执行，镜像自身不能强制设置；它不是 Node.js 堆上限，超限可能触发 OOM，按弹幕数量和并发需求适当增加。
 
    可以使用 watchtower 监控有新版本自动更新：
    ```yaml
@@ -651,7 +677,7 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 | DANMU_WATERMARK_INTERVAL    | 【可选】水印注入间隔（秒），默认 `300`，范围 `30-1800`，每次注入会加入少量随机抖动，避免水印位置完全固定       |
 | DANMU_OFFSET      | 【可选】弹幕时间偏移配置，用于解决弹幕与视频不同步的问题。格式：剧名:秒（全剧偏移）或 剧名/季:秒（整季偏移）或 剧名/季/集:秒（单集偏移），支持指定来源：剧名@来源:秒 或 剧名/季@来源1&来源2:秒（不指定来源则对所有来源生效），多条用逗号分隔。例如：`overlord/S01:90, re-zero/S02@bilibili:120, re-zero/S02/E03@dandan&bilibili:10`。正数表示弹幕延后（向右），负数表示弹幕提前（向左）。支持百分比模式，在路径/来源末尾添加 `%`，例如：`东方/S03/E02@tencent%:11`，按 `原时间 * (视频时长 + 偏移秒数) / 视频时长` 计算新的弹幕发送时间。       |
 | HONGGUO_MERGE_ALL_EPISODES | 【可选】红果短剧是否将所有集弹幕按集号合并为一集返回，默认为`false`。启用后每集弹幕时间会累加前面各集时长，搜索结果保留真实集数并在剧集列表中显示“全集（共 N 集）”；管理页获取全集前会再次确认，并通过分片请求降低长连接超时概率       |
-| DAN_ANY_MODE | 【可选】`dan-any` 解析与转换模式，默认为`auto`。可选值：`auto`（按有效内存、V8 堆上限和 CPU 自动选择）、`dual`（前台轻量 + 后台全量热切换；低配/堆预算不足时保留 Lite）、`lite`（仅轻量引擎，内存与延迟最低）、`full`（直接全量引擎；低堆限或大批量任务超出 V8 堆预算时会拒绝并报错）。大量弹幕或低版本 Node（尤其 Node 18）使用 `full` 时可能耗时数秒至数十秒；通常优先使用 `auto` |
+| DAN_ANY_MODE | 【可选】`dan-any` 解析与转换模式，默认为`lite`。可选值：`auto`（按有效内存、V8 堆上限和 CPU 自动选择）、`dual`（前台轻量 + 后台全量热切换；低配/堆预算不足时保留 Lite）、`lite`（仅轻量引擎，内存与延迟最低）、`full`（直接全量引擎；低堆限或大批量任务超出 V8 堆预算时会拒绝并报错）。大量弹幕或低版本 Node（尤其 Node 18）使用 `full` 时可能耗时数秒至数十秒；资源受限时建议保留默认 `lite`，需要自动选择时显式设置 `auto` |
 | DAN_ANY_BACKEND | 【可选】`dan-any` 计算后端，默认为`auto`。可选值：`auto`（按设备内存水位、任务与 WasmGC 能力自动选最优后端，低内存环境不预热 WASM 防 OOM）、`wasm`（优先 WebAssembly）、`js`（强制纯 JS 后端） |
 | DAN_ANY_NATIVE_DOWNGRADE | 【可选】`dan-any` 高级弹幕（如 B 站 mode 7/BAS）降级策略，默认为`raw_text`。可选值：`raw_text`（优先提取展示正文，无法解析的可打印文本保留原文）、`drop`（丢弃无法解析的高级弹幕）、`off`（关闭降级插件） |
 | DAN_ANY_EXPORT_EMBED | 【可选】`dan-any` 平台格式导出元数据模式，默认为`default`。可选值：`default`（沿用适配器默认）、`embed`（嵌入无损还原元数据）、`lossy`（仅保留有损扩展）、`none`（纯净原生导出，不附带 `dan_any` 扩展字段） |
@@ -694,7 +720,7 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 | SSRF_CHECK_MODE | 【可选】SSRF 出站校验模式，默认 `auto`：`auto` 按部署环境自动选择策略（本地/Docker 自建环境默认对 DNS 解析结果放行标准透明代理 FakeIP 网段 `198.18.0.0/15`、`fc00::/18`、`fdfe:dcba:9876::/64` 且跳过 IP 固定，Vercel/Netlify/EdgeOne/Cloudflare/HuggingFace 等云与 Serverless 容器自动收紧为纯严格模式）；`strict` 始终严格校验 DNS（不附带默认 FakeIP 白名单）；`host-only` 保留 URL 与重定向主机校验但跳过 DNS IP 校验（适合自定义透明代理/内网分流 DNS）。另：设置 `NODE_USE_ENV_PROXY=1`（或 `true`）会读取 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY` 走环境代理，此时目标域名不再做 SSRF DNS 解析与公网 IP 固定校验（由代理解析 DNS），请确保代理本身可信，且不要把服务暴露给不可信调用方 |
 | SSRF_ALLOW_CIDRS | 【可选】SSRF DNS 解析结果额外放行的 IP/CIDR 列表（仅作用于域名 DNS 解析结果，绝不放行 URL 中的 IP 字面量；命中时跳过 IP 固定）。支持逗号/分号/换行分隔，例如：`100.64.0.0/10,198.18.0.0/15,fc00::/18`；填写 `none` 可在 `auto` 模式下关闭默认 FakeIP 放行 |
 
-> `dan-any` 的 Lite 引擎以低内存和低延迟为优先，部分平台格式可能只保留有损/默认字段；Full 引擎可能额外写入 `dan_any` 无损还原元数据或不同的默认字段。`DAN_ANY_MODE=dual` 在后台 Full 升级完成后，同一 URL 的 JSON/XML 等导出结果可能从 Lite 形态切换为 Full 形态，这是双线热升级的预期行为；需要固定产物形态时请显式使用 `lite` 或 `full`。
+> `dan-any` 的 Lite 引擎以低内存和低延迟为优先，部分平台格式可能只保留有损/默认字段；复杂 ASS/SSA 文件（例如绘图和复杂样式覆盖）可在资源充足时显式选择 `full` 以获得 Full 解析能力。Full 引擎可能额外写入 `dan_any` 无损还原元数据或不同的默认字段。`DAN_ANY_MODE=dual` 在后台 Full 升级完成后，同一 URL 的 JSON/XML 等导出结果可能从 Lite 形态切换为 Full 形态，这是双线热升级的预期行为；需要固定产物形态时请显式使用 `lite` 或 `full`。
 
 ```regex
 # EPISODE_TITLE_FILTER 默认值
