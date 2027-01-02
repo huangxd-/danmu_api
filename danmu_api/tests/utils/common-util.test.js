@@ -229,6 +229,25 @@ test('common-util titleMatches 宽松模式按归一化包含匹配，严格模�
     'forceNonStrict 为 true 时跳过严格模式（用于偏好记录等场景）');
 });
 
+test('common-util titleMatches 查询年份与候选年份不一致时拒绝', () => {
+  Globals.init({ ...quietEnv, STRICT_TITLE_MATCH: 'false' });
+  for (const query of ['某剧 2026', '某剧(2026)', '某剧（2026）']) {
+    assert.strictEqual(titleMatches('某剧(2026)【TV】from tencent', query), true, `${query} 命中同年候选`);
+    assert.strictEqual(titleMatches('某剧(2025)【TV】from tencent', query), false, `${query} 拒绝异年候选`);
+    assert.strictEqual(titleMatches('某剧【TV】from tencent', query), true, `${query} 保留无年份候选`);
+  }
+  // 括号标题与分隔符年份写法都能识别
+  assert.strictEqual(titleMatches('某剧(2026)【TV】from tencent', '某剧.2026'), true, '分隔符年份命中同年候选');
+  assert.strictEqual(titleMatches('某剧(2025)【TV】from tencent', '某剧.2026'), false, '分隔符年份拒绝异年候选');
+  // 数字标题不识别为年份，不发生误过滤
+  assert.strictEqual(titleMatches('2077(2020)【TV】from tencent', '2077'), true);
+  assert.strictEqual(titleMatches('测试剧2020(2024)【TV】from tencent', '测试剧2020'), true, '标题正文中的数字年份不被剥离');
+  // 严格模式同样按年份过滤
+  Globals.init({ ...quietEnv, STRICT_TITLE_MATCH: 'true' });
+  assert.strictEqual(titleMatches('某剧(2026)【TV】from tencent', '某剧(2026)'), true);
+  assert.strictEqual(titleMatches('某剧(2025)【TV】from tencent', '某剧(2026)'), false);
+});
+
 test('common-util sanitizeSearchKeyword 去掉零宽字符并 trim，保留合法标点', () => {
   assert.strictEqual(sanitizeSearchKeyword('  生万物  '), '生万物');
   assert.strictEqual(sanitizeSearchKeyword('\u200B生\uFEFF万\u200E物\u200F'), '生万物', '零宽字符与 BOM 全部清理');

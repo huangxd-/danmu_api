@@ -84,6 +84,23 @@ export function extractYear(animeTitle) {
   return match ? parseInt(match[1]) : null;
 }
 
+// 搜索词尾部的年份标识：括号年份或分隔符后的 4 位年份（限定常见作品年份范围，避免误伤 2077、测试剧2020 等标题数字）
+const QUERY_YEAR_TOKEN = String.raw`(?:19\d{2}|20[0-2]\d)`;
+const QUERY_YEAR_EXTRACT_SOURCE = String.raw`(?:[\(\（]\s*(${QUERY_YEAR_TOKEN})\s*[\)\）]|(?:^|[\s._-])(${QUERY_YEAR_TOKEN}))\s*$`;
+const QUERY_YEAR_STRIP_SOURCE = String.raw`(?:[\(\（]\s*${QUERY_YEAR_TOKEN}\s*[\)\）]|(?:^|[\s._-])${QUERY_YEAR_TOKEN})\s*$`;
+// 用 createCompatRegExp 包装以兼容老版本 JSC 引擎（lookbehind 不可用）
+const QUERY_YEAR_EXTRACT_PATTERN = createCompatRegExp(QUERY_YEAR_EXTRACT_SOURCE, '', QUERY_YEAR_EXTRACT_SOURCE);
+const QUERY_YEAR_STRIP_PATTERN = createCompatRegExp(QUERY_YEAR_STRIP_SOURCE, '', QUERY_YEAR_STRIP_SOURCE);
+
+export function extractQueryYear(text) {
+  const match = String(text ?? '').match(QUERY_YEAR_EXTRACT_PATTERN);
+  return match ? Number(match[1] || match[2]) : null;
+}
+
+export function stripQueryYear(text) {
+  return String(text ?? '').replace(QUERY_YEAR_STRIP_PATTERN, '').replace(/[\s._-]+$/, '').trim();
+}
+
 // 语言版本词表：中文配音分组、字幕标识与日文音轨标识，bangumi-data 站点分发与标题标注共用同一份定义
 export const LANG_CN_MANDARIN = '普通[话話]|[国國][语語]|中文配音|中配|中文';
 export const LANG_CN_CANTONESE = '[粤粵][语語]配音|[粤粵]配|[粤粵][语語]';
@@ -482,6 +499,7 @@ export function prepareTitleQuery(query, parsedSeason = null, forceNonStrict = f
   let seasonZeroQueryBase = '';
   let yearQ = '';
   let titleHasYearQuery = false;
+  let queryYear = null;
 
   if (queryText) {
     q = normalizeTitleForMatch(queryText).toLowerCase();
@@ -510,17 +528,20 @@ export function prepareTitleQuery(query, parsedSeason = null, forceNonStrict = f
       }
     }
 
-    const yearStripped = queryText.replace(/[\(\（]\s*(?:19|20)\d{2}\s*[\)\）]|\b(?:19|20)\d{2}\b/g, '').trim();
+    queryYear = extractQueryYear(queryText);
+    const yearStripped = stripQueryYear(queryText);
     titleHasYearQuery = Boolean(yearStripped && yearStripped !== queryText);
     if (titleHasYearQuery) {
       const cleanYear = tagFilter ? yearStripped.replace(tagFilter, '').trim() : yearStripped;
       yearQ = normalizeTitleForMatch(cleanYear).toLowerCase();
+      // 年份是过滤条件而非标题内容：去年份后的干净剧名也加入候选池，候选年份一致性由年份校验把关
+      if (yearQ) qList = [...new Set([...qList, yearQ])];
     }
   }
 
   return {
     strictMode, decision, tagFilter, query, parsedSeason, queryText, q, qList,
-    querySeason, seasonZeroQueryBase, yearQ, titleHasYearQuery, forceNonStrict, threshold,
+    querySeason, seasonZeroQueryBase, yearQ, titleHasYearQuery, queryYear, forceNonStrict, threshold,
   };
 }
 
@@ -535,7 +556,7 @@ export function prepareTitleQuery(query, parsedSeason = null, forceNonStrict = f
 export function titleMatchesPrepared(title, prepared, group = null, normalizedTitle = undefined) {
   const {
     strictMode, decision, tagFilter, query, parsedSeason, queryText, qList,
-    querySeason, seasonZeroQueryBase, yearQ, titleHasYearQuery, forceNonStrict, threshold,
+    querySeason, seasonZeroQueryBase, yearQ, titleHasYearQuery, queryYear, forceNonStrict, threshold,
   } = prepared;
   // 偏好记录、跨季预筛等场景传入 forceNonStrict，不作为过滤判定登记
   const finish = (matched, reason) => {
@@ -551,9 +572,18 @@ export function titleMatchesPrepared(title, prepared, group = null, normalizedTi
   const titleText = String(title);
   if (!titleText || !queryText) return finish(false, '标题或搜索词为空');
 
+  // 年份校验：查询词带年份且候选标题有明确年份时，年份不一致直接拒绝
+  // 候选标题年份来自源站格式「剧名(年份)【类型】from 源」，用 extractYear 取括号年份
+  const candidateYear = queryYear != null ? (extractYear(titleText) ?? extractQueryYear(titleText)) : null;
+  if (queryYear != null && candidateYear !== null && candidateYear !== queryYear) {
+    return finish(false, `年份校验：标题 ${candidateYear} 与查询 ${queryYear} 不一致`);
+  }
+
   // 策略1：严格模式仅允许头部或完全匹配（forceNonStrict 为 true 时跳过，用于偏好记录等场景）
   if (strictMode) {
-    const matched = strictTitleMatch(titleText, queryText, parsedSeason);
+    const strictTitle = queryYear != null ? stripQueryYear(titleText) : titleText;
+    const strictQuery = queryYear != null ? stripQueryYear(queryText) : queryText;
+    const matched = strictTitleMatch(strictTitle, strictQuery, parsedSeason);
     return finish(matched, matched ? '严格匹配：完全相等或搜索词开头加季号' : '严格匹配：标题不以搜索词开头');
   }
 

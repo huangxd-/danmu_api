@@ -40,7 +40,8 @@ import { filterMappingQualifierCandidates, filterMappingTargetCandidates, resolv
 import { ensureRemoteAutoMatchMapping, getEffectiveAutoMatchMappingRules } from "../utils/auto-match-mapping-url-util.js";
 import { 
   extractEpisodeTitle, stripEpisodePlatform, convertChineseNumber, parseFileName, createDynamicPlatformOrder, normalizeTitleForMatch,
-  extractYear, titleMatches, extractAnimeInfo, extractEpisodeNumberFromTitle, extractSeasonNumberFromAnimeTitle, extractSeasonZeroBaseTitle, extractAnimeTitle, formatDubVersionTitle
+  extractYear, titleMatches, extractAnimeInfo, extractEpisodeNumberFromTitle, extractSeasonNumberFromAnimeTitle, extractSeasonZeroBaseTitle, extractAnimeTitle, formatDubVersionTitle,
+  extractQueryYear, stripQueryYear
 } from "../utils/common-util.js";
 import { getTMDBChineseTitle, getTmdbSeasonBoundaries, resolveRecoveryContext, inspectRecoveryCandidate, isProvenWrongEpisode } from "../utils/tmdb-util.js";
 import { applyMergeLogic, mergeDanmakuList, MERGE_DELIMITER, alignSourceTimelines, sanitizeUrl } from "../utils/merge-util.js";
@@ -962,6 +963,20 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
     queryTitle = simplifiedTitle;
   }
 
+  // 年份作为独立过滤条件：搜索词带上年份时按去年份后的剧名检索，结果再按年份过滤
+  const queryYear = extractQueryYear(queryTitle);
+  const strippedYearTitle = queryYear ? stripQueryYear(queryTitle) : queryTitle;
+  const searchTitle = strippedYearTitle || queryTitle;
+  if (queryYear && searchTitle !== queryTitle) {
+    log("info", `[system] [searchAnime] Search keyword year ${queryYear} stripped: ${queryTitle} -> ${searchTitle}`);
+  }
+  const matchesQueryYear = anime => {
+    if (queryYear == null) return true;
+    const animeTitle = String(anime?.animeTitle || '');
+    const candidateYear = extractYear(animeTitle) ?? extractQueryYear(animeTitle);
+    return candidateYear === null || candidateYear === queryYear;
+  };
+
   const requestAnimeDetailsMap = detailStore instanceof Map ? detailStore : new Map();
   const cacheKey = querySeason !== null ? `${queryTitle}_S${querySeason}` : queryTitle;
   const scopedCacheKey = season => matchCacheFallback?.year
@@ -1030,7 +1045,7 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
     const links = resolveSearchAnimeDetail(anime)?.links || [];
     const relevant = queryEpisode === null ? links : (groupEpisodeAlternatives(links).find(group => group.number === queryEpisode)?.indices || []).map(index => links[index]);
     return relevant.map(link => extractEpisodeTitle(link.title || ''));
-  }, targetPlatform || preference?.platform);
+  }, targetPlatform || preference?.platform).filter(anime => queryYear == null || matchesQueryYear(anime));
 
   const legacyCacheResponse = (key, cached, details) => {
     for (const [id, value] of details) requestAnimeDetailsMap.set(id, value);
@@ -1358,10 +1373,10 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
         continue;
       }
       const args = meta.extraSearchArgs
-        ? [queryTitle, preferAnimeId, preferSource]
+        ? [searchTitle, preferAnimeId, preferSource]
         : source === "hongguo" && hongguoSeriesId
-          ? [queryTitle, { seriesId: hongguoSeriesId }]
-          : [queryTitle];
+          ? [searchTitle, { seriesId: hongguoSeriesId }]
+          : [searchTitle];
       sourceSearchMap[source] = sourceLogContext.run(meta.logName, () => meta.instance.search(...args));
     }
 
@@ -1373,7 +1388,7 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
       const task = { key: source, animes: isolatedAnimes, detailStore: isolatedDetailStore, startedAt: Date.now(), elapsedMs: 0, promise: null };
       const pipelinePromise = sourceSearchMap[source].then(async searchResult => {
         resultData[source] = searchResult;
-        await executeSourceHandlers({ [source]: searchResult }, queryTitle, isolatedAnimes, isolatedDetailStore, querySeason, preferAnimeId, preferSource);
+        await executeSourceHandlers({ [source]: searchResult }, searchTitle, isolatedAnimes, isolatedDetailStore, querySeason, preferAnimeId, preferSource);
       }).finally(() => {
         task.elapsedMs = Math.max(0, Math.round(Date.now() - task.startedAt));
       });
@@ -1398,6 +1413,7 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
 
       // 合并动漫结果列表（使用 Set 确保 O(1) 检索，优先源先入为主）
       for (const anime of isolatedAnimes) {
+        if (queryYear != null && !matchesQueryYear(anime)) continue;
         if (!existingAnimeIds.has(anime.animeId)) {
           curAnimes.push(anime);
           existingAnimeIds.add(anime.animeId);
@@ -1493,7 +1509,7 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
               if (!a) continue;
               // 用titleMatches过滤与查询无关的条目，仅从相关结果中提取季号
               const testTitle = a.animeTitle || a.title || a.name || a.name_cn || "";
-              if (testTitle && !titleMatches(testTitle, queryTitle, null, true, 0.6)) continue;
+              if (testTitle && !titleMatches(testTitle, searchTitle, null, true, 0.6)) continue;
               const s = extractSeasonNumberFromAnimeTitle(testTitle).season;
               if (s !== null && s > maxSeason) maxSeason = s;
             }
@@ -1537,7 +1553,7 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
             const sourceResults = [];
             for (let s = expansionStart; s <= expansionEnd; s++) {
               const seasonAnimes = [];
-              await executeSourceHandlers({ [source]: resultData[source] }, queryTitle, seasonAnimes, requestAnimeDetailsMap, s, preferAnimeId, preferSource);
+              await executeSourceHandlers({ [source]: resultData[source] }, searchTitle, seasonAnimes, requestAnimeDetailsMap, s, preferAnimeId, preferSource);
               if (seasonAnimes.length > 0) {
                 storeSearchResults(s, seasonAnimes.map(({ links, ...pureAnime }) => pureAnime));
               }
@@ -1548,6 +1564,7 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
         }
         const expandedResults = (await Promise.all(expandPromises)).flat();
         for (const res of expandedResults) {
+          if (queryYear != null && !matchesQueryYear(res)) continue;
           curAnimes.push(...res);
         }
       }
