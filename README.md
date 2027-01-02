@@ -35,6 +35,7 @@ LogVar 弹幕 API 服务器
 - 插件
   - [Forward/Rex](#forwardrex-真机调试)
   - [Loon](#loon-插件)
+  - [Bun 单文件](#bun-单文件)
 - Docker
   - [使用 Docker 运行](#使用-docker-运行)
   - [Docker 一键启动](#docker-一键启动-推荐)
@@ -251,6 +252,20 @@ search/match 软截止（Loon 版专属，固定预算不可配置）：search �
 - 宿主无真 AsyncLocalStorage，上下文隔离是单槽位近似：并发源的日志归属、追踪记录可能串台（不影响弹幕结果本身）。
 - 本地弹幕存储无并发索引锁：同一时刻并发上传/删除可能互相覆盖索引，单用户顺序操作无此问题。
 - 带 UI 构建约 1.9MB、无 UI 约 1.3MB，真机解析耗时与内存需实测；大弹幕响应经代理/Tailscale 传输可能较慢。
+
+## Bun 单文件
+
+当前为占位文件，需等 PR #634 的真实构建接入后才可运行。
+
+| 平台 | 下载 |
+| --- | --- |
+| Linux glibc x64（baseline） | [`danmu-api-linux-x64-baseline`](https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/danmu-api-linux-x64-baseline) |
+| Linux glibc arm64 | [`danmu-api-linux-arm64`](https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/danmu-api-linux-arm64) |
+| Linux musl x64（baseline） | [`danmu-api-linux-x64-musl-baseline`](https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/danmu-api-linux-x64-musl-baseline) |
+| Linux musl arm64 | [`danmu-api-linux-arm64-musl`](https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/danmu-api-linux-arm64-musl) |
+| Windows x64（baseline） | [`danmu-api-windows-x64-baseline.exe`](https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/danmu-api-windows-x64-baseline.exe) |
+| macOS x64（baseline） | [`danmu-api-darwin-x64-baseline`](https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/danmu-api-darwin-x64-baseline) |
+| macOS arm64 | [`danmu-api-darwin-arm64`](https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/danmu-api-darwin-arm64) |
 
 ## 使用 Docker 运行
 1. **构建 Docker 镜像**：
