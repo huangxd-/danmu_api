@@ -169,6 +169,34 @@ function assertAppSegmentRequest(target, expected) {
   assert.equal(sign, md5(unsigned + BilibiliSource.APP_SEC));
 }
 
+const WBI_IMG_KEY = '7cd084941338484aae1ad9425b84077c';
+const WBI_SUB_KEY = '4932caff0ff746eab6f01bf08b70ac45';
+const WBI_MIXIN_KEY = 'ea1db124af3c7062474693fa704f4ff8';
+const WBI_VOUCHER_BODY = new TextEncoder().encode('{"code":0,"message":"0","ttl":1,"data":{"v_voucher":"voucher_x"}}');
+
+function mockWbiNavResponse(target) {
+  return mockJsonResponse({
+    code: -101,
+    message: '账号未登录',
+    data: {
+      wbi_img: {
+        img_url: `https://i0.hdslb.com/bfs/wbi/${WBI_IMG_KEY}.png`,
+        sub_url: `https://i0.hdslb.com/bfs/wbi/${WBI_SUB_KEY}.png`,
+      },
+    },
+  }, String(target));
+}
+
+function assertWbiSegmentRequest(target, expected) {
+  const url = new URL(target);
+  assert.equal(`${url.origin}${url.pathname}`, 'https://api.bilibili.com/x/v2/dm/wbi/web/seg.so');
+  const { w_rid, wts, ...params } = Object.fromEntries(url.searchParams);
+  assert.deepEqual(params, { type: '1', ...expected });
+  assert.ok(Math.abs(Number(wts) - Math.floor(Date.now() / 1000)) < 5, `wts 应为当前时间: ${wts}`);
+  const sorted = Object.keys(params).concat('wts').sort().map(k => `${k}=${k === 'wts' ? wts : params[k]}`).join('&');
+  assert.equal(w_rid, md5(sorted + WBI_MIXIN_KEY));
+}
+
 test('youku APK 通道返回 code=-1 时按数据结果回退到 CDN 通道', async () => {
   Globals.init({ SOURCE_CHANNELS: 'youku:apk,cdn,web' });
   const calls = [];
@@ -490,28 +518,63 @@ test('bilibili app 通道仅在实际取数时签名请求', async () => {
   assert.equal(segmentCalls[0].headers['User-Agent'], 'Mozilla/5.0 Android');
 });
 
-test('bilibili 默认通道 web 分段失败回退 app 时同样签名请求', async () => {
-  Globals.init({ BILIBILI_ACCESS_KEY: 'access123' });
+test('bilibili 默认通道首选 web_wbi，签名仅在实际取数时生成', async () => {
+  Globals.init({});
+  BilibiliSource.WBI_MIXIN_KEY_CACHE = { key: null, timestamp: 0 };
   const source = new BilibiliSource();
   source._extractVideoInfo = async () => ({ cid: '123', aid: '456', duration: 70 });
   const calls = [];
   const fetchImpl = async (url) => {
     const target = String(url);
     calls.push(target);
+    if (target.includes('/x/web-interface/nav')) return mockWbiNavResponse(target);
     if (target.includes('/x/v2/dm/web/view')) return mockBinaryResponse(new Uint8Array(0));
-    if (target.includes('/x/v2/dm/web/seg.so')) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    if (target.includes('/x/v2/dm/wbi/web/seg.so')) return mockBinaryResponse(new Uint8Array(0));
+    throw new Error(`unexpected fetch: ${target}`);
+  };
+  const { segmentList } = await withMockFetch(fetchImpl, () =>
+    source.getEpisodeDanmuSegments('https://www.bilibili.com/video/BV1xx411c7mD')
+  );
+  assert.equal(segmentList.length, 1);
+  assert.equal(segmentList[0].channel, 'web_wbi');
+  assert.match(segmentList[0].url, /^https:\/\/api\.bilibili\.com\/x\/v2\/dm\/web\/seg\.so\?/);
+  assert.doesNotMatch(segmentList[0].url, /w_rid=|wts=/);
+  const items = await withMockFetch(fetchImpl, () => source.getEpisodeSegmentDanmu(segmentList[0]));
+  assert.deepEqual(items, []);
+  const wbiCalls = calls.filter(target => target.includes('/x/v2/dm/wbi/web/seg.so'));
+  assert.equal(wbiCalls.length, 1);
+  assertWbiSegmentRequest(wbiCalls[0], { oid: '123', pid: '456', segment_index: '1' });
+  assert.equal(calls.filter(target => target.includes('/x/v2/dm/web/seg.so')).length, 0);
+});
+
+test('bilibili 默认通道 web_wbi 被风控时回退 app 并签名请求', async () => {
+  Globals.init({ BILIBILI_ACCESS_KEY: 'access123' });
+  BilibiliSource.WBI_MIXIN_KEY_CACHE = { key: null, timestamp: 0 };
+  const source = new BilibiliSource();
+  source._extractVideoInfo = async () => ({ cid: '123', aid: '456', duration: 70 });
+  const calls = [];
+  const fetchImpl = async (url) => {
+    const target = String(url);
+    calls.push(target);
+    if (target.includes('/x/web-interface/nav')) return mockWbiNavResponse(target);
+    if (target.includes('/x/v2/dm/web/view')) return mockBinaryResponse(new Uint8Array(0));
+    if (target.includes('/x/v2/dm/wbi/web/seg.so')) return mockBinaryResponse(WBI_VOUCHER_BODY);
     if (target.includes('/x/v2/dm/list/seg.so')) return mockBinaryResponse(new Uint8Array(0));
     throw new Error(`unexpected fetch: ${target}`);
   };
   const { segmentList } = await withMockFetch(fetchImpl, () =>
     source.getEpisodeDanmuSegments('https://www.bilibili.com/video/BV1xx411c7mD')
   );
-  assert.match(segmentList[0].url, /\/x\/v2\/dm\/web\/seg\.so\?/);
+  assert.equal(segmentList[0].channel, 'web_wbi');
   const items = await withMockFetch(fetchImpl, () => source.getEpisodeSegmentDanmu(segmentList[0]));
   assert.deepEqual(items, []);
+  const wbiCalls = calls.filter(target => target.includes('/x/v2/dm/wbi/web/seg.so'));
+  assert.equal(wbiCalls.length, 1);
+  assertWbiSegmentRequest(wbiCalls[0], { oid: '123', pid: '456', segment_index: '1' });
   const appCalls = calls.filter(target => target.includes('/x/v2/dm/list/seg.so'));
   assert.equal(appCalls.length, 1);
   assertAppSegmentRequest(appCalls[0], { access_key: 'access123', oid: '123', pid: '456', segment_index: '1' });
+  assert.equal(calls.filter(target => target.includes('/x/v2/dm/web/seg.so')).length, 0);
 });
 
 test('bilibili 序列化后的 app 分段按原 query 重新签名且不带 hash 元数据', async () => {
@@ -552,6 +615,72 @@ test('bilibili 序列化后的 app 分段已带旧签名且缺少 pid 时重建�
   assert.deepEqual(items, []);
   assert.equal(calls.length, 1);
   assertAppSegmentRequest(calls[0], { access_key: 'access123', oid: '123', segment_index: '1' });
+});
+
+function serializedWbiSegment() {
+  return JSON.parse(JSON.stringify({
+    type: 'bilibili1',
+    channel: 'web_wbi',
+    segment_start: 0,
+    segment_end: 70,
+    url: 'https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=123&pid=456&segment_index=1#combine_start=0&combine_end=360&combine_offset=0',
+  }));
+}
+
+test('bilibili 序列化后的 web_wbi 分段按 WBI 签名请求且不带 hash 元数据', async () => {
+  Globals.init({});
+  BilibiliSource.WBI_MIXIN_KEY_CACHE = { key: null, timestamp: 0 };
+  const source = new BilibiliSource();
+  const calls = [];
+  const fetchImpl = async (url) => {
+    const target = String(url);
+    calls.push(target);
+    if (target.includes('/x/web-interface/nav')) return mockWbiNavResponse(target);
+    return mockBinaryResponse(new Uint8Array(0));
+  };
+  const items = await withMockFetch(fetchImpl, () => source.getEpisodeSegmentDanmu(serializedWbiSegment()));
+  assert.deepEqual(items, []);
+  assert.equal(calls.length, 2);
+  assert.ok(calls[0].includes('/x/web-interface/nav'));
+  assertWbiSegmentRequest(calls[1], { oid: '123', pid: '456', segment_index: '1' });
+});
+
+test('bilibili 序列化后的 web_wbi 分段已带旧 wts/w_rid 时按其余参数重新签名', async () => {
+  Globals.init({});
+  BilibiliSource.WBI_MIXIN_KEY_CACHE = { key: null, timestamp: 0 };
+  const source = new BilibiliSource();
+  const calls = [];
+  const fetchImpl = async (url) => {
+    const target = String(url);
+    calls.push(target);
+    if (target.includes('/x/web-interface/nav')) return mockWbiNavResponse(target);
+    return mockBinaryResponse(new Uint8Array(0));
+  };
+  const segment = serializedWbiSegment();
+  segment.url = segment.url.replace('&segment_index=1', '&segment_index=1&wts=1&w_rid=stale');
+  const items = await withMockFetch(fetchImpl, () => source.getEpisodeSegmentDanmu(segment));
+  assert.deepEqual(items, []);
+  assert.equal(calls.length, 2);
+  assertWbiSegmentRequest(calls[1], { oid: '123', pid: '456', segment_index: '1' });
+});
+
+test('bilibili 序列化后的 web_wbi 分段被风控时回退旧版 web 地址', async () => {
+  Globals.init({});
+  BilibiliSource.WBI_MIXIN_KEY_CACHE = { key: null, timestamp: 0 };
+  const source = new BilibiliSource();
+  const calls = [];
+  const fetchImpl = async (url) => {
+    const target = String(url);
+    calls.push(target);
+    if (target.includes('/x/web-interface/nav')) return mockWbiNavResponse(target);
+    if (target.includes('/x/v2/dm/wbi/web/seg.so')) return mockBinaryResponse(WBI_VOUCHER_BODY);
+    return mockBinaryResponse(new Uint8Array(0));
+  };
+  const items = await withMockFetch(fetchImpl, () => source.getEpisodeSegmentDanmu(serializedWbiSegment()));
+  assert.deepEqual(items, []);
+  assert.equal(calls.length, 3);
+  assertWbiSegmentRequest(calls[1], { oid: '123', pid: '456', segment_index: '1' });
+  assert.equal(calls[2], 'https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=123&pid=456&segment_index=1');
 });
 
 test('bilibili 序列化后的 app 分段缺少 access_key 时保持原 URL', async () => {

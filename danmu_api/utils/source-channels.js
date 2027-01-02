@@ -1,7 +1,7 @@
 // 源请求通道配置与顺序回退
 // =====================
 // 通过 SOURCE_CHANNELS 选择每个源启用的请求通道及其回退顺序，格式：
-//   bilibili:web,app,creator;youku:apk,cdn,web
+//   bilibili:web_wbi,app,web;youku:apk,cdn,web
 // 未配置的源按 DEFAULT_SOURCE_CHANNELS 执行；通道名不区分大小写。
 // 需要真实登录态或密钥的通道仅在对应凭据已配置时启用。
 
@@ -9,7 +9,7 @@ import { globals } from '../configs/globals.js';
 import { log } from './log-util.js';
 
 export const DEFAULT_SOURCE_CHANNELS = Object.freeze({
-  bilibili: ['web', 'app', 'creator'],
+  bilibili: ['web_wbi', 'app', 'web'],
   youku: ['apk', 'cdn', 'web'],
   aiyifan: ['app', 'web'],
   iqiyi: ['br', 'z'],
@@ -21,10 +21,13 @@ export const DEFAULT_SOURCE_CHANNELS = Object.freeze({
   maiduidui: ['app', 'web'],
 });
 
+// 不在默认顺序内、仅显式配置时可用的通道
+const EXPLICIT_ONLY_CHANNELS = { renren: ['legacy'], bilibili: ['creator'] };
+
 export const KNOWN_SOURCE_CHANNELS = Object.freeze(Object.fromEntries(
   Object.entries(DEFAULT_SOURCE_CHANNELS).map(([key, channels]) => [
     key,
-    new Set(key === 'renren' ? [...channels, 'legacy'] : channels),
+    new Set([...channels, ...(EXPLICIT_ONLY_CHANNELS[key] || [])]),
   ])
 ));
 

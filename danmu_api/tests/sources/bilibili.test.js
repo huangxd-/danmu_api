@@ -673,6 +673,30 @@ test('BilibiliSource 未登录 nav(code=-101) 仍用 wbi_img 真实密钥而非�
   assert.equal(BilibiliSource.WBI_MIXIN_KEY_CACHE.key, expected);
 });
 
+test('BilibiliSource 并发获取 WBI mixin key 只请求一次 nav', async () => {
+  Globals.init({});
+  BilibiliSource.WBI_MIXIN_KEY_CACHE = { key: null, timestamp: 0 };
+  const source = new BilibiliSource();
+  let navCalls = 0;
+  const keys = await withMockFetch(async (url) => {
+    navCalls += 1;
+    await new Promise(resolve => setTimeout(resolve, 20));
+    return mockJsonResponse({
+      code: -101,
+      data: {
+        wbi_img: {
+          img_url: 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png',
+          sub_url: 'https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png',
+        },
+      },
+    }, String(url));
+  }, () => Promise.all(Array.from({ length: 6 }, () => source._getWbiMixinKey())));
+
+  assert.equal(navCalls, 1);
+  assert.equal(new Set(keys).size, 1);
+  assert.equal(BilibiliSource.WBI_MIXIN_KEY_CACHE.key, keys[0]);
+});
+
 for (const proxy of [false, true]) {
   test(`BilibiliSource 番剧无效 cid 继续回退到 Section (proxy=${proxy})`, async () => {
     Globals.init({ SOURCE_CHANNELS: 'bilibili:web' });

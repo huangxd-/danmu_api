@@ -16,6 +16,7 @@ import { searchBangumiData } from '../utils/bangumi-data-util.js';
 import { resolveSourceChannels, runChannelFallback, parseChannelJson, assertChannelSuccess } from '../utils/source-channels.js';
 
 const bilibiliSegmentContext = new WeakMap();
+let wbiMixinKeyTask = null;
 
 const BILIBILI_WEB_REFERER = 'https://www.bilibili.com/';
 const BILIBILI_CREATOR_ORIGIN = 'https://member.bilibili.com';
@@ -295,6 +296,13 @@ export default class BilibiliSource extends BaseSource {
       return cache.key;
     }
 
+    if (!wbiMixinKeyTask) {
+      wbiMixinKeyTask = this._fetchWbiMixinKey().finally(() => { wbiMixinKeyTask = null; });
+    }
+    return wbiMixinKeyTask;
+  }
+
+  async _fetchWbiMixinKey() {
     log("info", "[bilibili] WBI mixin key 已过期或不存在，正在获取新的...");
 
     try {
@@ -329,8 +337,7 @@ export default class BilibiliSource extends BaseSource {
         .join('')
         .substring(0, 32);
 
-      cache.key = mixinKey;
-      cache.timestamp = now;
+      BilibiliSource.WBI_MIXIN_KEY_CACHE = { key: mixinKey, timestamp: Math.floor(Date.now() / 1000) };
 
       log("info", "[bilibili] 成功获取新的 WBI mixin key");
       return mixinKey;
@@ -360,6 +367,13 @@ export default class BilibiliSource extends BaseSource {
 
     signedParams.w_rid = wRid;
     return signedParams;
+  }
+
+  async _buildWbiSegmentUrl(params) {
+    const signed = this._getWbiSignedParams(params, await this._getWbiMixinKey());
+    return `https://api.bilibili.com/x/v2/dm/wbi/web/seg.so?${Object.keys(signed)
+      .map(key => `${encodeURIComponent(key)}=${encodeURIComponent(signed[key])}`)
+      .join('&')}`;
   }
 
   /**
@@ -1597,10 +1611,9 @@ export default class BilibiliSource extends BaseSource {
     if (!ctx) {
       const urlParams = Object.fromEntries(urlObj.searchParams);
       delete urlParams.sign;
-      const requestUrl = segment.channel === 'app' && accessKey && urlParams.oid && urlParams.segment_index
-        ? this._buildAppSegmentUrl(urlParams, accessKey)
-        : segment.url.split('#')[0];
-      const response = await httpGet(requestUrl, {
+      delete urlParams.w_rid;
+      const hasSegmentParams = Boolean(urlParams.oid && urlParams.segment_index);
+      const request = (requestUrl) => httpGet(requestUrl, {
         headers: {
           "User-Agent": segment.channel === 'app' ? "Mozilla/5.0 Android" : BILIBILI_WEB_USER_AGENT,
           "Referer": BILIBILI_WEB_REFERER,
@@ -1609,21 +1622,34 @@ export default class BilibiliSource extends BaseSource {
         base64Data: true,
         retries: 1,
       });
-      return await parsePayload(response);
+      if (segment.channel === 'app' && accessKey && hasSegmentParams) {
+        return await parsePayload(await request(this._buildAppSegmentUrl(urlParams, accessKey)));
+      }
+      if (segment.channel === 'web_wbi' && hasSegmentParams) {
+        try {
+          return await parsePayload(await request(await this._buildWbiSegmentUrl(urlParams)));
+        } catch (error) {
+          log("warn", `[bilibili] web_wbi 分段失败，回退 web: ${error?.message || error}`);
+        }
+      }
+      return await parsePayload(await request(segment.url.split('#')[0]));
     }
 
-    const buildUrl = (channel) => channel === 'app'
-      ? this._buildAppSegmentUrl({
-        type: 1,
-        oid: ctx.cid,
-        ...(ctx.aid ? { pid: ctx.aid } : {}),
-        segment_index: ctx.index,
-      }, accessKey)
-      : `https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=${ctx.cid}${ctx.aid ? `&pid=${ctx.aid}` : ''}&segment_index=${ctx.index}`;
+    const segmentParams = {
+      type: 1,
+      oid: ctx.cid,
+      ...(ctx.aid ? { pid: ctx.aid } : {}),
+      segment_index: ctx.index,
+    };
+    const buildUrl = async (channel) => {
+      if (channel === 'app') return this._buildAppSegmentUrl(segmentParams, accessKey);
+      if (channel === 'web_wbi') return await this._buildWbiSegmentUrl(segmentParams);
+      return `https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=${ctx.cid}${ctx.aid ? `&pid=${ctx.aid}` : ''}&segment_index=${ctx.index}`;
+    };
 
     const fetchChannel = (channel) => async () => {
       if (channel === 'app' && !accessKey) throw new Error('缺少 BILIBILI_ACCESS_KEY');
-      const response = await httpGet(buildUrl(channel), {
+      const response = await httpGet(await buildUrl(channel), {
         headers: {
           "User-Agent": channel === 'app'
             ? "Mozilla/5.0 Android"
@@ -1638,6 +1664,7 @@ export default class BilibiliSource extends BaseSource {
     };
 
     const { result } = await runChannelFallback("bilibili", {
+      web_wbi: fetchChannel("web_wbi"),
       web: fetchChannel("web"),
       app: fetchChannel("app"),
     }, { label: `cid=${ctx.cid} index=${ctx.index}`, throwOnError: true });
