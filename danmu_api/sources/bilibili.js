@@ -1023,10 +1023,11 @@ export default class BilibiliSource extends BaseSource {
             const selfSeasonTitle = selfSeason?.season_title || anime._seasonLabelSource;
             const sibling = anime._seasonSiblings.find(item => String(item.season_id) !== selfSeasonId
               && sameTitleExceptDubVersion(item.season_title, selfSeasonTitle));
-            // 豆瓣已直接提供的配音季由其自己的条目处理，避免重复写入。
-            if (sibling && !anime._doubanSeasonIds?.has(`ss${sibling.season_id}`)) {
-              const siblingEps = await this.getEpisodes(`ss${sibling.season_id}`);
-              if (siblingEps.length > 0) {
+            if (sibling) {
+              const siblingId = `ss${sibling.season_id}`;
+              const load = async target => {
+                const siblingEps = await this.getEpisodes(siblingId);
+                if (!siblingEps.length) return;
                 const siblingLinks = siblingEps.map((ep, index) => ({
                   name: String(index + 1),
                   url: `${ep.link}?season_id=${sibling.season_id}`,
@@ -1034,15 +1035,22 @@ export default class BilibiliSource extends BaseSource {
                 }));
                 const siblingAnime = {
                   ...transformedAnime,
-                  animeId: convertToAsciiSum(`ss${sibling.season_id}`),
-                  bangumiId: `ss${sibling.season_id}`,
+                  animeId: convertToAsciiSum(siblingId),
+                  bangumiId: siblingId,
                   // 兄弟季的季名常为系列简称（「ZZZ」），标题以当前条目的去标注标题为基，再叠加该季自己的标注
                   animeTitle: `${formatDubVersionTitle(withDubVersionLabel(stripDubVersionLabel(displayTitle), sibling.season_title))}(${anime.year || 'N/A'})【${anime.type}】from bilibili`,
                   aliases: [anime.title, sibling.season_title].filter(Boolean),
                   episodeCount: siblingLinks.length,
                 };
-                tmpAnimes.push(siblingAnime);
+                target.push(siblingAnime);
                 addAnime({ ...siblingAnime, links: siblingLinks }, detailStore);
+              };
+              // 多个季可能指向同一配音季，按来源季 ID 固定补全顺序，不依赖请求耗时。
+              const pending = anime._doubanSiblings;
+              if (!pending) {
+                await load(tmpAnimes);
+              } else if (!pending.has(siblingId) || anime.mediaId < pending.get(siblingId).sourceId) {
+                pending.set(siblingId, { sourceId: anime.mediaId, load });
               }
             }
           }

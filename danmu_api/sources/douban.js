@@ -1,3 +1,4 @@
+import { runWithHttpCache } from '../utils/http-util.js';
 import BaseSource from './base.js';
 import { log } from "../utils/log-util.js";
 import { getDoubanDetail, searchDoubanTitles, searchDoubanTitlesByPublic } from "../utils/douban-util.js";
@@ -271,7 +272,7 @@ export default class DoubanSource extends BaseSource {
       }
     }));
 
-    const doubanSeasonIds = new Set(biliSeasons.keys());
+    const pendingSiblings = new Map();
     await Promise.all([...biliSeasons].map(async ([mediaId, chapters]) => {
       // 无首播信息时优先最早的有效年份，同年按标题、封面打破平局。
       const year = item => /^(19|20)\d{2}$/.test(item.year) ? Number(item.year) : Infinity;
@@ -283,12 +284,25 @@ export default class DoubanSource extends BaseSource {
         ...chapters[0], provider: 'bilibili', mediaId,
         aliases: [...new Set(chapters.map(item => item.title).filter(Boolean))],
         _doubanChapters: chapters,
-        _doubanSeasonIds: doubanSeasonIds,
+        _doubanSiblings: pendingSiblings,
       };
       try {
         await this.bilibiliSource.handleAnimes([anime], anime.title, doubanAnimes, detailStore, querySeason);
       } catch (error) {
         log("error", `[douban] Error processing ${mediaId}: ${error.message}`);
+      }
+    }));
+
+    // 豆瓣给出播放链接并不代表对应季通过了标题过滤且有分集。直接候选全部处理完后再补缺。
+    const published = new Set(doubanAnimes.filter(item => item.source === 'bilibili').map(item => item.bangumiId));
+    await Promise.all([...pendingSiblings].map(async ([mediaId, { load }]) => {
+      if (published.has(mediaId)) return;
+      try {
+        // 直接查询的空响应也会被请求内缓存复用，补查时单独使用一次新缓存。
+        if (biliSeasons.has(mediaId)) await runWithHttpCache(() => load(doubanAnimes));
+        else await load(doubanAnimes);
+      } catch (error) {
+        log("error", `[douban] Error processing sibling ${mediaId}: ${error.message}`);
       }
     }));
 
