@@ -516,3 +516,390 @@ test('tencent json 分片缺少 barrage_list 时抛出错误并回退 pb 通道'
   assert.ok(calls.some(target => target.includes('/barrage/app/segment/')), 'JSON 畸形时应尝试 PB 备用通道');
   Globals.init({});
 });
+
+test('tencent 分集接口按 chapterInfo 拉取全部子分类章节并合并', async () => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  const chapterItems = {
+    '正片': [
+      { vid: 'zp1', play_title: '第1期上：正片一' },
+      { vid: 'zp2', play_title: '第2期上：正片二' },
+      { vid: 'trailer', play_title: '抢先看：预告', is_trailer: '1' },
+    ],
+    '纯享': [
+      { vid: 'cx1', play_title: '第1期上纯享版：纯享一' },
+    ],
+    '陪看': [
+      { vid: 'pk1', play_title: '第1期陪看：陪看一' },
+    ],
+  };
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    const pageContext = JSON.parse(init.body).page_params.page_context;
+    calls.push(pageContext);
+    const match = pageContext.match(/(?:^|&)chapter_name=([^&]*)/);
+    // 初始请求（无 chapter_name）返回空分集，确保结果只来自章节路径，正片优先由 orderChapters 生效
+    const chapter = match ? decodeURIComponent(match[1]) : '';
+    const items = chapterItems[chapter] || [];
+    return mockResponse({
+      ret: 0,
+      data: {
+        module_list_datas: [{
+          module_datas: [{
+            module_params: { has_next: 'false' },
+            item_data_lists: { item_datas: items.map(p => ({ item_params: p })) },
+          }],
+        }],
+      },
+    });
+  };
+
+  const eps = await withMockFetch(fetchImpl, () => new TencentSource().getEpisodes('cid', [
+    { title: '纯享' }, { title: '正片' }, { title: '陪看' },
+  ]));
+
+  // 正片在前，其余子分类按接口原顺序追加，预告片排除
+  assert.deepEqual(eps.map(ep => ep.vid), ['zp1', 'zp2', 'cx1', 'pk1']);
+  // 请求按正片打头，其余子分类保持原顺序
+  assert.deepEqual(
+    calls.map(pc => pc.match(/(?:^|&)chapter_name=([^&]*)/)).filter(Boolean).map(m => decodeURIComponent(m[1])),
+    ['正片', '纯享', '陪看']
+  );
+});
+
+test('tencent tabs 路径补拉 chapterInfo 中 tabs 未覆盖的子分类', async () => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  const requestedChapters = [];
+  const fetchImpl = async (url, init) => {
+    const pageContext = JSON.parse(init.body).page_params.page_context;
+    const match = pageContext.match(/chapter_name=([^&]*)/);
+    const chapter = match ? decodeURIComponent(match[1]) : '';
+    if (!match) {
+      // 初始响应下发 tabs：仅含正片分页
+      return mockResponse({
+        ret: 0,
+        data: {
+          module_list_datas: [{
+            module_datas: [{
+              module_params: {
+                tabs: JSON.stringify([
+                  { page_context: 'lid=&cid=cid&page_num=0&page_size=30&id_type=1&req_type=6&req_from=web_vsite&req_from_second_type=&detail_page_type=1&year=&tab_type=4&chapter_name=%E6%AD%A3%E7%89%87&is_nocopyright=false' },
+                ]),
+              },
+            }],
+          }],
+        },
+      });
+    }
+    requestedChapters.push(chapter);
+    const items = chapter === '正片'
+      ? [{ vid: 'zp1', play_title: '第1集' }]
+      : [{ vid: 'cx1', play_title: '第1期纯享版' }];
+    return mockResponse({
+      ret: 0,
+      data: {
+        module_list_datas: [{
+          module_datas: [{
+            module_params: { has_next: 'false' },
+            item_data_lists: { item_datas: items.map(p => ({ item_params: p })) },
+          }],
+        }],
+      },
+    });
+  };
+
+  const eps = await withMockFetch(fetchImpl, () => new TencentSource().getEpisodes('cid', [
+    { title: '正片' }, { title: '纯享' },
+  ]));
+
+  assert.deepEqual(eps.map(ep => ep.vid), ['zp1', 'cx1']);
+  assert.deepEqual(requestedChapters, ['正片', '纯享'], '只请求 tabs 覆盖的正片与未覆盖的纯享，各一次');
+});
+
+test('tencent orderChapters 正片优先、分季章节按时间排序', () => {
+  const source = new TencentSource();
+  const subCategories = source.orderChapters([
+    { title: '纯享' }, { title: '正片' }, { title: '陪看' },
+  ]);
+  assert.deepEqual(subCategories.map(c => c.title), ['正片', '纯享', '陪看']);
+
+  const seasons = source.orderChapters([
+    { title: '2022夏' }, { title: '2021冬' }, { title: '2023春' },
+  ]);
+  assert.deepEqual(seasons.map(c => c.title), ['2021冬', '2022夏', '2023春']);
+
+  // 纯子分类标题含季节词但不是分季标题，保持接口原顺序
+  const namedCategories = source.orderChapters([
+    { title: '冬日陪看' }, { title: '春季纯享' },
+  ]);
+  assert.deepEqual(namedCategories.map(c => c.title), ['冬日陪看', '春季纯享']);
+});
+
+test('tencent extractChapterContexts 按 title 去重并保留首次出现顺序', () => {
+  const source = new TencentSource();
+  const chapters = source.extractChapterContexts({
+    episodeSites: [{ chapterInfo: { chapters: [{ title: '正片' }, { title: '纯享' }] } }],
+    playSites: [{ chapterInfo: { chapters: [{ title: '正片' }, { title: '纯享' }, { title: '陪看' }] } }],
+  });
+  assert.deepEqual(chapters.map(c => c.title), ['正片', '纯享', '陪看']);
+});
+
+test('tencent 重复章节只请求一次且跨分类同 vid 去重', async () => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  const requestedChapters = [];
+  const fetchImpl = async (url, init) => {
+    const pageContext = JSON.parse(init.body).page_params.page_context;
+    const match = pageContext.match(/(?:^|&)chapter_name=([^&]*)/);
+    const chapter = match ? decodeURIComponent(match[1]) : '';
+    if (!match) {
+      return mockResponse({
+        ret: 0,
+        data: {
+          module_list_datas: [{
+            module_datas: [{
+              module_params: { tabs: JSON.stringify([
+                { page_context: 'lid=&cid=cid&page_num=0&chapter_name=%E6%AD%A3%E7%89%87' },
+              ]) },
+            }],
+          }],
+        },
+      });
+    }
+    requestedChapters.push(chapter);
+    const items = chapter === '正片'
+      ? [{ vid: 'shared', play_title: '第1集' }]
+      : [{ vid: 'shared', play_title: '第1期纯享版' }, { vid: 'cx2', play_title: '第2期纯享版' }];
+    return mockResponse({
+      ret: 0,
+      data: {
+        module_list_datas: [{
+          module_datas: [{
+            module_params: { has_next: 'false' },
+            item_data_lists: { item_datas: items.map(p => ({ item_params: p })) },
+          }],
+        }],
+      },
+    });
+  };
+
+  const eps = await withMockFetch(fetchImpl, () => new TencentSource().getEpisodes('cid', [
+    { title: '正片' }, { title: '纯享' },
+  ]));
+
+  assert.deepEqual(requestedChapters, ['正片', '纯享']);
+  assert.deepEqual(eps.map(ep => ep.vid), ['shared', 'cx2']);
+});
+
+test('tencent 章节多页翻页合并，单页失败保留已拉取分集', async () => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  const fetchImpl = async (url, init) => {
+    const pageContext = JSON.parse(init.body).page_params.page_context;
+    const match = pageContext.match(/(?:^|&)chapter_name=([^&]*)/);
+    const chapter = match ? decodeURIComponent(match[1]) : '';
+    if (!match) {
+      return mockResponse({ ret: 0, data: { module_list_datas: [{ module_datas: [{ module_params: {} }] }] } });
+    }
+    const pageNum = Number(pageContext.match(/page_num=(\d+)/)[1]);
+    if (chapter === '正片') {
+      const pages = {
+        0: { has_next: true, items: [{ vid: 'zp1', play_title: '第1集' }] },
+        1: { has_next: true, items: [{ vid: 'zp2', play_title: '第2集' }] },
+      };
+      const page = pages[pageNum];
+      if (!page) throw new Error('network down');
+      return mockResponse({
+        ret: 0,
+        data: {
+          module_list_datas: [{
+            module_datas: [{
+              module_params: { has_next: page.has_next ? 'true' : 'false' },
+              item_data_lists: { item_datas: page.items.map(p => ({ item_params: p })) },
+            }],
+          }],
+        },
+      });
+    }
+    return mockResponse({
+      ret: 0,
+      data: {
+        module_list_datas: [{
+          module_datas: [{
+            module_params: { has_next: 'false' },
+            item_data_lists: { item_datas: [{ item_params: { vid: 'cx1', play_title: '第1期纯享版' } }] },
+          }],
+        }],
+      },
+    });
+  };
+
+  const eps = await withMockFetch(fetchImpl, () => new TencentSource().getEpisodes('cid', [
+    { title: '正片' }, { title: '纯享' },
+  ]));
+
+  assert.deepEqual(eps.map(ep => ep.vid), ['zp1', 'zp2', 'cx1'], '正片前两页保留，其余分类不受影响');
+});
+
+test('tencent tabs 全部失败时回退章节补拉', async () => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  const requestedChapters = [];
+  const fetchImpl = async (url, init) => {
+    const pageContext = JSON.parse(init.body).page_params.page_context;
+    const match = pageContext.match(/(?:^|&)chapter_name=([^&]*)/);
+    const chapter = match ? decodeURIComponent(match[1]) : '';
+    if (!match) {
+      return mockResponse({
+        ret: 0,
+        data: {
+          module_list_datas: [{
+            module_datas: [{
+              module_params: { tabs: JSON.stringify([
+                { page_context: 'lid=&cid=cid&page_num=0&chapter_name=%E6%AD%A3%E7%89%87' },
+              ]) },
+            }],
+          }],
+        },
+      });
+    }
+    if (chapter === '正片' && requestedChapters.length === 0) {
+      requestedChapters.push('tab-failed');
+      return mockResponse({ ret: -1, msg: 'err' });
+    }
+    requestedChapters.push(chapter);
+    return mockResponse({
+      ret: 0,
+      data: {
+        module_list_datas: [{
+          module_datas: [{
+            module_params: { has_next: 'false' },
+            item_data_lists: { item_datas: [{ item_params: { vid: 'zp1', play_title: '第1集' } }] },
+          }],
+        }],
+      },
+    });
+  };
+
+  const eps = await withMockFetch(fetchImpl, () => new TencentSource().getEpisodes('cid', [
+    { title: '正片' },
+  ]));
+
+  assert.deepEqual(eps.map(ep => ep.vid), ['zp1'], 'tabs 失败后章节补拉兜底');
+  assert.deepEqual(requestedChapters, ['tab-failed', '正片']);
+});
+
+test('tencent 章节多页翻页时畸形响应不抛错且保留已拉取分集', async () => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  const fetchImpl = async (url, init) => {
+    const pageContext = JSON.parse(init.body).page_params.page_context;
+    const match = pageContext.match(/(?:^|&)chapter_name=([^&]*)/);
+    const chapter = match ? decodeURIComponent(match[1]) : '';
+    if (!match) {
+      return mockResponse({ ret: 0, data: { module_list_datas: [{ module_datas: [{ module_params: {} }] }] } });
+    }
+    const pageNum = Number(pageContext.match(/page_num=(\d+)/)[1]);
+    if (chapter === '正片' && pageNum === 0) {
+      return mockResponse({
+        ret: 0,
+        data: {
+          module_list_datas: [{
+            module_datas: [{
+              module_params: { has_next: 'true' },
+              item_data_lists: { item_datas: [{ item_params: { vid: 'zp1', play_title: '第1集' } }] },
+            }],
+          }],
+        },
+      });
+    }
+    // 第 2 页返回畸形结构（module_datas 非数组，旧实现遍历时会抛错丢页）
+    return mockResponse({ ret: 0, data: { module_list_datas: [{ module_datas: { not: 'array' } }] } });
+  };
+
+  const eps = await withMockFetch(fetchImpl, () => new TencentSource().getEpisodes('cid', [
+    { title: '正片' },
+  ]));
+
+  assert.deepEqual(eps.map(ep => ep.vid), ['zp1'], '第一页分集保留，畸形第二页不抛出');
+});
+
+test('tencent tabs 同一章节部分 tab 失败时回退章节补拉且不重复', async () => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    const pageContext = JSON.parse(init.body).page_params.page_context;
+    const match = pageContext.match(/(?:^|&)chapter_name=([^&]*)/);
+    const chapter = match ? decodeURIComponent(match[1]) : '';
+    const pageNum = match ? Number(pageContext.match(/page_num=(\d+)/)[1]) : -1;
+    if (!match) {
+      calls.push('init');
+      return mockResponse({
+        ret: 0,
+        data: {
+          module_list_datas: [{
+            module_datas: [{
+              module_params: {
+                tabs: JSON.stringify([
+                  { page_context: 'lid=&cid=cid&page_num=0&chapter_name=%E6%AD%A3%E7%89%87' },
+                  { page_context: 'lid=&cid=cid&page_num=1&chapter_name=%E6%AD%A3%E7%89%87' },
+                ]),
+              },
+            }],
+          }],
+        },
+      });
+    }
+    calls.push(`req:${chapter}:${pageNum}`);
+    // tabs 第 1 页成功、第 2 页失败
+    if (calls.length === 2) {
+      return mockResponse({
+        ret: 0,
+        data: {
+          module_list_datas: [{
+            module_datas: [{
+              module_params: { has_next: 'false' },
+              item_data_lists: { item_datas: [{ item_params: { vid: 'zp1', play_title: '第1集' } }] },
+            }],
+          }],
+        },
+      });
+    }
+    if (calls.length === 3) {
+      return mockResponse({ ret: -1, msg: 'err' });
+    }
+    const items = chapter === '正片'
+      ? [{ vid: 'zp1', play_title: '第1集' }, { vid: 'zp2', play_title: '第2集' }]
+      : [{ vid: 'cx1', play_title: '第1期纯享版' }];
+    return mockResponse({
+      ret: 0,
+      data: {
+        module_list_datas: [{
+          module_datas: [{
+            module_params: { has_next: 'false' },
+            item_data_lists: { item_datas: items.map(p => ({ item_params: p })) },
+          }],
+        }],
+      },
+    });
+  };
+
+  const eps = await withMockFetch(fetchImpl, () => new TencentSource().getEpisodes('cid', [
+    { title: '正片' }, { title: '纯享' },
+  ]));
+
+  assert.deepEqual(eps.map(ep => ep.vid), ['zp1', 'zp2', 'cx1'], '失败的 tab 章节被补拉，已获取分集不重复');
+  assert.deepEqual(calls, ['init', 'req:正片:0', 'req:正片:1', 'req:正片:0', 'req:纯享:0']);
+});
+
+test('tencent chapterNameFromPageContext 锚定参数边界并还原加号空格', () => {
+  const source = new TencentSource();
+  assert.equal(source.chapterNameFromPageContext('lid=&chapter_name=%E6%AD%A3%E7%89%87&tab_type=4'), '正片');
+  assert.equal(source.chapterNameFromPageContext('x_chapter_name=a&chapter_name=b'), 'b');
+  assert.equal(source.chapterNameFromPageContext('chapter_name=a+b'), 'a b');
+  assert.equal(source.chapterNameFromPageContext('lid=&cid=cid'), '');
+  assert.equal(source.chapterNameFromPageContext(''), '');
+});
+
+test('tencent buildChapterPageContext 保留原始中文并转义保留字符', () => {
+  const source = new TencentSource();
+  const normal = source.buildChapterPageContext('cid', '纯享', 0);
+  assert.ok(normal.includes('chapter_name=纯享&'), '中文 chapter_name 保持原始形态');
+  const special = source.buildChapterPageContext('cid', 'A&B=C#D%E+F', 1);
+  assert.ok(special.includes('chapter_name=A%26B%3DC%23D%25E%2BF&is_nocopyright=false'));
+});
