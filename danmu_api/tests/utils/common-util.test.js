@@ -19,6 +19,7 @@ import {
   getExplicitSeasonNumber, titleMatches, titleMatchesPrepared, prepareTitleQuery, extractEpisodeNumberFromTitle, extractAnimeInfo,
   extractEpisodeTitle, extractAnimeTitle, printFirst200Chars, normalizeTitleForMatch, titleDecisionMeta,
   extractDubVersionLabel, withDubVersionLabel, LANGUAGE_VERSION_REGEX, stripDubVersionLabel, formatDubVersionTitle, getDubVersionLabel,
+  extractQueryYear, stripQueryYear, currentQueryYearCap,
 } from '../../utils/common-util.js';
 
 test('season extraction recognizes season markers', () => {
@@ -260,6 +261,19 @@ test('common-util titleMatches 查询年份与候选年份不一致时拒绝', (
   assert.strictEqual(titleMatches('某剧 第二季', '某剧(2026)第二季'), true);
   assert.strictEqual(titleMatches('某剧(2025)第二季', '某剧(2026)第二季'), true);
   assert.strictEqual(titleMatches('某剧 第二季', '某剧 2026 第二季'), true, '非末尾空格年份保留兜底匹配');
+  // 非末尾年份兜底同样受动态上限约束，作品名中的远期数字不被剥离
+  assert.strictEqual(prepareTitleQuery('赛博朋克 2077 第二季').titleHasYearQuery, false, '远期数字不生成兜底年份');
+  assert.strictEqual(prepareTitleQuery('赛博朋克 2077 第二季').yearQ, '');
+  assert.strictEqual(prepareTitleQuery('某剧 2026 第二季').yearQ, normalizeTitleForMatch('某剧 第二季').toLowerCase());
+  assert.strictEqual(titleMatches('赛博朋克 第二季(2022)【TV】from tencent', '赛博朋克 2077 第二季'), false, '作品名数字不参与兜底剥离');
+  assert.strictEqual(titleMatches('赛博朋克 2077 第二季', '赛博朋克 2077 第二季'), true);
+  // 动态上限边界：当前年份 +2 被识别，+3 不被识别
+  const cap = currentQueryYearCap();
+  assert.strictEqual(cap, new Date().getFullYear() + 2);
+  assert.strictEqual(extractQueryYear(`某剧 ${cap}`), cap, '上限年份被识别');
+  assert.strictEqual(stripQueryYear(`某剧 ${cap}`), '某剧');
+  assert.strictEqual(extractQueryYear(`某剧 ${cap + 1}`), null, '超过上限的年份不被识别');
+  assert.strictEqual(stripQueryYear(`某剧 ${cap + 1}`), `某剧 ${cap + 1}`, '超过上限的年份不被剥离');
   // 严格模式同样按年份过滤，并保留未标年份候选
   Globals.init({ ...quietEnv, STRICT_TITLE_MATCH: 'true' });
   assert.strictEqual(titleMatches('某剧(2026)【TV】from tencent', '某剧(2026)'), true);

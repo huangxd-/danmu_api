@@ -1044,10 +1044,10 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
       const relevant = queryEpisode === null ? links : (groupEpisodeAlternatives(links).find(group => group.number === queryEpisode)?.indices || []).map(index => links[index]);
       return relevant.map(link => extractEpisodeTitle(link.title || ''));
     }, targetPlatform || preference?.platform).filter(anime => queryYear == null || matchesQueryYear(anime, candidateSeasonOf(anime)));
-    // 查询词带年份时同年候选优先于未标年份候选，避免自动匹配选中未标年份的异年版本
+    // 查询词带年份时仅把未标年份候选降级，同年与续季晚于查询年份的候选保持原有季号/偏好顺序
     if (queryYear == null) return scored;
-    return [...scored.filter(anime => candidateYearOf(anime?.animeTitle || '') === queryYear),
-      ...scored.filter(anime => candidateYearOf(anime?.animeTitle || '') !== queryYear)];
+    return [...scored.filter(anime => candidateYearOf(anime?.animeTitle || '') !== null),
+      ...scored.filter(anime => candidateYearOf(anime?.animeTitle || '') === null)];
   };
 
   const legacyCacheResponse = (key, cached, details) => {

@@ -117,7 +117,7 @@ export function extractQueryYear(text) {
   const match = matchQueryYearToken(text);
   if (!match) return null;
   // 剥离后为空说明搜索词本身就是纯年份标题（如 1917），不能当作年份过滤条件
-  if (!stripQueryYear(text)) return null;
+  if (!match.raw.slice(0, match.index).replace(/[\s._-]+$/, '').trim()) return null;
   return match.year;
 }
 
@@ -125,6 +125,21 @@ export function stripQueryYear(text) {
   const match = matchQueryYearToken(text);
   const stripped = match ? match.raw.slice(0, match.index) : String(text ?? '');
   return stripped.replace(/[\s._-]+$/, '').trim();
+}
+
+// 任意位置的年份（非末尾兜底用）：只剥离不超过动态上限的年份，避免「赛博朋克 2077 第二季」中的作品名数字被误删
+const ANYWHERE_QUERY_YEAR_PATTERN = new RegExp(String.raw`[\(\（]\s*((?:19|20)\d{2})\s*[\)\）]|(?:^|[\s._-])((?:19|20)\d{2})(?!\d)`, 'g');
+
+export function stripAnywhereQueryYear(text) {
+  const raw = String(text ?? '');
+  const cap = currentQueryYearCap();
+  const stripped = raw.replace(ANYWHERE_QUERY_YEAR_PATTERN, (token, bracketYear, separatorYear) => {
+    const year = Number(bracketYear || separatorYear);
+    if (year > cap) return token;
+    // 保留年份前的分隔符会被后续 trim 统一清理，这里直接移除整个年份标记
+    return '';
+  }).replace(/\s+/g, ' ').trim();
+  return stripped;
 }
 
 // 查询年份与候选年份一致性：候选无年份无法排除时保留；续季（season > 1）候选年份通常晚于首播/查询年份，允许 >= 查询年份
@@ -586,7 +601,8 @@ export function prepareTitleQuery(query, parsedSeason = null, forceNonStrict = f
       if (yearQ) qList = [...new Set([...qList, yearQ])];
     } else {
       // 年份不在末尾（如「某剧(2026)第二季」「某剧 2026 第二季」）时不做年份过滤，但保留旧兜底：剥离任意位置年份用于匹配
-      const anywhereStripped = queryText.replace(/[\(\（]\s*(?:19|20)\d{2}\s*[\)\）]|\b(?:19|20)\d{2}\b/g, '').trim();
+      // 兜底剥离与末尾年份共用动态上限，作品名中的远期数字（如「赛博朋克 2077 第二季」）不被剥离
+      const anywhereStripped = stripAnywhereQueryYear(queryText);
       if (anywhereStripped && anywhereStripped !== queryText) {
         titleHasYearQuery = true;
         const cleanYear = tagFilter ? anywhereStripped.replace(tagFilter, '').trim() : anywhereStripped;

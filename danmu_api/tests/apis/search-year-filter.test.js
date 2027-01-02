@@ -80,6 +80,8 @@ test('搜索词年份剥离后检索并按候选年份过滤', async suite => {
   assert.ok(season2Result.includes(960007), '续季晚于查询年份的候选保留');
   assert.ok(!season2Result.includes(960001), '早于查询年份的候选过滤');
   assert.ok(!season2Result.includes(960012), '续季早于查询年份的候选过滤');
+  // 续季晚于查询年份的候选不被降级到未标年份组，保持原有季号顺序；未标年份仍排在最后
+  assert.deepEqual(await run('碧蓝之海 2026', [season2, current, undated], { season: 2 }), [960007, 960002, 960003]);
   // 全角括号候选年份同样识别
   assert.deepEqual(await run('碧蓝之海 2026', [candidate('碧蓝之海（2018）【TV】from tencent', 960008), current]), [960002]);
 
