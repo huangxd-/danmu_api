@@ -19,6 +19,7 @@ import {
   getExplicitSeasonNumber, titleMatches, titleMatchesPrepared, prepareTitleQuery, extractEpisodeNumberFromTitle, extractAnimeInfo,
   extractEpisodeTitle, extractAnimeTitle, printFirst200Chars, normalizeTitleForMatch, titleDecisionMeta,
   extractDubVersionLabel, withDubVersionLabel, LANGUAGE_VERSION_REGEX, stripDubVersionLabel, formatDubVersionTitle, getDubVersionLabel,
+  extractQueryYear, stripQueryYear, currentQueryYearCap,
 } from '../../utils/common-util.js';
 
 test('season extraction recognizes season markers', () => {
@@ -227,6 +228,57 @@ test('common-util titleMatches 宽松模式按归一化包含匹配，严格模�
   assert.strictEqual(titleMatches('无职转生 第二季', '无职转生'), true, '严格模式仍允许季号后缀');
   assert.strictEqual(titleMatches('某某无职转生', '无职转生', null, true), true,
     'forceNonStrict 为 true 时跳过严格模式（用于偏好记录等场景）');
+});
+
+test('common-util titleMatches 查询年份与候选年份不一致时拒绝', () => {
+  Globals.init({ ...quietEnv, STRICT_TITLE_MATCH: 'false' });
+  for (const query of ['某剧 2026', '某剧(2026)', '某剧（2026）']) {
+    assert.strictEqual(titleMatches('某剧(2026)【TV】from tencent', query), true, `${query} 命中同年候选`);
+    assert.strictEqual(titleMatches('某剧(2025)【TV】from tencent', query), false, `${query} 拒绝异年候选`);
+    assert.strictEqual(titleMatches('某剧【TV】from tencent', query), true, `${query} 保留无年份候选`);
+  }
+  // 括号标题与分隔符年份写法都能识别
+  assert.strictEqual(titleMatches('某剧(2026)【TV】from tencent', '某剧.2026'), true, '分隔符年份命中同年候选');
+  assert.strictEqual(titleMatches('某剧(2025)【TV】from tencent', '某剧.2026'), false, '分隔符年份拒绝异年候选');
+  // 数字标题不识别为年份，不发生误过滤
+  assert.strictEqual(titleMatches('2077(2020)【TV】from tencent', '2077'), true);
+  assert.strictEqual(titleMatches('测试剧2020(2024)【TV】from tencent', '测试剧2020'), true, '标题正文中的数字年份不被剥离');
+  // 分隔符数字作品名（赛博朋克 2077 等）不得当成年份剥离，避免异年候选被误过滤
+  assert.strictEqual(titleMatches('赛博朋克 2077(2022)【TV】from tencent', '赛博朋克 2077'), true);
+  assert.strictEqual(titleMatches('赛博朋克：边缘行者(2022)【TV】from tencent', '赛博朋克 2077'), false, '作品名数字不触发年份过滤');
+  assert.strictEqual(titleMatches('银翼杀手 2049(2017)【电影】from tencent', '银翼杀手 2049'), true);
+  assert.strictEqual(titleMatches('攻壳机动队 SAC_2045(2022)【TV】from tencent', '攻壳机动队 2045'), true);
+  // 范围内纯年份作品名（1917/1923）不得被当作年份过滤条件
+  assert.strictEqual(titleMatches('1917(2019)【电影】from tencent', '1917'), true);
+  assert.strictEqual(titleMatches('1923(2022)【TV】from tencent', '1923'), true);
+  // 续季（parsedSeason > 1）允许候选年份晚于查询年份
+  assert.strictEqual(titleMatches('某剧 第二季(2027)【TV】from tencent', '某剧 2026', 2), true);
+  assert.strictEqual(titleMatches('某剧 第二季(2025)【TV】from tencent', '某剧 2026', 2), false);
+  assert.strictEqual(titleMatches('某剧(2027)【TV】from tencent', '某剧 2026', 1), false);
+  // 全角括号候选年份同样识别
+  assert.strictEqual(titleMatches('某剧（2025）【TV】from tencent', '某剧 2026'), false);
+  // 年份不在末尾时保留旧兜底，不作硬过滤（括号年份与空格年份写法均可剥离）
+  assert.strictEqual(titleMatches('某剧 第二季', '某剧(2026)第二季'), true);
+  assert.strictEqual(titleMatches('某剧(2025)第二季', '某剧(2026)第二季'), true);
+  assert.strictEqual(titleMatches('某剧 第二季', '某剧 2026 第二季'), true, '非末尾空格年份保留兜底匹配');
+  // 非末尾年份兜底同样受动态上限约束，作品名中的远期数字不被剥离
+  assert.strictEqual(prepareTitleQuery('赛博朋克 2077 第二季').titleHasYearQuery, false, '远期数字不生成兜底年份');
+  assert.strictEqual(prepareTitleQuery('赛博朋克 2077 第二季').yearQ, '');
+  assert.strictEqual(prepareTitleQuery('某剧 2026 第二季').yearQ, normalizeTitleForMatch('某剧 第二季').toLowerCase());
+  assert.strictEqual(titleMatches('赛博朋克 第二季(2022)【TV】from tencent', '赛博朋克 2077 第二季'), false, '作品名数字不参与兜底剥离');
+  assert.strictEqual(titleMatches('赛博朋克 2077 第二季', '赛博朋克 2077 第二季'), true);
+  // 动态上限边界：当前年份 +2 被识别，+3 不被识别
+  const cap = currentQueryYearCap();
+  assert.strictEqual(cap, new Date().getFullYear() + 2);
+  assert.strictEqual(extractQueryYear(`某剧 ${cap}`), cap, '上限年份被识别');
+  assert.strictEqual(stripQueryYear(`某剧 ${cap}`), '某剧');
+  assert.strictEqual(extractQueryYear(`某剧 ${cap + 1}`), null, '超过上限的年份不被识别');
+  assert.strictEqual(stripQueryYear(`某剧 ${cap + 1}`), `某剧 ${cap + 1}`, '超过上限的年份不被剥离');
+  // 严格模式同样按年份过滤，并保留未标年份候选
+  Globals.init({ ...quietEnv, STRICT_TITLE_MATCH: 'true' });
+  assert.strictEqual(titleMatches('某剧(2026)【TV】from tencent', '某剧(2026)'), true);
+  assert.strictEqual(titleMatches('某剧(2025)【TV】from tencent', '某剧(2026)'), false);
+  assert.strictEqual(titleMatches('某剧【TV】from tencent', '某剧(2026)'), true);
 });
 
 test('common-util sanitizeSearchKeyword 去掉零宽字符并 trim，保留合法标点', () => {
