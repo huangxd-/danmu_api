@@ -60,11 +60,19 @@ test('搜索词年份剥离后检索并按候选年份过滤', async suite => {
   // 数字标题不被误认作年份
   assert.deepEqual(await run('2077', [candidate('2077(2020)【TV】from tencent', 960004)]), [960004]);
   assert.deepEqual(searchCalls, ['2077']);
+  // 分隔符数字作品名（赛博朋克 2077 等）不被误剥离为年份，异年候选也不会被过滤
+  const cyberpunk = candidate('赛博朋克：边缘行者(2022)【TV】from tencent', 960013);
+  assert.deepEqual(await run('赛博朋克 2077', [cyberpunk]), [960013]);
+  assert.deepEqual(searchCalls, ['赛博朋克 2077']);
+  assert.deepEqual(await run('银翼杀手 2049', [candidate('银翼杀手 2049(2017)【电影】from tencent', 960014)]), [960014]);
+  assert.deepEqual(searchCalls, ['银翼杀手 2049']);
   // 范围内纯年份作品名（1917/1923）不能当成年份过滤条件
   assert.deepEqual(await run('1917', [candidate('1917(2019)【电影】from tencent', 960005)]), [960005]);
   assert.deepEqual(searchCalls, ['1917']);
   assert.deepEqual(await run('1923', [candidate('1923(2022)【TV】from tencent', 960006)]), [960006]);
   assert.deepEqual(searchCalls, ['1923']);
+  // 同年候选排在未标年份候选之前，避免自动匹配优先选中未标年份的异年版本
+  assert.deepEqual(await run('碧蓝之海 2026', [undated, current]), [960002, 960003]);
   // 续季搜索：首播年份关键词不误杀年份晚于查询年份的续季候选，早于查询年份的仍过滤
   const season2 = candidate('碧蓝之海 第二季(2027)【TV】from tencent', 960007);
   const season2Old = candidate('碧蓝之海 第二季(2018)【TV】from tencent', 960012);
@@ -86,4 +94,11 @@ test('搜索词年份剥离后检索并按候选年份过滤', async suite => {
   assert.ok(cachedSeason2, '扩展季缓存已写入');
   assert.ok(!cachedSeason2.results.some(anime => anime.animeId === 960009), '异年候选不写入扩展季缓存');
   assert.ok(cachedSeason2.results.some(anime => anime.animeId === 960010), '同年候写入扩展季缓存');
+
+  // 扩展季续季放宽：查询季号仍为首播季(s=1)，扩展季 s=2 的候选标下一年份应按扩展季规则保留
+  const s2NextYear = candidate('碧蓝之海 第二季(2027)【TV】from tencent', 960015);
+  const expandedNext = await run('碧蓝之海 2026', [shortCurrent, s2NextYear], { season: 1, episode: 3 });
+  assert.ok(expandedNext.includes(960015), '扩展季下一年份续季候选返回');
+  const cachedNext = Globals.searchCache.get('碧蓝之海 2026_S2');
+  assert.ok(cachedNext?.results.some(anime => anime.animeId === 960015), '扩展季下一年份续季候选写入季缓存');
 });

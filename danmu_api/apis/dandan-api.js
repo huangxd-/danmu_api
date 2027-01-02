@@ -41,7 +41,7 @@ import { ensureRemoteAutoMatchMapping, getEffectiveAutoMatchMappingRules } from 
 import { 
   extractEpisodeTitle, stripEpisodePlatform, convertChineseNumber, parseFileName, createDynamicPlatformOrder, normalizeTitleForMatch,
   extractYear, titleMatches, extractAnimeInfo, extractEpisodeNumberFromTitle, extractSeasonNumberFromAnimeTitle, extractSeasonZeroBaseTitle, extractAnimeTitle, formatDubVersionTitle,
-  extractQueryYear, stripQueryYear, matchesQueryYear as matchesTitleQueryYear
+  extractQueryYear, stripQueryYear, candidateYearOf, matchesQueryYear as matchesTitleQueryYear
 } from "../utils/common-util.js";
 import { getTMDBChineseTitle, getTmdbSeasonBoundaries, resolveRecoveryContext, inspectRecoveryCandidate, isProvenWrongEpisode } from "../utils/tmdb-util.js";
 import { applyMergeLogic, mergeDanmakuList, MERGE_DELIMITER, alignSourceTimelines, sanitizeUrl } from "../utils/merge-util.js";
@@ -970,7 +970,9 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
   if (queryYear && searchTitle !== queryTitle) {
     log("info", `[system] [searchAnime] Search keyword year ${queryYear} stripped: ${queryTitle} -> ${searchTitle}`);
   }
-  const matchesQueryYear = anime => matchesTitleQueryYear(anime?.animeTitle || '', queryYear, querySeason);
+  const matchesQueryYear = (anime, season = querySeason) => matchesTitleQueryYear(anime?.animeTitle || '', queryYear, season);
+  // 响应二次过滤按候选自身标题季号判定续季规则（扩展季候选用扩展季而非查询季）
+  const candidateSeasonOf = anime => extractSeasonNumberFromAnimeTitle(anime?.animeTitle || '').season ?? querySeason;
 
   const requestAnimeDetailsMap = detailStore instanceof Map ? detailStore : new Map();
   const cacheKey = querySeason !== null ? `${queryTitle}_S${querySeason}` : queryTitle;
@@ -1036,11 +1038,17 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
     },
   });
   const resolveSearchAnimeDetail = anime => resolveAnimeDetailForSearch(anime, requestAnimeDetailsMap);
-  const ordered = animes => orderSearchResults(animes, preference, anime => {
-    const links = resolveSearchAnimeDetail(anime)?.links || [];
-    const relevant = queryEpisode === null ? links : (groupEpisodeAlternatives(links).find(group => group.number === queryEpisode)?.indices || []).map(index => links[index]);
-    return relevant.map(link => extractEpisodeTitle(link.title || ''));
-  }, targetPlatform || preference?.platform).filter(anime => queryYear == null || matchesQueryYear(anime));
+  const ordered = animes => {
+    const scored = orderSearchResults(animes, preference, anime => {
+      const links = resolveSearchAnimeDetail(anime)?.links || [];
+      const relevant = queryEpisode === null ? links : (groupEpisodeAlternatives(links).find(group => group.number === queryEpisode)?.indices || []).map(index => links[index]);
+      return relevant.map(link => extractEpisodeTitle(link.title || ''));
+    }, targetPlatform || preference?.platform).filter(anime => queryYear == null || matchesQueryYear(anime, candidateSeasonOf(anime)));
+    // 查询词带年份时同年候选优先于未标年份候选，避免自动匹配选中未标年份的异年版本
+    if (queryYear == null) return scored;
+    return [...scored.filter(anime => candidateYearOf(anime?.animeTitle || '') === queryYear),
+      ...scored.filter(anime => candidateYearOf(anime?.animeTitle || '') !== queryYear)];
+  };
 
   const legacyCacheResponse = (key, cached, details) => {
     for (const [id, value] of details) requestAnimeDetailsMap.set(id, value);
@@ -1408,7 +1416,7 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
 
       // 合并动漫结果列表（使用 Set 确保 O(1) 检索，优先源先入为主）
       for (const anime of isolatedAnimes) {
-        if (queryYear != null && !matchesQueryYear(anime)) continue;
+        if (queryYear != null && !matchesQueryYear(anime, candidateSeasonOf(anime))) continue;
         if (!existingAnimeIds.has(anime.animeId)) {
           curAnimes.push(anime);
           existingAnimeIds.add(anime.animeId);
@@ -1549,7 +1557,7 @@ async function searchAnimeBody(url, preferAnimeId, preferSource, detailStore, ta
             for (let s = expansionStart; s <= expansionEnd; s++) {
               const seasonAnimes = [];
               await executeSourceHandlers({ [source]: resultData[source] }, searchTitle, seasonAnimes, requestAnimeDetailsMap, s, preferAnimeId, preferSource);
-              const keptAnimes = queryYear != null ? seasonAnimes.filter(matchesQueryYear) : seasonAnimes;
+              const keptAnimes = queryYear != null ? seasonAnimes.filter(anime => matchesQueryYear(anime, s)) : seasonAnimes;
               if (keptAnimes.length > 0) {
                 storeSearchResults(s, keptAnimes.map(({ links, ...pureAnime }) => pureAnime));
               }
