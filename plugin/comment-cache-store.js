@@ -1,8 +1,8 @@
-// 插件共用层（Loon/Shadowrocket）comment-cache-store：构建时替换 danmu_api/utils/comment-cache-store.js。
+// 插件共用层（Loon/Shadowrocket/Quantumult X）comment-cache-store：构建时替换 danmu_api/utils/comment-cache-store.js。
 // 二级弹幕缓存落 $persistentStore 临时存储（storage.js ephemeral，
 // 总 1.5M 字符 / 40 条上限、按旧淘汰）；无 gzip，单条超 700K 字符不缓存，
 // 大弹幕结果宁可每次现抓也不挤爆存储（与 danmu-lite 同一取舍）。
-import { PLATFORM, PLATFORM_NAME, IS_SHADOWROCKET } from './platform.js';
+import { PLATFORM, IS_QUANTUMULTX, IS_SHADOWROCKET } from './platform.js';
 import { globals } from '../danmu_api/configs/globals.js';
 import { log } from '../danmu_api/utils/log-util.js';
 import {
@@ -21,11 +21,12 @@ function hashKey(text) {
 }
 
 function isEnabled() {
-  // Shadowrocket 不落 L2 弹幕缓存：全量 comments 的 JSON.stringify 本身
-  // 就是内存峰值（单条超 700K 字符最终还写不进去，纯白占峰值），恢复时
-  // 解析旧缓存又抬高每次请求的基线。L1 内存缓存与快照（本就不含
-  // comment 缓存）不受影响；Loon 行为不变。
-  if (IS_SHADOWROCKET) return false;
+  // Shadowrocket/Quantumult X 不落 L2 弹幕缓存：全量 comments 的
+  // JSON.stringify 本身就是内存峰值（单条超 700K 字符最终还写不进去，
+  // 纯白占峰值；QX 还要过 $prefs 单 key），恢复时解析旧缓存又抬高
+  // 每次请求的基线。L1 内存缓存与快照（本就不含 comment 缓存）
+  // 不受影响；Loon 行为不变。
+  if (IS_SHADOWROCKET || IS_QUANTUMULTX) return false;
   return globals.commentCachePersist !== false;
 }
 
@@ -68,7 +69,7 @@ function writePayload(key, payload, ttl) {
 }
 
 export async function readPersistedCommentCacheState(cacheKey, { allowStale = false } = {}) {
-  if (IS_SHADOWROCKET) clearLegacyPersistedOnce();
+  if (IS_SHADOWROCKET || IS_QUANTUMULTX) clearLegacyPersistedOnce();
   const epoch = getCommentCacheEpoch();
   if (!isEnabled() || !cacheKey || ttlSeconds() <= 0) return null;
   const hit = readPayload(COMMENT_PREFIX + hashKey(cacheKey));
@@ -82,7 +83,7 @@ export async function readPersistedCommentCacheState(cacheKey, { allowStale = fa
 }
 
 export async function writePersistedCommentCache(cacheKey, comments, { expectedEpoch = getCommentCacheEpoch() } = {}) {
-  if (IS_SHADOWROCKET) clearLegacyPersistedOnce();
+  if (IS_SHADOWROCKET || IS_QUANTUMULTX) clearLegacyPersistedOnce();
   if (!isEnabled() || !cacheKey || !Array.isArray(comments) || comments.length === 0) return false;
   if (expectedEpoch !== getCommentCacheEpoch()) return false;
   return writePayload(

@@ -517,14 +517,18 @@ test('tencent json 分片缺少 barrage_list 时抛出错误并回退 pb 通道'
   Globals.init({});
 });
 
-test('tencent 边下边采样配额仅 shadowrocket 且 DANMU_LIMIT>0 时生效', () => {
+test('tencent 边下边采样配额仅 shadowrocket/quantumultx 且 DANMU_LIMIT>0 时生效', () => {
   // 90 段、上限 3 千条：配额 = ceil(3000*1.5/90) = 50/段，累积约 4500
   assert.strictEqual(tencentSegmentSampleQuota(90, 3, 'shadowrocket'), 50);
   assert.strictEqual(tencentSegmentSampleQuota(12, 3, 'shadowrocket'), 375);
+  assert.strictEqual(tencentSegmentSampleQuota(90, 3, 'quantumultx'), 50, 'QX 同样边下边采样');
+  assert.strictEqual(tencentSegmentSampleQuota(12, 3, 'QuantumultX'), 375, '平台名大小写不敏感');
   assert.strictEqual(tencentSegmentSampleQuota(90, 0, 'shadowrocket'), 0, 'DANMU_LIMIT=0 不采样');
+  assert.strictEqual(tencentSegmentSampleQuota(90, 0, 'quantumultx'), 0, 'QX DANMU_LIMIT=0 不采样');
   assert.strictEqual(tencentSegmentSampleQuota(90, 3, 'loon'), 0, 'Loon 不采样');
   assert.strictEqual(tencentSegmentSampleQuota(90, 3, 'node'), 0, '服务端不采样');
   assert.strictEqual(tencentSegmentSampleQuota(90, undefined, 'shadowrocket'), 0);
+  assert.strictEqual(tencentSegmentSampleQuota(90, undefined, 'quantumultx'), 0);
 });
 
 test('tencent 分段等间隔采样保留时序覆盖', () => {

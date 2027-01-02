@@ -1,5 +1,5 @@
-/* danmu_api Shadowrocket JSC polyfill（构建时作为 banner 注入 bundle 头部）
- * Shadowrocket JSC 宿主全局未真机探针验证：这里只在缺失时注入
+/* danmu_api Shadowrocket/Quantumult X JSC polyfill（构建时作为 banner 注入 bundle 头部）
+ * Shadowrocket/Quantumult X JSC 宿主全局未真机探针验证：这里只在缺失时注入
  * URL/URLSearchParams/TextEncoder/TextDecoder/Headers/Response/Request/
  * Blob/File/FormData/Buffer/AbortController/structuredClone/queueMicrotask/
  * btoa/atob/crypto 与成对的 clearTimeout/clearInterval，原生存在不覆盖。

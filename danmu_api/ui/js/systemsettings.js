@@ -440,7 +440,7 @@ function confirmDeploySystem() {
                 const deployPlatform = config.envs.deployPlatform || 'node';
                 addLog(\`检测到部署平台: \${deployPlatform}\`, 'info');
 
-                if (['node', 'loon', 'shadowrocket'].includes(deployPlatform.toLowerCase())) {
+                if (['node', 'loon', 'shadowrocket', 'quantumultx'].includes(deployPlatform.toLowerCase())) {
                     // Node / Loon 部署不需要重新部署（配置已即时生效）
                     setTimeout(() => {
                         hideLoading();
@@ -680,7 +680,7 @@ async function checkDeployPlatformConfig() {
         
         // node / loon 均为本地持久化（loon 落 $persistentStore 即时生效），
         // 不走云部署平台 API，只需要检查ADMIN_TOKEN
-        if (['node', 'loon', 'shadowrocket'].includes(deployPlatform.toLowerCase())) {
+        if (['node', 'loon', 'shadowrocket', 'quantumultx'].includes(deployPlatform.toLowerCase())) {
             return { success: true, message: deployPlatform + '部署平台，仅需配置ADMIN_TOKEN' };
         }
         

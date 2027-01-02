@@ -1,4 +1,4 @@
-// 插件共用层（Loon/Shadowrocket）http-util：构建时替换 danmu_api/utils/http-util.js。
+// 插件共用层（Loon/Shadowrocket/Quantumult X）http-util：构建时替换 danmu_api/utils/http-util.js。
 // worker/各源实际 import 的导出与原实现同名同义，底层改走宿主 $httpClient；
 // 仅服务端代理/测试用的导出（重定向常量、createPinnedLookup 等）不保留。
 //
@@ -23,7 +23,7 @@ export { toLogSourceName, jsonResponse, xmlResponse, binResponse, buildQueryStri
 export { isHttpUrl, isPublicHttpUrl } from '../danmu_api/utils/http-shared-ssrf.js';
 
 import { AsyncLocalStorage } from './stubs.js';
-import { PLATFORM, PLATFORM_NAME, IS_SHADOWROCKET } from './platform.js';
+import { PLATFORM, PLATFORM_NAME, IS_QUANTUMULTX, IS_SHADOWROCKET } from './platform.js';
 import { capTimeoutToBudget, budgetRemainingMs, sanitizeUrlForLog } from './budget.js';
 export { AsyncLocalStorage };
 
@@ -77,7 +77,7 @@ export async function resolvePublicHttpTarget(rawUrl, role = 'URL', options = {}
   };
 }
 
-// ---------- $httpClient 桥 ----------
+// ---------- $httpClient / $task.fetch 桥 ----------
 function httpClient() {
   const client = globalThis.$httpClient;
   if (!client) throw new Error(`$httpClient unavailable (not running inside ${PLATFORM_NAME})`);
@@ -89,6 +89,10 @@ function toBytes(data) {
   if (data instanceof Uint8Array) return data;
   if (data instanceof ArrayBuffer) return new Uint8Array(data);
   if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  // 跨 realm ArrayBuffer（宿主/mock 另一 JS 上下文创建）instanceof 会失败，
+  // 按形状识别：QX $task.fetch 的 bodyBytes 即 ArrayBuffer
+  if (data && typeof data === 'object' && typeof data.byteLength === 'number'
+    && typeof data.slice === 'function') return new Uint8Array(data);
   if (typeof data === 'string') {
     // 宿主若已按 UTF-8 解码（含 >255 字符），按 UTF-8 还原，避免 latin1 截断中文；
     // 纯 latin1 字节串走下面逐字节路径（binary-mode 语义，Shadowrocket 未真机验证）
@@ -189,8 +193,10 @@ function applyCookieJar(url, headers) {
 
 // 并发不限流：与 Loon 一致。Shadowrocket 引擎写死 webview 后内存不挤
 // NE 上限，真机大弹幕集验证可用，故放开此前 32 的排队上限换分片速度。
+// Quantumult X 同样不限流先测真实峰值（限流会掩盖内存结论）。
 
-// 单次 $httpClient 调用。返回 { status, headers(小写键), data(原始) }。
+// 单次宿主 HTTP 调用（Loon/Shadowrocket $httpClient，QX $task.fetch）。
+// 返回 { status, headers(小写键), data(原始) }。
 function rawRequest(method, url, { headers, body, timeout, binary, allowRedirects, signal } = {}) {
   url = encodeRequestUrl(url);
   headers = applyCookieJar(url, headers);
@@ -201,27 +207,55 @@ function rawRequest(method, url, { headers, body, timeout, binary, allowRedirect
       reject(error);
       return;
     }
-    const client = httpClient();
-    let fn = client[method.toLowerCase()];
-    const methodFallback = typeof fn !== 'function';
-    if (methodFallback) fn = client.post || client.get;
-    if (typeof fn !== 'function') {
-      reject(new Error(`$httpClient.${method.toLowerCase()} unavailable in this ${PLATFORM_NAME} version`));
-      return;
+    let client = null;
+    let fn = null;
+    let options;
+    if (IS_QUANTUMULTX) {
+      // QX $task.fetch（官方 sample-task.js 确认）：{url, method, headers,
+      // body, opts:{redirection, 'auto-cookie'}}，Promise 回
+      // {statusCode, headers, body, bodyBytes}，失败 reason.error。
+      // 无 timeout 参数（宿主默认 10 秒），靠下方 race 计时放弃等待，
+      // 底层请求无法取消；body 只支持文本，字节体转 latin1 字符串。
+      // auto-cookie 关：cookie 由本层 jar 统一管理，避免宿主罐与显式
+      // Cookie 头打架（旧版 QX 忽略该字段、恒开自动罐，未真机验证）。
+      options = {
+        url,
+        method,
+        // QX headers 值须为字符串，数字等统一转字符串、空值丢弃
+        headers: Object.fromEntries(Object.entries(headers || {})
+          .filter(([, value]) => value !== undefined && value !== null)
+          .map(([key, value]) => [key, String(value)])),
+        opts: { redirection: allowRedirects !== false, 'auto-cookie': false },
+      };
+      if (body !== undefined && body !== null) {
+        options.body = (body instanceof Uint8Array || body instanceof ArrayBuffer || ArrayBuffer.isView(body)
+          || (body && typeof body === 'object' && typeof body.byteLength === 'number'))
+          ? Array.from(toBytes(body), byte => String.fromCharCode(byte)).join('')
+          : body;
+      }
+    } else {
+      client = httpClient();
+      fn = client[method.toLowerCase()];
+      const methodFallback = typeof fn !== 'function';
+      if (methodFallback) fn = client.post || client.get;
+      if (typeof fn !== 'function') {
+        reject(new Error(`$httpClient.${method.toLowerCase()} unavailable in this ${PLATFORM_NAME} version`));
+        return;
+      }
+      // timeout 单位：Loon 为毫秒（真机验证）；Shadowrocket 按 Surge 惯例为秒
+      // （未真机验证，本地 race 计时仍按毫秒双保险，宿主单位若不同只影响宿主侧截止）
+      const hostTimeout = IS_SHADOWROCKET && timeout > 0 ? Math.max(1, Math.ceil(timeout / 1000)) : timeout;
+      options = { url, headers: headers || {}, timeout: hostTimeout };
+      if (methodFallback) options.method = method;
+      if (body !== undefined && body !== null) {
+        // Shadowrocket body 形状未验证：字节体转 latin1 字符串，文本原样
+        options.body = IS_SHADOWROCKET && (body instanceof Uint8Array || body instanceof ArrayBuffer)
+          ? Array.from(toBytes(body), byte => String.fromCharCode(byte)).join('')
+          : body;
+      }
+      if (binary) options['binary-mode'] = true;
+      if (allowRedirects === false) options['auto-redirect'] = false;
     }
-    // timeout 单位：Loon 为毫秒（真机验证）；Shadowrocket 按 Surge 惯例为秒
-    // （未真机验证，本地 race 计时仍按毫秒双保险，宿主单位若不同只影响宿主侧截止）
-    const hostTimeout = IS_SHADOWROCKET && timeout > 0 ? Math.max(1, Math.ceil(timeout / 1000)) : timeout;
-    const options = { url, headers: headers || {}, timeout: hostTimeout };
-    if (methodFallback) options.method = method;
-    if (body !== undefined && body !== null) {
-      // Shadowrocket body 形状未验证：字节体转 latin1 字符串，文本原样
-      options.body = IS_SHADOWROCKET && (body instanceof Uint8Array || body instanceof ArrayBuffer)
-        ? Array.from(toBytes(body), byte => String.fromCharCode(byte)).join('')
-        : body;
-    }
-    if (binary) options['binary-mode'] = true;
-    if (allowRedirects === false) options['auto-redirect'] = false;
 
     let settled = false;
     const finish = (fn2, value) => { if (!settled) { settled = true; fn2(value); } };
@@ -229,11 +263,16 @@ function rawRequest(method, url, { headers, body, timeout, binary, allowRedirect
     // 宿主 timeout 之外的双保险：race 超时与外部 signal（底层请求无法真正取消）
     let timer = null;
     if (timeout > 0) {
+      // QX 无 timeout 参数、宿主默认 10 秒先杀请求且回普通 reason 错误：
+      // race 压到 min(timeout, 9500) 抢在宿主之前以 AbortError 交卷，
+      // 与 executeRequest 的重试分类对齐；Loon/小火箭宿主自带 timeout，
+      // race 仍留 1 秒余量只作双保险
+      const raceMs = IS_QUANTUMULTX ? Math.min(timeout, 9500) : timeout + 1000;
       timer = setTimeout(() => {
-        const error = new Error(`Request timeout after ${timeout}ms: ${sanitizeUrlForLog(url)}`);
+        const error = new Error(`Request timeout after ${raceMs}ms: ${sanitizeUrlForLog(url)}`);
         error.name = 'AbortError';
         finish(reject, error);
-      }, timeout + 1000);
+      }, raceMs);
     }
     const onAbort = () => {
       const error = new Error('The operation was aborted');
@@ -244,22 +283,50 @@ function rawRequest(method, url, { headers, body, timeout, binary, allowRedirect
       signal.addEventListener('abort', onAbort, { once: true });
     }
 
-    try {
-      fn.call(client, options, (error, response, data) => {
-        if (timer) clearTimeout(timer);
-        if (signal && typeof signal.removeEventListener === 'function') {
-          signal.removeEventListener('abort', onAbort);
-        }
-        if (error) { finish(reject, new Error(String(error?.message || error))); return; }
-        const normalizedHeaders = normalizeHeaders(response?.headers);
-        captureSetCookie(url, normalizedHeaders);
-        finish(resolve, {
-          status: Number(response?.status ?? response?.statusCode ?? 0),
-          headers: normalizedHeaders,
-          // 个别宿主把响应体放在 response.body/bodyBytes 而非回调第三参
-          data: data ?? response?.bodyBytes ?? response?.body,
-        });
+    const onResponse = (error, response, data) => {
+      if (timer) clearTimeout(timer);
+      if (signal && typeof signal.removeEventListener === 'function') {
+        signal.removeEventListener('abort', onAbort);
+      }
+      if (error) {
+        const wrapped = new Error(String(error?.message || error));
+        if (error?.name) wrapped.name = error.name;
+        finish(reject, wrapped);
+        return;
+      }
+      const normalizedHeaders = normalizeHeaders(response?.headers);
+      captureSetCookie(url, normalizedHeaders);
+      finish(resolve, {
+        status: Number(response?.status ?? response?.statusCode ?? 0),
+        headers: normalizedHeaders,
+        // QX 二进制优先 bodyBytes（ArrayBuffer，官方 sample-bytes-rewrite
+        // 确认）；文本优先 body（宿主已解码）。Loon/Shadowrocket 个别
+        // 宿主把响应体放在 response.body/bodyBytes 而非回调第三参。
+        data: data ?? (IS_QUANTUMULTX
+          ? (binary ? (response?.bodyBytes ?? response?.body) : (response?.body ?? response?.bodyBytes))
+          : (response?.bodyBytes ?? response?.body)),
       });
+    };
+    try {
+      if (IS_QUANTUMULTX) {
+        const task = globalThis.$task;
+        if (!task || typeof task.fetch !== 'function') {
+          throw new Error(`$task.fetch unavailable (not running inside ${PLATFORM_NAME})`);
+        }
+        task.fetch(options).then(
+          response => onResponse(null, response),
+          reason => {
+            const message = String(reason?.error || reason?.message || reason || 'Quantumult X $task.fetch failed');
+            const error = new Error(message);
+            // 宿主 10 秒超时 reason（如 "The request timed out."）归一为
+            // AbortError，与 race 超时同分类走快重试
+            if (/timed?\s*out|timeout/i.test(message)) error.name = 'AbortError';
+            onResponse(error);
+          },
+        );
+      } else {
+        fn.call(client, options, onResponse);
+      }
     } catch (error) {
       if (timer) clearTimeout(timer);
       finish(reject, error);

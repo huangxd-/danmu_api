@@ -1,4 +1,4 @@
-// 插件共用层（Loon/Shadowrocket）redis-util + local-redis-util（构建时两条原路径都映射到本文件）：
+// 插件共用层（Loon/Shadowrocket/Quantumult X）redis-util + local-redis-util（构建时两条原路径都映射到本文件）：
 // 没有 Upstash/本地 Redis，持久化后端是 $persistentStore（见 persistence.js）。
 // globals.redisValid=true 表示「持久化后端可用」——收藏开放、本地弹幕 UI
 // 存储就绪等判断都以它为准；实际读写全部落本地存储，不发 Redis 网络请求。
@@ -29,7 +29,7 @@ function makeKeyApi(prefix, snapshotKeySet) {
       if (snapshotKeySet.has(key)) {
         const normalized = normalizeSnapshotKey(key);
         applySnapshotValue(normalized, value);
-        return saveSnapshotKeys([normalized]);
+        return saveSnapshotKeys([normalized]).ok;
       }
       return setEphemeral(`${prefix}:${key}`, rawValue(value), 30 * 24 * 3600);
     },
@@ -48,7 +48,7 @@ async function setEphemeralChecked(key, value, expirySeconds, { maxBytes } = {})
 }
 
 const updateCaches = ({ keys } = {}) =>
-  (keys?.length ? saveSnapshotKeys(keys.map(normalizeSnapshotKey)) : saveAllSnapshots());
+  (keys?.length ? saveSnapshotKeys(keys.map(normalizeSnapshotKey)) : saveAllSnapshots()).ok;
 
 // ---- redis-util 导出面 ----
 export async function pingRedis() { return hasPersistentStore(); }

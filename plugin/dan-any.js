@@ -1,4 +1,4 @@
-// 插件共用层（Loon/Shadowrocket）dan-any：构建时替换 danmu_api/utils/dan-any.js。
+// 插件共用层（Loon/Shadowrocket/Quantumult X）dan-any：构建时替换 danmu_api/utils/dan-any.js。
 // 只保留 dan-any Lite（纯 JS）路径：ASS/XML/JSON/text 格式真实转换，
 // importSourceDanAny/parseDanAny 走 lite adapter。裁剪：Full/WASM 引擎、
 // 双轨后台升级、二进制导出格式（bili.pb 等 6 个，$done 响应体无法可靠

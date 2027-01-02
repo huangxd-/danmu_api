@@ -33,6 +33,144 @@ const BUDGETS = {
 export const SNAPSHOT_KEYS = Object.keys(BUDGETS);
 
 let restored = false;
+// 脏标记基线：restore 成功接受的快照、以及每次成功落盘后，记录该键的
+// 结构指纹；saveAllSnapshots 只落指纹变化的键，未变更键跳过 stringify
+// 与写入（大 comment 尾部不再全量序列化 10 个键叠峰值）。核心状态被
+// 多处直接 mutate、无统一写入入口，指纹用容器/首尾元素引用 + 长度、
+// ID 和、时间戳和等廉价字段判脏（O(条目数) 而非 O(字节数)）；无基线
+// （首次运行/快照缺失或被丢弃/上次写失败）一律判脏，宁多落不漏落。
+const baselines = new Map();
+
+function keyHash(map) {
+  let hash = 0x811c9dc5;
+  for (const key of map.keys()) {
+    const text = String(key);
+    for (let i = 0; i < text.length; i++) {
+      hash ^= text.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    hash ^= 0x2f;
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+const num = value => (Number.isFinite(Number(value)) ? Number(value) : 0);
+const len = value => (Array.isArray(value) || typeof value === 'string' ? value.length : 0);
+
+// 返回 { ref, first, last, sig }；形状不符返回 null（调用方判脏）
+function fingerprint(key) {
+  switch (key) {
+    case 'episodeNum':
+    case 'todayReqNum':
+      return { ref: null, first: null, last: null, sig: String(globals[key] ?? '') };
+    case 'animes': {
+      const list = globals.animes;
+      if (!Array.isArray(list)) return null;
+      let ids = 0; let episodes = 0; let details = 0; let titles = 0;
+      for (const anime of list) {
+        ids += num(anime?.animeId);
+        episodes += num(anime?.episodeCount);
+        details += len(anime?.details);
+        titles += len(anime?.animeTitle) + len(anime?.title);
+      }
+      return { ref: list, first: list[0] ?? null, last: list[list.length - 1] ?? null,
+        sig: `${list.length}|${ids}|${episodes}|${details}|${titles}` };
+    }
+    case 'episodeIds': {
+      const list = globals.episodeIds;
+      if (!Array.isArray(list)) return null;
+      let ids = 0; let urls = 0; let titles = 0;
+      for (const episode of list) {
+        ids += num(episode?.id);
+        urls += len(episode?.url);
+        titles += len(episode?.title);
+      }
+      return { ref: list, first: list[0] ?? null, last: list[list.length - 1] ?? null,
+        sig: `${list.length}|${ids}|${urls}|${titles}` };
+    }
+    case 'reqRecords': {
+      const list = globals.reqRecords;
+      if (!Array.isArray(list)) return null;
+      const window = list.slice(-(globals.MAX_RECORDS || 100));
+      const last = window[window.length - 1];
+      return { ref: list, first: window[0] ?? null, last: last ?? null,
+        sig: `${window.length}|${window[0]?.requestId ?? ''}|${last?.requestId ?? ''}|${num(last?.duration)}|${last?.status ?? ''}` };
+    }
+    case 'pipelineTraces': {
+      const list = getTraceRecords();
+      if (!Array.isArray(list)) return null;
+      const last = list[list.length - 1];
+      return { ref: list, first: list[0] ?? null, last: last ?? null,
+        sig: `${list.length}|${list[0]?.id ?? ''}|${last?.id ?? ''}|${len(last?.steps)}` };
+    }
+    case 'lastSelectMap': {
+      const map = globals.lastSelectMap;
+      if (!(map instanceof Map)) return null;
+      let animeIds = 0; let extras = 0;
+      for (const value of map.values()) {
+        animeIds += len(value?.animeIds);
+        extras += len(value?.prefer) + Object.keys(value?.preferBySeason || {}).length
+          + Object.keys(value?.offsets || {}).length
+          + Object.keys(value?.explicitBySeason || {}).length;
+      }
+      return { ref: map, first: null, last: null, sig: `${map.size}|${keyHash(map)}|${animeIds}|${extras}` };
+    }
+    case 'favoritesCache': {
+      const map = globals.favoriteCache;
+      if (!(map instanceof Map)) return null;
+      let stamps = 0; let sizes = 0; let schedules = 0;
+      for (const entry of map.values()) {
+        stamps += num(entry?.timestamp) + num(entry?.lastRefreshAt);
+        sizes += len(entry?.results) + len(entry?.details);
+        const schedule = entry?.refreshSchedule;
+        if (schedule) {
+          schedules += num(schedule.nextRunAt) + num(schedule.retryAt)
+            + num(schedule.lastRunAt) + len(schedule.lastStatus) + len(schedule.lastError);
+        }
+      }
+      return { ref: map, first: null, last: null,
+        sig: `${map.size}|${keyHash(map)}|${stamps}|${sizes}|${schedules}` };
+    }
+    case 'logBuffer': {
+      const list = globals.logBuffer;
+      if (!Array.isArray(list)) return null;
+      const window = list.slice(-200);
+      const last = window[window.length - 1];
+      return { ref: list, first: window[0] ?? null, last: last ?? null,
+        sig: `${window.length}|${window[0]?.timestamp ?? ''}|${last?.timestamp ?? ''}|${len(last?.message)}` };
+    }
+    case 'searchCache': {
+      const map = globals.searchCache;
+      if (!(map instanceof Map)) return null;
+      let stamps = 0; let sizes = 0; let years = 0;
+      for (const entry of map.values()) {
+        stamps += num(entry?.timestamp);
+        sizes += len(entry?.results);
+        years += num(entry?.matchRequestYear) + len(entry?.searchCacheTitle);
+      }
+      return { ref: map, first: null, last: null,
+        sig: `${expectedSourceOrder}|${map.size}|${keyHash(map)}|${stamps}|${sizes}|${years}` };
+    }
+    default:
+      return null;
+  }
+}
+
+function captureBaseline(key) {
+  const fp = fingerprint(key);
+  if (fp) baselines.set(key, fp);
+  else baselines.delete(key);
+}
+
+function isDirty(key) {
+  const base = baselines.get(key);
+  if (!base) return true;
+  const fp = fingerprint(key);
+  if (!fp) return true;
+  return fp.ref !== base.ref || fp.first !== base.first
+    || fp.last !== base.last || fp.sig !== base.sig;
+}
 // searchCache 的缓存键只有关键词，不含启用源集合：源集合变化（管理 UI 改
 // SOURCE_ORDER 或 ?loon_sources= 单源隔离）后旧缓存会把其他源的结果冒充
 // 当前源返回。快照带源集合指纹，恢复时指纹不一致直接丢弃缓存。
@@ -170,24 +308,36 @@ export function applySnapshotValue(key, value) {
   }
 }
 
-export function saveSnapshotKeys(keys) {
-  if (!hasPersistentStore()) return false;
-  const wanted = Array.isArray(keys) && keys.length ? keys : SNAPSHOT_KEYS;
-  let ok = true;
+// 返回 { ok, failedKeys, savedKeys, totalKeys }：checkpoint 带失败键名
+// 定位 $prefs/$persistentStore 容量问题（只回聚合布尔时哪个键写失败
+// 看不出来），savedKeys/totalKeys 供真机确认脏标记实际落了几键；
+// 布尔语义调用方取 .ok。显式指定 keys（业务中途单键保存、清缓存
+// force 更新）一律强制落盘；dirtyOnly 时只落指纹变化的键。
+export function saveSnapshotKeys(keys, { dirtyOnly = false } = {}) {
+  const wanted = (Array.isArray(keys) && keys.length ? keys : SNAPSHOT_KEYS)
+    .filter(key => key in BUDGETS);
+  if (!hasPersistentStore()) {
+    return { ok: false, failedKeys: wanted, savedKeys: 0, totalKeys: wanted.length };
+  }
+  const failedKeys = [];
+  let savedKeys = 0;
   for (const key of wanted) {
-    if (!(key in BUDGETS)) continue;
     if (key === 'searchCache' && searchCacheSaveSuppressed) continue;
+    if (dirtyOnly && !isDirty(key)) continue;
     const raw = fitBudget(key, snapshotValue(key));
-    if (raw === null) { ok = false; continue; }
+    if (raw === null) { failedKeys.push(key); continue; }
     // fitBudget 已产出预算内 JSON 字符串，直接落盘，避免 parse+stringify
     // 在大响应尾部再叠两份拷贝；落盘内容与旧 writeJson 路径逐字节一致
-    if (!writeRaw(SNAP_PREFIX + key, raw)) ok = false;
+    if (!writeRaw(SNAP_PREFIX + key, raw)) { failedKeys.push(key); continue; }
+    savedKeys++;
+    // 写成功才更新基线：失败键保持脏，尾部 saveAll 会重试
+    captureBaseline(key);
   }
-  return ok;
+  return { ok: failedKeys.length === 0, failedKeys, savedKeys, totalKeys: wanted.length };
 }
 
 export function saveAllSnapshots() {
-  return saveSnapshotKeys(SNAPSHOT_KEYS);
+  return saveSnapshotKeys(SNAPSHOT_KEYS, { dirtyOnly: true });
 }
 
 export function restoreSnapshots() {
@@ -195,13 +345,17 @@ export function restoreSnapshots() {
   restored = true;
   if (!hasPersistentStore()) return false;
   try {
-    const animes = readJson(SNAP_PREFIX + 'animes', null);
-    if (Array.isArray(animes)) globals.animes = animes;
-    const episodeIds = readJson(SNAP_PREFIX + 'episodeIds', null);
-    if (Array.isArray(episodeIds)) globals.episodeIds = episodeIds;
-    const episodeNum = readJson(SNAP_PREFIX + 'episodeNum', null);
+    // 成功接受的快照才记脏标记基线；缺失/形状不符/被丢弃（如
+    // searchCache 源指纹不一致）不记基线，尾部落盘会全量覆盖旧值
+    const accepted = new Set();
+    const animes = readJson(SNAP_PREFIX + 'animes');
+    if (Array.isArray(animes)) { globals.animes = animes; accepted.add('animes'); }
+    const episodeIds = readJson(SNAP_PREFIX + 'episodeIds');
+    if (Array.isArray(episodeIds)) { globals.episodeIds = episodeIds; accepted.add('episodeIds'); }
+    const episodeNum = readJson(SNAP_PREFIX + 'episodeNum');
     if (Number.isSafeInteger(episodeNum) && episodeNum > 0) {
       globals.episodeNum = Math.max(globals.episodeNum || 10001, episodeNum);
+      accepted.add('episodeNum');
     }
     // ID 水位不能低于已恢复映射的最大 ID，避免新 ID 与旧映射冲突
     for (const episode of globals.episodeIds || []) {
@@ -209,44 +363,63 @@ export function restoreSnapshots() {
         globals.episodeNum = Math.max(globals.episodeNum, episode.id);
       }
     }
-    const lastSelectMap = readJson(SNAP_PREFIX + 'lastSelectMap', null);
+    const lastSelectMap = readJson(SNAP_PREFIX + 'lastSelectMap');
     if (lastSelectMap && typeof lastSelectMap === 'object' && !Array.isArray(lastSelectMap)) {
       globals.lastSelectMap = new Map(Object.entries(lastSelectMap));
+      accepted.add('lastSelectMap');
     }
-    const reqRecords = readJson(SNAP_PREFIX + 'reqRecords', null);
-    if (Array.isArray(reqRecords)) globals.reqRecords = reqRecords;
-    const todayReqNum = readJson(SNAP_PREFIX + 'todayReqNum', null);
-    if (Number.isSafeInteger(todayReqNum) && todayReqNum >= 0) globals.todayReqNum = todayReqNum;
-    const pipelineTraces = readJson(SNAP_PREFIX + 'pipelineTraces', null);
-    if (Array.isArray(pipelineTraces) && pipelineTraces.length) replaceTraceRecords(pipelineTraces);
+    const reqRecords = readJson(SNAP_PREFIX + 'reqRecords');
+    if (Array.isArray(reqRecords)) { globals.reqRecords = reqRecords; accepted.add('reqRecords'); }
+    const todayReqNum = readJson(SNAP_PREFIX + 'todayReqNum');
+    if (Number.isSafeInteger(todayReqNum) && todayReqNum >= 0) {
+      globals.todayReqNum = todayReqNum;
+      accepted.add('todayReqNum');
+    }
+    const pipelineTraces = readJson(SNAP_PREFIX + 'pipelineTraces');
+    if (Array.isArray(pipelineTraces)) {
+      if (pipelineTraces.length) replaceTraceRecords(pipelineTraces);
+      accepted.add('pipelineTraces');
+    }
     for (const record of globals.reqRecords || []) bumpTraceSequence(record?.requestId);
-    const logBuffer = readJson(SNAP_PREFIX + 'logBuffer', null);
-    if (Array.isArray(logBuffer)) globals.logBuffer = logBuffer.slice(-200);
-    const searchCache = readJson(SNAP_PREFIX + 'searchCache', null);
+    const logBuffer = readJson(SNAP_PREFIX + 'logBuffer');
+    if (Array.isArray(logBuffer)) { globals.logBuffer = logBuffer.slice(-200); accepted.add('logBuffer'); }
+    const searchCache = readJson(SNAP_PREFIX + 'searchCache');
     // 旧格式（无指纹的纯条目对象）无法确认源集合，一律丢弃，避免冒充结果
     if (searchCache && typeof searchCache === 'object' && !Array.isArray(searchCache)
       && searchCache.sourceOrder === expectedSourceOrder
       && searchCache.entries && typeof searchCache.entries === 'object') {
       globals.searchCache = new Map(Object.entries(searchCache.entries)
         .filter(([, entry]) => entry && Array.isArray(entry.results) && Number.isFinite(entry.timestamp)));
+      accepted.add('searchCache');
     }
-    const favorites = readJson(SNAP_PREFIX + 'favoritesCache', null);
+    const favorites = readJson(SNAP_PREFIX + 'favoritesCache');
     if (favorites && typeof favorites === 'object' && !Array.isArray(favorites)) {
       loadFavorites(favorites);
+      accepted.add('favoritesCache');
     }
     globals.queryCacheInitialized = true;
     globals.queryCacheWritable = { ...(globals.queryCacheWritable || {}), [PLATFORM]: true };
     globals.favoriteCacheWritable = { ...(globals.favoriteCacheWritable || {}), [PLATFORM]: true };
+    // 基线取恢复后状态：episodeNum 取 max、logBuffer 截尾、收藏归一化
+    // 等恢复期变换下次恢复会重演，不必为此多落一轮
+    for (const key of SNAPSHOT_KEYS) {
+      if (accepted.has(key)) captureBaseline(key);
+      else baselines.delete(key);
+    }
     return true;
   } catch {
+    baselines.clear();
     return false;
   }
 }
 
 export function restoreFavorites() {
-  const favorites = readJson(SNAP_PREFIX + 'favoritesCache', null);
+  const favorites = readJson(SNAP_PREFIX + 'favoritesCache');
   if (favorites && typeof favorites === 'object' && !Array.isArray(favorites)) {
     loadFavorites(favorites);
+    captureBaseline('favoritesCache');
+  } else {
+    baselines.delete('favoritesCache');
   }
   return true;
 }

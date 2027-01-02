@@ -1,14 +1,16 @@
-// 插件生成脚本（Loon / Shadowrocket 共用）：esbuild 直接打包原 danmu_api
+// 插件生成脚本（Loon / Shadowrocket / Quantumult X 共用）：esbuild 直接打包原 danmu_api
 // 代码（与 Forward 同路线），适配层在 plugin/，平台差异见 plugin/platform.js。
 //
 // 用法：
-//   node build-plugin.js --target loon|shadowrocket [--debug] [--no-ui] [--script-url <url>]
+//   node build-plugin.js --target loon|shadowrocket|quantumultx [--debug] [--no-ui] [--script-url <url>]
 //   node build-loon-plugin.js [...]            # 薄封装，等价 --target loon
 //   node build-shadowrocket-module.js [...]    # 薄封装，等价 --target shadowrocket
+//   node build-quantumultx.js [...]            # 薄封装，等价 --target quantumultx
 //
 // 产物：
 //   dist/danmu-<target>.js       脚本本体（--debug 时为 .debug.js）
-//   dist/danmu-loon.plugin / dist/danmu-shadowrocket.module  壳子，
+//   dist/danmu-loon.plugin / dist/danmu-shadowrocket.module /
+//   dist/danmu-quantumultx.conf  壳子，
 //                            --script-url 指定托管地址（Gist raw / 仓库 raw 等）
 //   dist/danmu-<target>.js.meta.json  esbuild metafile
 //
@@ -26,13 +28,14 @@ import { Globals } from './danmu_api/configs/globals.js';
 const argv = process.argv.slice(2);
 const targetIndex = argv.indexOf('--target');
 const target = targetIndex >= 0 ? argv[targetIndex + 1] : 'loon';
-if (!['loon', 'shadowrocket'].includes(target)) {
-  console.error('--target 只支持 loon 或 shadowrocket');
+if (!['loon', 'shadowrocket', 'quantumultx'].includes(target)) {
+  console.error('--target 只支持 loon、shadowrocket 或 quantumultx');
   process.exit(1);
 }
 const isShadowrocket = target === 'shadowrocket';
-const platformName = isShadowrocket ? 'Shadowrocket' : 'Loon';
-// 双平台构建标记自动生成：版本号 + 构建提交短 SHA（workflow 注入
+const isQuantumultx = target === 'quantumultx';
+const platformName = isQuantumultx ? 'Quantumult X' : isShadowrocket ? 'Shadowrocket' : 'Loon';
+// 三平台构建标记自动生成：版本号 + 构建提交短 SHA（workflow 注入
 // GITHUB_SHA），本地无 SHA 时用 dev 后缀。壳子 script-path 的 ?v= 靠它
 // 强制拉新版，写死日期版号会让发布后自动构建被远程脚本缓存挡住。
 const buildSha = String(process.env.GITHUB_SHA || '').trim().slice(0, 7);
@@ -47,9 +50,10 @@ if (scriptUrlIndex >= 0 && !scriptUrl) {
 }
 
 const outputFile = debugBuild ? `dist/danmu-${target}.debug.js` : `dist/danmu-${target}.js`;
-// Loon 宿主自带 Web 全局用精简 polyfill；Shadowrocket JSC 未探针验证，
-// 用只填缺失的条件 polyfill（plugin/polyfill-jsc.js），不增 Loon 体积
-const polyfillContent = fs.readFileSync(isShadowrocket ? 'plugin/polyfill-jsc.js' : 'plugin/polyfill.js', 'utf8')
+// Loon 宿主自带 Web 全局用精简 polyfill；Shadowrocket/Quantumult X 为
+// JSC 类宿主、全局未探针验证，用只填缺失的条件 polyfill
+// （plugin/polyfill-jsc.js），不增 Loon 体积
+const polyfillContent = fs.readFileSync(isShadowrocket || isQuantumultx ? 'plugin/polyfill-jsc.js' : 'plugin/polyfill.js', 'utf8')
   .replaceAll('__PLUGIN_PLATFORM_VALUE__', target);
 const liteProcessContent = fs.readFileSync('forward/dan-any-process-fwd.js', 'utf8');
 
@@ -216,7 +220,7 @@ fs.mkdirSync('dist', { recursive: true });
 fs.writeFileSync(`${outputFile}.meta.json`, JSON.stringify(result.metafile, null, 2));
 
 const scriptRef = scriptUrl || `danmu-${target}.js`;
-// 宿主会缓存远程脚本：双平台 script-path 都带构建标记 query 强制拉新版
+// 宿主会缓存远程脚本：三平台 script 引用都带构建标记 query 强制拉新版
 // （修复真机仍跑旧脚本的假更新问题）
 const versionedScriptRef = scriptRef.includes('?')
   ? `${scriptRef}&v=${buildMarker}`
@@ -274,8 +278,40 @@ hostname = %APPEND% danmu.shadowrocket
 `;
 }
 
-const descriptorFile = isShadowrocket ? 'dist/danmu-shadowrocket.module' : 'dist/danmu-loon.plugin';
-fs.writeFileSync(descriptorFile, isShadowrocket ? shadowrocketDescriptor() : loonDescriptor());
+
+function quantumultxDescriptor() {
+  // QX 无 $argument：token/adminToken 靠脚本 URL 的 #key=value 传递
+  // （$environment.variables / sourcePath，hash 不发往服务器）。
+  // ?v=<构建标记> 在 hash 之前，强制宿主拉新版脚本；改参数直接改
+  // 下面两行 hash 里的值（只用字母数字，避免 & # , 空格）。
+  // script-analyze-echo-response 会等请求体，POST 管理接口才完整。
+  const scriptRefWithParams = `${versionedScriptRef}#token=87654321&adminToken=`;
+  return `# danmu_api Quantumult X 重写（构建 ${buildMarker}）
+# danmu_api v${Globals.VERSION} 原代码打包的 Quantumult X 版弹幕 API（弹弹play+fongmi）：假域名 danmu.qx 由脚本拦截生成响应，无需自建服务器。
+# 前置：开启重写与 MitM（证书已安装并信任，[mitm] 已声明 hostname danmu.qx）。
+# 参数：改下面两行脚本地址 hash 里的 token（强烈建议改掉默认值 87654321）与 adminToken（填了才能进管理 UI 改配置，留空管理功能不可用）；启用源在管理 UI 配置，默认与 Docker 一致为 douban,360,renren,hanjutv 4 源；管理 UI 保存的设置优先于 hash 参数，改 token 前先确认 UI 里没存旧值。
+# 本机播放器 API 地址 http://danmu.qx/<token>（http 非 https，假域名无证书）；管理 UI http://danmu.qx/<adminToken>；健康检查 http://danmu.qx/ping（含构建标记 build）。
+# 弹幕默认不限，上限可在管理 UI 用 DANMU_LIMIT 设置；收藏每 6 小时 cron 自动刷新。
+# 限制：手机需在线且 Quantumult X 运行；QX 无 WebView 引擎，大弹幕集受 iOS 网络扩展内存上限影响、可能被杀；dan-any 二进制弹幕格式不支持；Redis/多实例/部署运维已裁剪。
+
+[rewrite_local]
+^http://danmu\\.qx/ url script-analyze-echo-response ${scriptRefWithParams}
+
+[task_local]
+0 */6 * * * ${scriptRefWithParams}, tag=danmu_api_cron, enabled=true
+
+[filter_local]
+host, danmu.qx, direct
+
+[mitm]
+hostname = danmu.qx
+`;
+}
+
+const descriptorFile = isQuantumultx ? 'dist/danmu-quantumultx.conf'
+  : isShadowrocket ? 'dist/danmu-shadowrocket.module' : 'dist/danmu-loon.plugin';
+fs.writeFileSync(descriptorFile, isQuantumultx ? quantumultxDescriptor()
+  : isShadowrocket ? shadowrocketDescriptor() : loonDescriptor());
 
 const size = fs.statSync(outputFile).size;
 console.log(`${platformName} 构建完成: ${outputFile} (${size} bytes, ${(size / 1024 / 1024).toFixed(2)} MB)${noUi ? ' [no-ui]' : ''}${debugBuild ? ' [debug]' : ''} build=${buildMarker}`);

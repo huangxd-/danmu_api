@@ -17,7 +17,10 @@
     "build-loon-plugin:no-ui": "node build-loon-plugin.js --no-ui",
     "build-shadowrocket-module": "node build-shadowrocket-module.js",
     "build-shadowrocket-module:debug": "node build-shadowrocket-module.js --debug",
-    "build-shadowrocket-module:no-ui": "node build-shadowrocket-module.js --no-ui"
+    "build-shadowrocket-module:no-ui": "node build-shadowrocket-module.js --no-ui",
+    "build-quantumultx": "node build-quantumultx.js",
+    "build-quantumultx:debug": "node build-quantumultx.js --debug",
+    "build-quantumultx:no-ui": "node build-quantumultx.js --no-ui"
   },
   "author": "",
   "license": "ISC",

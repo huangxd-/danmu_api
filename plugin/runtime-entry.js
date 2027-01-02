@@ -1,12 +1,18 @@
-// 插件入口（Loon/Shadowrocket 共用）：假域名 danmu.<platform> 请求脚本拦截 + cron 收藏刷新。
+// 插件入口（Loon/Shadowrocket/Quantumult X 共用）：假域名请求脚本拦截
+// （danmu.loon / danmu.shadowrocket / danmu.qx）+ cron 收藏刷新。
 // $request 转 worker handleRequestWithTrace 的 req 形状，$done 返回响应；
 // 无 $request 时为 cron 入口，跑到期收藏定时刷新后 $done()。
+// QX 差异：script-analyze-echo-response 的 $done 形状为
+// {status:"HTTP/1.1 200 OK", headers, body}（官方 sample-echo-response
+// 确认）；参数无 $argument，靠脚本 URL 的 #key=value 经
+// $environment.variables（v1.5.6+）/ $environment.sourcePath 传递。
 //
-// 二进制限制：$done({response:{body}}) 的 body 是字符串，任意二进制
-// （dan-any 二进制格式）无法可靠承载，已在 plugin/dan-any.js 裁剪并明确报错；
+// 二进制限制：响应 body 是字符串，任意二进制（dan-any 二进制格式）
+// 无法可靠承载，已在 plugin/dan-any.js 裁剪并明确报错；
 // 文本响应（JSON/XML/ASS/HTML）按 UTF-8 字符串返回。
-// 请求体同理：$request.body 是字符串，multipart 上传文本类弹幕文件正常，
-// 二进制弹幕文件（.pb 等）可能被宿主解码损坏，属已知限制。
+// 请求体同理：$request.body 是字符串（QX 另有 bodyBytes ArrayBuffer，
+// 入口已兼容），multipart 上传文本类弹幕文件正常，二进制弹幕文件
+// （.pb 等）可能被宿主解码损坏，属已知限制。
 import { handleRequestWithTrace } from '../danmu_api/worker.js';
 import { Globals, globals } from '../danmu_api/configs/globals.js';
 import { installFetchShim, httpGet, httpPost } from './http-util.js';
@@ -16,7 +22,7 @@ import { runDueFavoriteSchedules } from '../danmu_api/utils/favorite-schedule-ut
 import { refreshFavoriteByKeyword, persistFavorites } from '../danmu_api/apis/favorite-api.js';
 import { beginRequestBudget, clearRequestBudget, installSourceDeadlines } from './budget.js';
 import { getAllSourceMetas, isRegisteredSource } from '../danmu_api/sources/registry.js';
-import { PLATFORM, PLATFORM_NAME, FAKE_HOST, BUILD_MARKER, LOG_PREFIX, IS_SHADOWROCKET } from './platform.js';
+import { PLATFORM, PLATFORM_NAME, FAKE_HOST, BUILD_MARKER, LOG_PREFIX, IS_QUANTUMULTX, IS_SHADOWROCKET } from './platform.js';
 
 installSourceDeadlines(getAllSourceMetas());
 
@@ -37,6 +43,19 @@ const ARGUMENT_ENV_MAP = {
 function pluginArgumentEnv() {
   const env = {};
   let argument = typeof $argument !== 'undefined' ? $argument : null;
+  if (!argument && IS_QUANTUMULTX && typeof $environment !== 'undefined' && $environment) {
+    // QX 无 $argument：脚本 URL 的 #token=...&adminToken=... 经
+    // $environment.variables（v1.5.6 build 918+）传入；旧版只有
+    // $environment.sourcePath（整串路径含 hash），自行解析 hash 段。
+    // variables 为空对象时同样回退 sourcePath：某版 QX 可能给 {} 而
+    // hash 实际在 sourcePath 里，只认对象会让 token 静默变回默认值
+    if ($environment.variables && typeof $environment.variables === 'object'
+      && Object.keys($environment.variables).length) {
+      argument = $environment.variables;
+    } else if (typeof $environment.sourcePath === 'string' && $environment.sourcePath.includes('#')) {
+      argument = $environment.sourcePath.slice($environment.sourcePath.indexOf('#') + 1);
+    }
+  }
   if (typeof argument === 'string') {
     try { argument = JSON.parse(argument); } catch {
       // 非 JSON 字符串兜底：key=value&key2=value2 形式（宿主传参形状未验证时降级）
@@ -70,7 +89,7 @@ function buildEnv() {
   }
   // DANMU_LIMIT 不由插件注入：默认 0 不限（envs.js 代码默认值，与 Docker
   // 一致）；管理 UI 已保存覆盖在上面已合并、优先级最高，用户设了上限时
-  // 腾讯边下边采样仍按 DANMU_LIMIT>0 门控受益。
+  // Shadowrocket/Quantumult X 腾讯边下边采样仍按 DANMU_LIMIT>0 门控受益。
   // 初装默认与 Docker 一致：未配置项不注入覆盖，直接用 envs.js 代码默认值
   // （SOURCE_ORDER=douban,360,renren,hanjutv、搜索/弹幕缓存 3 分钟、
   // VOD_REQUEST_TIMEOUT=10000）。插件参数与管理 UI 已保存的 env 覆盖仍优先。
@@ -151,8 +170,20 @@ function bodyToBytes(body) {
   if (body instanceof Uint8Array) return body;
   if (body instanceof ArrayBuffer) return new Uint8Array(body);
   if (ArrayBuffer.isView(body)) return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+  // 跨 realm ArrayBuffer 按形状识别（QX $request.bodyBytes）
+  if (body && typeof body === 'object' && typeof body.byteLength === 'number'
+    && typeof body.slice === 'function') return new Uint8Array(body);
   if (Array.isArray(body)) return Uint8Array.from(body);
   return new TextEncoder().encode(String(body));
+}
+
+// 落盘结果 checkpoint 形状：saved=true(落盘键数/总键数) /
+// saved=false(失败键,…)(落盘键数/总键数) / 跳过落盘不打。脏标记
+// 落盘后键数 < 总数属正常（未变更键跳过），真机据此确认优化生效
+function savedField(result) {
+  if (!result) return null;
+  const count = `(${result.savedKeys ?? 0}/${result.totalKeys ?? 0})`;
+  return result.ok ? `true${count}` : `false(${result.failedKeys.join(',')})${count}`;
 }
 
 function checkpoint(stage, fields = {}) {
@@ -162,8 +193,30 @@ function checkpoint(stage, fields = {}) {
   console.log(`${LOG_PREFIX} checkpoint ${stage}${parts.length ? ' ' + parts.join(' ') : ''}`);
 }
 
+const STATUS_TEXT = {
+  200: 'OK', 201: 'Created', 204: 'No Content', 301: 'Moved Permanently',
+  302: 'Found', 304: 'Not Modified', 307: 'Temporary Redirect',
+  308: 'Permanent Redirect', 400: 'Bad Request', 401: 'Unauthorized',
+  403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed',
+  408: 'Request Timeout', 409: 'Conflict', 413: 'Payload Too Large',
+  429: 'Too Many Requests', 500: 'Internal Server Error',
+  501: 'Not Implemented', 502: 'Bad Gateway', 503: 'Service Unavailable',
+  504: 'Gateway Timeout',
+};
+
 function doneResponse(status, headers, bodyText) {
+  if (IS_QUANTUMULTX) {
+    // QX echo-response 形状：status 为整行 "HTTP/1.1 <code> <text>"
+    $done({ status: `HTTP/1.1 ${status} ${STATUS_TEXT[status] || ''}`.trimEnd(), headers, body: bodyText });
+    return;
+  }
   $done({ response: { status, headers, body: bodyText } });
+}
+
+function doneCron() {
+  // QX task 官方以 $done() 结束；Loon/Shadowrocket 保持 $done({})
+  if (IS_QUANTUMULTX) $done();
+  else $done({});
 }
 
 function doneJson(status, data) {
@@ -198,9 +251,9 @@ async function handleCron(env) {
   // 无到期收藏时跳过全量快照落盘（schedule 归一化不落盘无碍，下次
   // cron 重新归一化），避免每 6 小时空转写 10 个键叠加夜间唤醒
   const saved = results.length ? saveAllSnapshots() : null;
-  checkpoint('cron-done', { saved, results: JSON.stringify(results) });
+  checkpoint('cron-done', { saved: savedField(saved), results: JSON.stringify(results) });
   console.log(`${LOG_PREFIX} cron favorite refresh: ${JSON.stringify(results)}`);
-  $done({});
+  doneCron();
 }
 
 async function main() {
@@ -232,8 +285,8 @@ async function main() {
       success: true,
       platform: PLATFORM,
       version: Globals.VERSION,
-      // build 为 Shadowrocket 版本确认字段；Loon ping 保持原形状
-      ...(IS_SHADOWROCKET ? { build: BUILD_MARKER } : {}),
+      // build 为 Shadowrocket/Quantumult X 版本确认字段；Loon ping 保持原形状
+      ...(IS_SHADOWROCKET || IS_QUANTUMULTX ? { build: BUILD_MARKER } : {}),
       message: `danmu_api ${PLATFORM_NAME} plugin is running`,
     });
     return;
@@ -337,7 +390,7 @@ async function main() {
     path: pathText.replace(/^\/[^/]+/, '/<token>'),
     status: response.status,
     ms: Date.now() - startedAt,
-    saved,
+    saved: savedField(saved),
   });
   doneResponse(response.status, responseHeaders, bodyText);
 }
@@ -348,7 +401,7 @@ main().catch(error => {
     if (typeof $request !== 'undefined' && $request?.url) {
       doneJson(500, { success: false, errorCode: 500, errorMessage: String(error?.message || error) });
     } else {
-      $done({});
+      doneCron();
     }
   } catch { /* $done 已调用或宿主异常时无可挽回 */ }
 });

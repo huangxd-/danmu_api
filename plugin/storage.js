@@ -1,9 +1,12 @@
-// 插件 $persistentStore 封装：只存字符串、无枚举、官方未公布容量上限。
+// 插件持久化封装：Loon/Shadowrocket 走 $persistentStore，Quantumult X
+// 走 $prefs（valueForKey/setValueForKey/removeValueForKey，官方示例确认
+// setValueForKey 返回 true/false、value/key 均为字符串）。只存字符串、
+// 无枚举、官方未公布容量上限（QX 单 key 容量未真机验证，沿用同一预算）。
 // 所有键统一加前缀，避免与同一脚本的其他用途冲突；写入必须检查返回值，
 // 并在调用层设置字符数上限，超限时明确失败而不是静默截断业务数据。
 // 参考 danmu-lite 真机经验：缓存总 1.5M 字符 / 40 条的自设上限可稳定工作。
 
-import { IS_SHADOWROCKET, STORAGE_PREFIX } from './platform.js';
+import { IS_QUANTUMULTX, IS_SHADOWROCKET, STORAGE_PREFIX } from './platform.js';
 
 const PREFIX = STORAGE_PREFIX;
 
@@ -26,16 +29,22 @@ function store() {
   return typeof globalThis !== 'undefined' ? globalThis.$persistentStore : null;
 }
 
+function prefs() {
+  return typeof globalThis !== 'undefined' ? globalThis.$prefs : null;
+}
+
 export function hasPersistentStore() {
+  if (IS_QUANTUMULTX) {
+    const p = prefs();
+    return Boolean(p && typeof p.valueForKey === 'function' && typeof p.setValueForKey === 'function');
+  }
   const s = store();
   return Boolean(s && typeof s.read === 'function' && typeof s.write === 'function');
 }
 
 export function readRaw(key) {
-  const s = store();
-  if (!s) return null;
   try {
-    const value = s.read(PREFIX + key);
+    const value = IS_QUANTUMULTX ? prefs()?.valueForKey(PREFIX + key) : store()?.read(PREFIX + key);
     return typeof value === 'string' && value.length > 0 ? value : null;
   } catch {
     return null;
@@ -43,11 +52,18 @@ export function readRaw(key) {
 }
 
 export function writeRaw(key, value) {
-  const s = store();
-  if (!s) return false;
   if (typeof value !== 'string') return false;
   if (value.length > MAX_SINGLE_VALUE_CHARS) return false;
   try {
+    if (IS_QUANTUMULTX) {
+      const p = prefs();
+      if (!p) return false;
+      // $prefs.setValueForKey 官方返回 true/false；失败明确返回 false，
+      // 由调用层（persistence checkpoint saved=false(键名)(n/10)）暴露，不静默
+      return p.setValueForKey(value, PREFIX + key) === true;
+    }
+    const s = store();
+    if (!s) return false;
     const result = s.write(value, PREFIX + key);
     // Shadowrocket write 返回值未真机验证：undefined 视为成功，false 明确失败
     return IS_SHADOWROCKET ? result !== false : result === true;
@@ -57,9 +73,18 @@ export function writeRaw(key, value) {
 }
 
 export function removeRaw(key) {
-  const s = store();
-  if (!s) return false;
   try {
+    if (IS_QUANTUMULTX) {
+      const p = prefs();
+      if (!p) return false;
+      // 只删单个键；绝不调用 removeAllValues()（会清空脚本全部数据）
+      const result = typeof p.removeValueForKey === 'function'
+        ? p.removeValueForKey(PREFIX + key)
+        : p.setValueForKey(undefined, PREFIX + key);
+      return result !== false;
+    }
+    const s = store();
+    if (!s) return false;
     // 写 undefined 删除单个键；绝不调用无参 remove()（会清空脚本全部数据）
     const result = s.write(undefined, PREFIX + key);
     return IS_SHADOWROCKET ? result !== false : result === true;

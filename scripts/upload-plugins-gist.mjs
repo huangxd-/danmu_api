@@ -36,6 +36,9 @@ const bunArtifacts = [
 const shadowrocketModuleUrl = `${rawBase}/danmu-shadowrocket.module`;
 const shadowrocketInstallUrl = 'https://lowertop.github.io/Shadowrocket-First/redirect.html?url='
   + encodeURIComponent(`shadowrocket://install?module=${shadowrocketModuleUrl}`);
+const quantumultxConfUrl = `${rawBase}/danmu-quantumultx.conf`;
+const quantumultxInstallUrl = 'https://quantumult.app/x/open-app/add-resource?remote-resource='
+  + encodeURIComponent(JSON.stringify({ rewrite_remote: [`${quantumultxConfUrl}, tag=danmu_api`] }));
 const readme = `# danmu_api 插件与 Bun 产物
 
 本 Gist 由 GitHub Actions 在 [danmu_api](https://github.com/huangxd-/danmu_api) 的 \`main\` 分支有新提交（含合入）后自动构建并更新，请勿手动编辑，手动改动会被下一次构建覆盖。
@@ -68,6 +71,16 @@ ${shadowrocketModuleUrl}
 
 安装后开启 HTTPS 解密（MITM）与脚本，在模块「编辑参数」里修改 \`token\` 默认值并设置 \`adminToken\`；播放器地址 \`http://danmu.shadowrocket/<token>\`，健康检查 \`http://danmu.shadowrocket/ping\`（含构建标记 \`build\`（版本号+构建提交短 SHA，与模块壳子 script-path 的 \`?v=\` 一致）)；Shadowrocket 版脚本引擎写死 \`webview\`（\`jsc\` 大弹幕集可能被内存杀）、并发不限（与 Loon 一致）、弹幕默认不限（上限可在管理 UI 用原有 \`DANMU_LIMIT\` 设置，设置后腾讯边下边采样）、不持久化二级弹幕缓存以降低内存峰值；启用源在管理 UI 配置（默认 Docker 4 源）；注意管理 UI 保存的设置优先于模块参数，改 token 前先确认 UI 里没存旧值；使用方式见 danmu_api 仓库 README 的 Shadowrocket 节。
 
+## Quantumult X 重写
+
+在 Quantumult X 中通过下面的地址添加重写资源（\`danmu-quantumultx.conf\`，配置内引用同 Gist 的 \`danmu-quantumultx.js\` 脚本，更新后自动拉取新版）：
+
+${quantumultxConfUrl}
+
+[![一键安装到 Quantumult X](https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-Quantumult%20X-00A99D?style=for-the-badge)](${quantumultxInstallUrl})
+
+安装后开启重写与 MitM（证书已安装并信任）；参数在配置两行脚本地址的 hash 里改（\`#token=...&adminToken=...\`），\`token\` 强烈建议改掉默认值；播放器地址 \`http://danmu.qx/<token>\`，健康检查 \`http://danmu.qx/ping\`（含构建标记 \`build\`（版本号+构建提交短 SHA，与脚本地址的 \`?v=\` 一致）)；Quantumult X 无 WebView 引擎，大弹幕集受 iOS 网络扩展内存上限影响；弹幕默认不限（上限可在管理 UI 用原有 \`DANMU_LIMIT\` 设置，设置后腾讯边下边采样）、不持久化二级弹幕缓存以降低内存峰值；启用源在管理 UI 配置（默认 Docker 4 源）；注意管理 UI 保存的设置优先于 hash 参数，改 token 前先确认 UI 里没存旧值；使用方式见 danmu_api 仓库 README 的 Quantumult X 节。
+
 ## Bun 单文件（占位）
 
 以下文件名与 PR #634 的七平台构建产物保持一致。当前仅发布占位文件，请勿直接运行；正式构建接入后将同步更新。
@@ -81,6 +94,8 @@ ${bunArtifacts.map(name => `- \`${name}\`：${rawBase}/${name}`).join('\n')}
 - \`danmu-loon.plugin\`：Loon 插件壳子（引用上面的脚本地址）
 - \`danmu-shadowrocket.js\`：Shadowrocket 模块脚本本体
 - \`danmu-shadowrocket.module\`：Shadowrocket 模块壳子（引用上面的脚本地址）
+- \`danmu-quantumultx.js\`：Quantumult X 脚本本体
+- \`danmu-quantumultx.conf\`：Quantumult X 重写配置（引用上面的脚本地址）
 - \`danmu-api-*\`：Bun 七平台构建占位文件
 - \`README.md\`：本说明
 `;
@@ -91,6 +106,8 @@ const files = [
   ['danmu-loon.plugin', () => fs.readFileSync('dist/danmu-loon.plugin', 'utf8')],
   ['danmu-shadowrocket.js', () => fs.readFileSync('dist/danmu-shadowrocket.js', 'utf8')],
   ['danmu-shadowrocket.module', () => fs.readFileSync('dist/danmu-shadowrocket.module', 'utf8')],
+  ['danmu-quantumultx.js', () => fs.readFileSync('dist/danmu-quantumultx.js', 'utf8')],
+  ['danmu-quantumultx.conf', () => fs.readFileSync('dist/danmu-quantumultx.conf', 'utf8')],
   ...bunArtifacts.map(name => [name, () => fs.readFileSync(`dist/${name}`, 'utf8')]),
   ['README.md', () => readme],
 ];

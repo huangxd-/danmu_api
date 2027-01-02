@@ -1,4 +1,4 @@
-// 插件共用层（Loon/Shadowrocket）local-danmu-store：构建时替换 danmu_api/utils/local-danmu-store.js。
+// 插件共用层（Loon/Shadowrocket/Quantumult X）local-danmu-store：构建时替换 danmu_api/utils/local-danmu-store.js。
 // 本地弹幕资源落 $persistentStore：索引键存元数据、每资源一键存本体。
 // 容量上限（persistentStore 官方未公布上限，按 danmu-lite 真机经验收紧）：
 // 单资源 600K 字符、总量 2M 字符、最多 100 个资源，超限明确报错不静默截断。

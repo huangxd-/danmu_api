@@ -1,7 +1,8 @@
-// 插件产物（Loon / Shadowrocket 共用 plugin/ 适配层）：Node vm mock 宿主
-// （$request/$done/$httpClient/$persistentStore/$argument）跑双平台 bundle，
+// 插件产物（Loon / Shadowrocket / Quantumult X 共用 plugin/ 适配层）：
+// Node vm mock 宿主（Loon/Shadowrocket: $httpClient/$persistentStore/
+// $argument；QX: $task.fetch/$prefs/$environment）跑三平台 bundle，
 // 验证 ping、token、管理 UI、search→comment 链路（含 XML/ASS/二进制格式）、
-// env 持久化、cron、--no-ui、Shadowrocket descriptor/参数/缺失全局冷路径。
+// env 持久化、cron、--no-ui、descriptor/参数/缺失全局冷路径。
 import test from 'node:test';
 import assert from 'node:assert';
 import vm from 'node:vm';
@@ -144,7 +145,7 @@ test('Loon bundle: ping, token, UI and search-to-comment flow', async () => {
   assert.match(ui.response.body, /<html/i);
   // loon 为本地持久化平台：UI 配置检查应与 node 同等放行，
   // 不得要求 DEPLOY_PLATFROM_PROJECT/TOKEN；本地弹幕不得误判云端
-  assert.match(ui.response.body, /\['node', 'loon', 'shadowrocket'\]\.includes\(deployPlatform\.toLowerCase\(\)\)/);
+  assert.match(ui.response.body, /\['node', 'loon', 'shadowrocket', 'quantumultx'\]\.includes\(deployPlatform\.toLowerCase\(\)\)/);
   assert.match(ui.response.body, /localDanmuIsCloud = false/);
 
   const urls = [];
@@ -403,6 +404,89 @@ test('Loon bundle: env override persists across invocations, cron completes', as
   const favoritesAfter = JSON.parse(dueStore.get('danmu-loon:snap:favoritesCache'));
   assert.ok(favoritesAfter['插件构建测试'].refreshSchedule.lastRunAt > 0,
     'cron 有到期应刷新并落盘 lastRunAt');
+});
+
+test('Loon bundle: dirty-tracked snapshot save skips unchanged keys', async () => {
+  build();
+  const bundle = await fs.readFile(new URL('../../dist/danmu-loon.js', import.meta.url), 'utf8');
+  class TrackingMap extends Map {
+    constructor() { super(); this.writes = []; }
+    set(key, value) { this.writes.push(key); return super.set(key, value); }
+  }
+  const store = new TrackingMap();
+  const snapWrites = () => store.writes
+    .filter(key => key.includes(':snap:'))
+    .map(key => key.slice(key.indexOf(':snap:') + 6));
+
+  // 首轮 search→bangumi→comment 建齐快照（首次运行无基线、全量落）
+  const search = await runBundle(bundle, {
+    request: get(`http://danmu.loon/testtoken/api/v2/search/anime?keyword=${encodeURIComponent('插件构建测试')}`),
+    store,
+  });
+  const animeId = JSON.parse(search.response.body).animes[0].animeId;
+  const bangumi = await runBundle(bundle, {
+    request: get(`http://danmu.loon/testtoken/api/v2/bangumi/${animeId}`), store,
+  });
+  const episodeId = JSON.parse(bangumi.response.body).bangumi.episodes[0].episodeId;
+  await runBundle(bundle, {
+    request: get(`http://danmu.loon/testtoken/api/v2/comment/${episodeId}`), store,
+  });
+  for (const key of ['animes', 'episodeIds', 'searchCache', 'favoritesCache']) {
+    assert.ok(store.has(`danmu-loon:snap:${key}`), `首轮应落 ${key} 快照`);
+  }
+
+  // 同集 comment 再拉：animes/episodeIds/searchCache/favorites/lastSelect
+  // 未变更应跳过 stringify 与写入，只落每请求必变的记录类键
+  store.writes.length = 0;
+  const logs = [];
+  const comment = await runBundle(bundle, {
+    request: get(`http://danmu.loon/testtoken/api/v2/comment/${episodeId}`), store, logs,
+  });
+  assert.strictEqual(comment.response.status, 200, comment.response.body);
+  const written = snapWrites();
+  // lastSelectMap 由业务中途显式单键保存（强制落），不在尾部跳过断言内
+  for (const key of ['animes', 'episodeIds', 'searchCache', 'favoritesCache']) {
+    assert.ok(!written.includes(key), `未变更键 ${key} 不应重落，实际写入: ${written.join(',')}`);
+  }
+  assert.ok(written.includes('reqRecords'), `请求记录应落盘，实际写入: ${written.join(',')}`);
+  const doneLine = logs.find(line => line.includes('checkpoint done'));
+  const savedMatch = /saved=true\((\d+)\/10\)/.exec(doneLine || '');
+  assert.ok(savedMatch && Number(savedMatch[1]) < 10, `checkpoint 应带落盘键数且 <10: ${doneLine}`);
+
+  // 新关键词搜索：searchCache 变脏应落，favorites 仍跳过
+  store.writes.length = 0;
+  await runBundle(bundle, {
+    request: get(`http://danmu.loon/testtoken/api/v2/search/anime?keyword=${encodeURIComponent('另一部剧')}`),
+    store,
+  });
+  assert.ok(snapWrites().includes('searchCache'), '新搜索应落 searchCache');
+  assert.ok(!snapWrites().includes('favoritesCache'), '搜索不应重落 favoritesCache');
+
+  // 单源排查：searchCache 落盘抑制不被脏标记绕过，热缓存不被污染
+  store.writes.length = 0;
+  await runBundle(bundle, {
+    request: get(`http://danmu.loon/testtoken/api/v2/search/anime?keyword=${encodeURIComponent('单源排查')}&plugin_sources=custom`),
+    store,
+  });
+  assert.ok(!snapWrites().includes('searchCache'), '单源排查不应落 searchCache');
+  const cachedRaw = store.get('danmu-loon:snap:searchCache');
+  assert.ok(!cachedRaw.includes('单源排查'), '单源结果不应进热缓存快照');
+
+  // 改配置后跨调用恢复（env 覆盖独立键，不受脏标记影响）
+  const setEnv = await runBundle(bundle, {
+    request: {
+      url: 'http://danmu.loon/admintoken/api/env/set',
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ key: 'DANMU_OFFSET', value: '5' }),
+    },
+    store,
+  });
+  assert.strictEqual(setEnv.response.status, 200, setEnv.response.body);
+  const config = await runBundle(bundle, {
+    request: get('http://danmu.loon/admintoken/api/config'), store,
+  });
+  assert.strictEqual(String(JSON.parse(config.response.body).originalEnvVars.DANMU_OFFSET), '5');
 });
 
 test('Loon bundle: --no-ui build serves explicit stub and API still works', async () => {
@@ -765,4 +849,422 @@ test('Shadowrocket bundle: tencent streaming sample, no L2 comment cache persist
   assert.ok(!keys.some(key => key.includes('snap:comment')), keys.join(','));
   assert.ok(!keys.some(key => key.includes('comment-cache:')),
     `Shadowrocket 不应持久化 L2 弹幕缓存: ${keys.join(',')}`);
+});
+
+// ---------- Quantumult X mock 宿主 ----------
+// $task.fetch（Promise，statusCode/headers/body/bodyBytes，失败 reason.error）、
+// $prefs、$environment.variables；故意不注入 $httpClient/$persistentStore/
+// $argument，证明 QX 路径不依赖另两平台宿主 API。
+function makeTaskFetch(requests, urls = [], seenOptions = []) {
+  return options => {
+    seenOptions.push(options);
+    const request = new URL(options.url);
+    requests.push(request.pathname);
+    urls.push(options.url);
+    const reply = data => {
+      const body = JSON.stringify(data);
+      return Promise.resolve({
+        statusCode: 200,
+        headers: { 'content-type': 'application/json' },
+        body,
+        bodyBytes: new TextEncoder().encode(body).buffer,
+      });
+    };
+    if (request.hostname === 'passport.bilibili.com') {
+      return reply({ code: 0, data: { url: 'https://example.invalid/qr', qrcode_key: 'testkey' } });
+    }
+    if (request.origin !== 'https://loon.test') {
+      return Promise.reject({ error: `unexpected upstream: ${options.url}` });
+    }
+    if (request.pathname === '/api/v2/search/anime') {
+      return reply({ animes: [{
+        animeId: 9001, bangumiId: '9001', animeTitle: '插件构建测试',
+        startDate: '2026-01-01', type: 'tvseries', typeDescription: 'TV',
+      }] });
+    }
+    if (request.pathname === '/api/v2/bangumi/9001') {
+      return reply({ bangumi: { episodes: [{
+        episodeId: 900101, episodeTitle: '第1集', episodeNumber: '1',
+      }] } });
+    }
+    if (request.pathname === '/api/v2/comment/900101') {
+      return reply({ comments: COMMENTS });
+    }
+    return Promise.reject({ error: `unexpected upstream path: ${request.pathname}` });
+  };
+}
+
+async function runBundleQx(bundle, { request = null, store = new Map(), requests = [], urls = [], seenOptions = [], omitGlobals = false, logs = null, variables = null, sourcePath = null, taskFetch = null, prefsFailKeys = null } = {}) {
+  let doneArg;
+  let doneCount = 0;
+  const context = vm.createContext({
+    ...(omitGlobals ? {} : {
+      URL, URLSearchParams, TextEncoder, TextDecoder, Headers, Response, Request,
+      AbortController, AbortSignal, Blob, File, FormData, Buffer, btoa, atob,
+      structuredClone, queueMicrotask, crypto: globalThis.crypto,
+    }),
+    console: {
+      log: (...args) => { if (logs) logs.push(args.join(' ')); },
+      info() {}, warn() {}, error() {}, debug() {},
+    },
+    setTimeout, clearTimeout,
+    $environment: {
+      ...(variables !== null || !sourcePath ? { variables: variables ?? {
+        token: 'testtoken', adminToken: 'admintoken',
+        SOURCE_ORDER: 'custom', CUSTOM_SOURCE_API_URL: 'https://loon.test',
+      } } : {}),
+      ...(sourcePath ? { sourcePath } : {}),
+    },
+    $prefs: {
+      valueForKey: key => (store.has(key) ? store.get(key) : null),
+      setValueForKey: (value, key) => {
+        if (prefsFailKeys?.some(suffix => key.endsWith(suffix))) return false;
+        if (value === undefined) store.delete(key);
+        else store.set(key, value);
+        return true;
+      },
+      removeValueForKey: key => { store.delete(key); return true; },
+    },
+    $task: { fetch: taskFetch || makeTaskFetch(requests, urls, seenOptions) },
+    $notify() {},
+    fetch: () => Promise.reject(new Error('Load failed')),
+    $done: arg => { doneCount++; doneArg = arg; },
+    ...(request ? { $request: request } : {}),
+  });
+  new vm.Script(bundle, { filename: 'danmu-quantumultx.js' }).runInContext(context, { timeout: 10000 });
+  const deadline = Date.now() + 15000;
+  while (doneCount === 0 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.strictEqual(doneCount, 1, '$done 应恰好调用一次');
+  return doneArg;
+}
+
+test('Quantumult X bundle: descriptor, ping, token, UI and search-to-comment flow', async () => {
+  build(['--script-url', 'https://gist.example.invalid/raw/danmu-quantumultx.js'], 'build-quantumultx.js');
+  const bundle = await fs.readFile(new URL('../../dist/danmu-quantumultx.js', import.meta.url), 'utf8');
+  const descriptor = await fs.readFile(new URL('../../dist/danmu-quantumultx.conf', import.meta.url), 'utf8');
+
+  // descriptor 断言：rewrite/task/filter/mitm 四段、script 绝对地址带
+  // ?v= 与 #token/adminToken hash 参数、cron 6 小时、hostname danmu.qx
+  assert.match(descriptor, /\[rewrite_local\]\n\^http:\/\/danmu\\\.qx\/ url script-analyze-echo-response https:\/\/gist\.example\.invalid\/raw\/danmu-quantumultx\.js\?v=\d+\.\d+\.\d+\+(?:dev|[0-9a-f]{7})#token=87654321&adminToken=\n/);
+  assert.match(descriptor, /\[task_local\]\n0 \*\/6 \* \* \* https:\/\/gist\.example\.invalid\/raw\/danmu-quantumultx\.js\?v=[^#\s]+#token=87654321&adminToken=, tag=danmu_api_cron, enabled=true/);
+  assert.match(descriptor, /\[filter_local\]\nhost, danmu\.qx, direct/);
+  assert.match(descriptor, /\[mitm\]\nhostname = danmu\.qx/);
+  assert.ok(!/lastRun(?!At)|comment-segments/.test(bundle), '发布产物不得残留 lastRun 诊断代码');
+  assert.ok(!descriptor.includes('danmuLimit') && !descriptor.includes('sources'),
+    'descriptor 不得有 danmuLimit/sources 参数');
+
+  const store = new Map();
+  const requests = [];
+  const logs = [];
+  const seenOptions = [];
+  const run = options => runBundleQx(bundle, { store, requests, logs, seenOptions, ...options });
+
+  const ping = await run({ request: get('http://danmu.qx/ping') });
+  assert.strictEqual(ping.status, 'HTTP/1.1 200 OK', '$done status 应为整行');
+  const pingData = JSON.parse(ping.body);
+  assert.strictEqual(pingData.platform, 'quantumultx');
+  assert.match(pingData.build, /^\d+\.\d+\.\d+\+(?:dev|[0-9a-f]{7})$/);
+  assert.ok(!('lastRun' in pingData));
+
+  const wrongToken = await run({
+    request: get('http://danmu.qx/wrongtoken/api/v2/search/anime?keyword=x'),
+  });
+  assert.strictEqual(wrongToken.status, 'HTTP/1.1 401 Unauthorized');
+
+  const ui = await run({ request: get('http://danmu.qx/admintoken/admin') });
+  assert.strictEqual(ui.status, 'HTTP/1.1 200 OK');
+  assert.match(ui.body, /<html/i);
+  assert.match(ui.body, /localDanmuIsCloud = false/, 'QX 应为本地持久化平台');
+
+  const urls = [];
+  const search = await runBundleQx(bundle, {
+    request: get(`http://danmu.qx/testtoken/api/v2/search/anime?keyword=${encodeURIComponent('插件构建测试')}`),
+    store, requests, urls, seenOptions,
+  });
+  assert.strictEqual(search.status, 'HTTP/1.1 200 OK', search.body);
+  assert.ok(urls.some(url => url.includes(encodeURIComponent('插件构建测试'))), urls.join(' '));
+  assert.ok(!urls.some(url => url.includes('%25E6')), '已编码关键词不得二次编码');
+  const animeId = JSON.parse(search.body).animes[0].animeId;
+
+  const bangumi = await run({
+    request: get(`http://danmu.qx/testtoken/api/v2/bangumi/${animeId}`),
+  });
+  assert.strictEqual(bangumi.status, 'HTTP/1.1 200 OK', bangumi.body);
+  const episodeId = JSON.parse(bangumi.body).bangumi.episodes[0].episodeId;
+
+  for (const [format, pattern] of [['json', /插件构建回归测试/], ['xml', /<d p=/], ['ass', /\[Script Info\]/]]) {
+    const comment = await run({
+      request: get(`http://danmu.qx/testtoken/api/v2/comment/${episodeId}?format=${format}`),
+    });
+    assert.strictEqual(comment.status, 'HTTP/1.1 200 OK', comment.body);
+    assert.match(comment.body, pattern);
+  }
+  const binary = await run({
+    request: get(`http://danmu.qx/testtoken/api/v2/comment/${episodeId}?format=bili.pb`),
+  });
+  assert.notStrictEqual(binary.status, 'HTTP/1.1 200 OK');
+  assert.match(binary.body, /二进制|Quantumult X/);
+
+  // B 站扫码走裸 fetch 垫片（底层 $task.fetch 桥接），不扩 httpGet 门控
+  const qr = await run({
+    request: {
+      url: 'http://danmu.qx/admintoken/api/cookie/qr/generate',
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    },
+  });
+  assert.strictEqual(qr.status, 'HTTP/1.1 200 OK', qr.body);
+  assert.strictEqual(JSON.parse(qr.body).success, true);
+
+  // $task.fetch 请求形状：method/headers/opts.redirection/auto-cookie
+  assert.ok(seenOptions.length > 0);
+  assert.ok(seenOptions.every(option => option.opts && option.opts['auto-cookie'] === false
+    && typeof option.opts.redirection === 'boolean' && option.method),
+  JSON.stringify(seenOptions[0]));
+
+  // 存储前缀 danmu-qx:、不落 L2 弹幕缓存、日志检查点不含 token
+  assert.ok([...store.keys()].length > 0);
+  assert.ok([...store.keys()].every(key => key.startsWith('danmu-qx:')), [...store.keys()].join(','));
+  assert.ok(![...store.keys()].some(key => key.includes('comment-cache:')),
+    'QX 不应持久化 L2 弹幕缓存');
+  assert.ok(logs.some(line => line.includes('[danmu-qx] checkpoint start')
+    && /build=\d+\.\d+\.\d+\+(?:dev|[0-9a-f]{7})/.test(line)), logs.join('\n'));
+  assert.ok(!logs.join('\n').includes('testtoken'), '日志不得含 token');
+
+  // cron 无 $request：$done() 无参结束
+  const cron = await run({});
+  assert.strictEqual(cron, undefined);
+});
+
+test('Quantumult X bundle: env override persists via $prefs, Docker defaults, sourcePath params', async () => {
+  const bundle = await fs.readFile(new URL('../../dist/danmu-quantumultx.js', import.meta.url), 'utf8');
+  const unwrap = value => (value && typeof value === 'object' && 'value' in value ? value.value : value);
+
+  // 初装默认与 Docker 一致（hash 参数只有 token/adminToken 时）
+  const freshStore = new Map();
+  const config = await runBundleQx(bundle, {
+    request: get('http://danmu.qx/admintoken/api/config'),
+    store: freshStore,
+    variables: { token: 'testtoken', adminToken: 'admintoken' },
+  });
+  assert.strictEqual(config.status, 'HTTP/1.1 200 OK', config.body);
+  const envs = JSON.parse(config.body).envs;
+  assert.deepStrictEqual(unwrap(envs.SOURCE_ORDER), ['douban', '360', 'renren', 'hanjutv']);
+  assert.strictEqual(Number(unwrap(envs.DANMU_LIMIT)), 0, '弹幕默认不限');
+  assert.strictEqual(envs.deployPlatform, 'quantumultx');
+
+  // 管理 UI 保存 env 覆盖落 $prefs，跨调用读回且优先于 hash 参数
+  const setEnv = await runBundleQx(bundle, {
+    request: {
+      url: 'http://danmu.qx/admintoken/api/env/set',
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      bodyBytes: new TextEncoder().encode(JSON.stringify({ key: 'DANMU_OFFSET', value: '3' })).buffer,
+    },
+    store: freshStore,
+    variables: { token: 'testtoken', adminToken: 'admintoken', DANMU_OFFSET: '9' },
+  });
+  assert.strictEqual(setEnv.status, 'HTTP/1.1 200 OK', setEnv.body);
+  assert.ok(freshStore.has('danmu-qx:env-overrides'), [...freshStore.keys()].join(','));
+  const savedConfig = await runBundleQx(bundle, {
+    request: get('http://danmu.qx/admintoken/api/config'),
+    store: freshStore,
+    variables: { token: 'testtoken', adminToken: 'admintoken', DANMU_OFFSET: '9' },
+  });
+  assert.strictEqual(String(JSON.parse(savedConfig.body).originalEnvVars.DANMU_OFFSET), '3',
+    '已保存 env 覆盖应优先于 hash 参数');
+
+  // 管理 UI 保存 DANMU_LIMIT=5 后生效且优先于 hash 参数里的旧值
+  const setLimit = await runBundleQx(bundle, {
+    request: {
+      url: 'http://danmu.qx/admintoken/api/env/set',
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      bodyBytes: new TextEncoder().encode(JSON.stringify({ key: 'DANMU_LIMIT', value: '5' })).buffer,
+    },
+    store: freshStore,
+    variables: { token: 'testtoken', adminToken: 'admintoken', DANMU_LIMIT: '9' },
+  });
+  assert.strictEqual(setLimit.status, 'HTTP/1.1 200 OK', setLimit.body);
+  const limitConfig = await runBundleQx(bundle, {
+    request: get('http://danmu.qx/admintoken/api/config'),
+    store: freshStore,
+    variables: { token: 'testtoken', adminToken: 'admintoken', DANMU_LIMIT: '9' },
+  });
+  assert.strictEqual(Number(unwrap(JSON.parse(limitConfig.body).envs.DANMU_LIMIT)), 5,
+    '管理 UI 已保存 DANMU_LIMIT 应优先于 hash 参数');
+
+  // 旧版 QX 无 $environment.variables：回退解析 sourcePath 的 hash
+  const legacy = await runBundleQx(bundle, {
+    request: get('http://danmu.qx/admintoken/api/config'),
+    store: new Map(),
+    sourcePath: 'https://gist.example.invalid/raw/danmu-quantumultx.js?v=1.23.2+dev#token=testtoken&adminToken=admintoken',
+  });
+  assert.strictEqual(legacy.status, 'HTTP/1.1 200 OK', legacy.body);
+  assert.strictEqual(JSON.parse(legacy.body).envs.deployPlatform, 'quantumultx');
+
+  // variables 为空对象时同样回退 sourcePath hash，token 不得静默变默认值
+  const emptyVars = await runBundleQx(bundle, {
+    request: get('http://danmu.qx/admintoken/api/config'),
+    store: new Map(),
+    variables: {},
+    sourcePath: 'https://gist.example.invalid/raw/danmu-quantumultx.js?v=1.23.2+dev#token=testtoken&adminToken=admintoken',
+  });
+  assert.strictEqual(emptyVars.status, 'HTTP/1.1 200 OK', emptyVars.body);
+  assert.strictEqual(JSON.parse(emptyVars.body).envs.deployPlatform, 'quantumultx');
+});
+
+test('Quantumult X bundle: missing host globals cold path via JSC polyfill', async () => {
+  const bundle = await fs.readFile(new URL('../../dist/danmu-quantumultx.js', import.meta.url), 'utf8');
+  const store = new Map();
+  const requests = [];
+  const run = options => runBundleQx(bundle, { store, requests, omitGlobals: true, ...options });
+
+  const ping = await run({ request: get('http://danmu.qx/ping') });
+  assert.strictEqual(JSON.parse(ping.body).platform, 'quantumultx');
+
+  const search = await run({
+    request: get(`http://danmu.qx/testtoken/api/v2/search/anime?keyword=${encodeURIComponent('插件构建测试')}`),
+  });
+  assert.strictEqual(search.status, 'HTTP/1.1 200 OK', search.body);
+  const animeId = JSON.parse(search.body).animes[0].animeId;
+  const bangumi = await run({
+    request: get(`http://danmu.qx/testtoken/api/v2/bangumi/${animeId}`),
+  });
+  assert.strictEqual(bangumi.status, 'HTTP/1.1 200 OK', bangumi.body);
+  const episodeId = JSON.parse(bangumi.body).bangumi.episodes[0].episodeId;
+  const comment = await run({
+    request: get(`http://danmu.qx/testtoken/api/v2/comment/${episodeId}`),
+  });
+  assert.strictEqual(comment.status, 'HTTP/1.1 200 OK', comment.body);
+  assert.strictEqual(JSON.parse(comment.body).comments[0].m, COMMENTS[0].m);
+
+  const ui = await run({ request: get('http://danmu.qx/admintoken/admin') });
+  assert.strictEqual(ui.status, 'HTTP/1.1 200 OK', ui.body.slice(0, 200));
+});
+
+test('Quantumult X bundle: http-probe diagnostic endpoint removed', async () => {
+  build(['--script-url', 'https://gist.example.invalid/raw/danmu-quantumultx.js'], 'build-quantumultx.js');
+  const bundle = await fs.readFile(new URL('../../dist/danmu-quantumultx.js', import.meta.url), 'utf8');
+  assert.ok(!bundle.includes('http-probe'), '发布产物不得残留探针端点');
+  const requests = [];
+  const probe = await runBundleQx(bundle, {
+    request: get('http://danmu.qx/testtoken/api/debug/http-probe?url=https%3A%2F%2Fexample.invalid%2F'),
+    requests,
+  });
+  assert.strictEqual(probe.status, 'HTTP/1.1 404 Not Found', probe.body);
+  assert.match(probe.body, /Not found/);
+  assert.strictEqual(requests.length, 0, '探针删除后不得再向任意 URL 发请求');
+});
+
+test('Quantumult X bundle: http concurrency unlimited', async () => {
+  build(['--script-url', 'https://gist.example.invalid/raw/danmu-quantumultx.js'], 'build-quantumultx.js');
+  const bundle = await fs.readFile(new URL('../../dist/danmu-quantumultx.js', import.meta.url), 'utf8');
+
+  // 并发不限流：与 Loon/Shadowrocket 一致，腾讯 60 个分片并行下载时宿主
+  // 同时在途的 $task.fetch 峰值应超过此前 32 的排队上限
+  const store = new Map();
+  store.set('danmu-qx:snap:episodeIds', JSON.stringify([
+    { id: 10129, url: 'https://v.qq.com/x/cover/abc123/vid123456.html', title: '【qq】 第1集' },
+  ]));
+  store.set('danmu-qx:snap:episodeNum', '10129');
+  const segmentTotal = 60;
+  let active = 0;
+  let maxActive = 0;
+  let segmentCalls = 0;
+  const taskFetch = options => {
+    const url = new URL(options.url);
+    const reply = (data, type = 'application/json') => {
+      const body = typeof data === 'string' ? data : JSON.stringify(data);
+      return Promise.resolve({
+        statusCode: 200,
+        headers: { 'content-type': type },
+        body,
+        bodyBytes: new TextEncoder().encode(body).buffer,
+      });
+    };
+    if (url.hostname === 'v.qq.com') {
+      return reply('<html><head><title>测试剧_腾讯视频</title></head></html>', 'text/html');
+    }
+    if (url.pathname.startsWith('/barrage/base/')) {
+      const segmentIndex = {};
+      for (let i = 0; i < segmentTotal; i++) {
+        segmentIndex[i] = { segment_name: `t/v1/${i * 30000}/${(i + 1) * 30000}`, segment_start: i * 30000 };
+      }
+      return reply({ segment_index: segmentIndex });
+    }
+    if (url.pathname.startsWith('/barrage/segment/')) {
+      segmentCalls++;
+      active++;
+      maxActive = Math.max(maxActive, active);
+      const seg = Number(url.pathname.split('/').at(-2)) / 30000;
+      return new Promise(resolve => setTimeout(() => {
+        active--;
+        resolve(reply({
+          barrage_list: [{ time_offset: seg * 30000, content: `弹幕${seg}`, content_style: '', up_count: 0 }],
+        }));
+      }, 100));
+    }
+    return Promise.reject({ error: `unexpected upstream: ${options.url}` });
+  };
+  const comment = await runBundleQx(bundle, {
+    request: get('http://danmu.qx/testtoken/api/v2/comment/10129'),
+    store,
+    variables: { token: 'testtoken', adminToken: 'admintoken' },
+    taskFetch,
+  });
+  assert.strictEqual(comment.status, 'HTTP/1.1 200 OK', comment.body.slice(0, 300));
+  assert.strictEqual(segmentCalls, segmentTotal);
+  assert.ok(maxActive > 32, `QX 并发应不限流、峰值超过 32，实际峰值 ${maxActive}（分片请求 ${segmentCalls}）`);
+  assert.strictEqual(JSON.parse(comment.body).comments.length, segmentTotal);
+});
+
+test('Quantumult X bundle: host timeout normalized to AbortError fast retry, save failure keys in checkpoint', async () => {
+  build(['--script-url', 'https://gist.example.invalid/raw/danmu-quantumultx.js'], 'build-quantumultx.js');
+  const bundle = await fs.readFile(new URL('../../dist/danmu-quantumultx.js', import.meta.url), 'utf8');
+  const store = new Map();
+
+  // 先走通 search→bangumi 建立 custom 分集映射
+  const search = await runBundleQx(bundle, {
+    request: get(`http://danmu.qx/testtoken/api/v2/search/anime?keyword=${encodeURIComponent('插件构建测试')}`),
+    store,
+  });
+  assert.strictEqual(search.status, 'HTTP/1.1 200 OK', search.body);
+  const animeId = JSON.parse(search.body).animes[0].animeId;
+  const bangumi = await runBundleQx(bundle, {
+    request: get(`http://danmu.qx/testtoken/api/v2/bangumi/${animeId}`),
+    store,
+  });
+  assert.strictEqual(bangumi.status, 'HTTP/1.1 200 OK', bangumi.body);
+  const episodeId = JSON.parse(bangumi.body).bangumi.episodes[0].episodeId;
+
+  // comment 上游恒回宿主超时 reason：归一 AbortError 后 retries=1 走
+  // 100ms 快重试（普通错误退避 1000ms），两次请求且总耗时明显低于 1 秒；
+  // 同时让 snap:reqRecords 落盘失败（每请求必变、脏标记必落），
+  // checkpoint 应带失败键名；animes 本轮未变更会被脏标记跳过、不尝试写
+  let commentCalls = 0;
+  const logs = [];
+  const startedAt = Date.now();
+  const comment = await runBundleQx(bundle, {
+    request: get(`http://danmu.qx/testtoken/api/v2/comment/${episodeId}`),
+    store,
+    logs,
+    prefsFailKeys: ['snap:reqRecords'],
+    taskFetch: options => {
+      if (new URL(options.url).pathname.startsWith('/api/v2/comment/')) {
+        commentCalls++;
+        return Promise.reject({ error: 'The request timed out.' });
+      }
+      return Promise.reject({ error: `unexpected upstream: ${options.url}` });
+    },
+  });
+  const elapsed = Date.now() - startedAt;
+  assert.strictEqual(comment.status, 'HTTP/1.1 200 OK', comment.body.slice(0, 300));
+  assert.strictEqual(commentCalls, 2, '超时应重试一次');
+  assert.ok(elapsed < 800, `AbortError 应快重试，总耗时 ${elapsed}ms`);
+  assert.ok(logs.some(line => line.includes('checkpoint done') && line.includes('saved=false(reqRecords)')),
+    `checkpoint 应带落盘失败键名: ${logs.join(' | ')}`);
 });
