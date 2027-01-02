@@ -257,6 +257,8 @@ search/match 软截止（Loon 版专属，固定预算不可配置）：search �
 
 ## Shadowrocket 小火箭模块
 
+[![一键安装到 Shadowrocket](https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-Shadowrocket-7D8EEB?style=for-the-badge)](https://lowertop.github.io/Shadowrocket-First/redirect.html?url=shadowrocket%3A%2F%2Finstall%3Fmodule%3Dhttps%3A%2F%2Fgist.githubusercontent.com%2Fhuangxd-%2Fefef37c0c3d7962d44fc02926e911362%2Fraw%2Fdanmu-shadowrocket.module)
+
 与 Loon 相同路线、共用同一份核心代码与 `plugin/` 适配层：`build-shadowrocket-module.js`（`build-plugin.js --target shadowrocket`）用 esbuild 直接打包原代码，生成可在 Shadowrocket 中运行的模块。假域名 `danmu.shadowrocket` 的请求被脚本拦截生成响应，本机播放器访问 `http://danmu.shadowrocket/<token>/` 即可，SenPlayer 等播放器同理。
 
 ```bash
@@ -266,7 +268,7 @@ npm run build-shadowrocket-module:debug      # 未压缩版，便于排查
 node build-shadowrocket-module.js --script-url <脚本托管地址>   # 模块壳子引用远程脚本（自动更新）
 ```
 
-发布版将由 GitHub Actions 在 `main` 更新后自动构建并上传到分发 Gist，Shadowrocket 中直接用此地址添加模块（壳子内引用同 Gist 的脚本，更新后自动拉取新版）：`https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/danmu-shadowrocket.module`（该地址在 Shadowrocket 构建合入 `main` 且 workflow 增加构建步骤后生效；真机验证阶段请使用测试 Gist 地址。）
+发布版由 GitHub Actions 在 `main` 更新后自动构建并上传到分发 Gist，Shadowrocket 中直接用此地址添加模块（壳子内引用同 Gist 的脚本，更新后自动拉取新版）：`https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/danmu-shadowrocket.module`
 
 模块参数（在模块「编辑参数」里改，需 Shadowrocket 2.2.65+ 的模块参数支持）：`token`（API 路径 token，强烈建议改掉默认值，只用字母数字）、`adminToken`（管理 UI 与配置写入所需，留空则管理功能不可用）、`sources`（启用源，留空与 Docker 一致、默认 `douban,360,renren,hanjutv` 4 源；想多开逗号分隔如 `bilibili,tencent,iqiyi,youku`）。脚本引擎写死 `webview`（真机实测 `jsc` 在大弹幕集会被 iOS 网络扩展内存上限杀掉，`webview` 同集可用）；弹幕默认不限，上限可在管理 UI 用现有 `DANMU_LIMIT`（单位千条）设置。管理 UI 在 `http://danmu.shadowrocket/<adminToken>`；健康检查 `GET http://danmu.shadowrocket/ping`（返回 platform、version、构建标记 `build`（版本号+构建提交短 SHA，本地构建为 `版本号+dev`，与模块壳子 script-path 的 `?v=` 一致），可确认真机跑的产物版本）。收藏定时刷新由模块内每 6 小时的 cron 脚本执行到期项。注意管理 UI 保存的设置（env 覆盖）优先于模块参数，改模块 token/sources 前先确认管理 UI 里没存旧值。
 

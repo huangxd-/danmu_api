@@ -1,7 +1,8 @@
 name: Build Plugins
 
-# main 有新提交（含 PR 合入产生的 merge commit）后，自动构建 Forward、Loon
-# 插件及 Bun 占位产物并上传到分发 Gist 替换旧版；也可手动 workflow_dispatch 触发。
+# main 有新提交（含 PR 合入产生的 merge commit）后，自动构建 Forward、Loon、
+# Shadowrocket 插件及 Bun 占位产物并上传到分发 Gist 替换旧版；也可手动
+# workflow_dispatch 触发。
 #
 # 前置条件（仓库管理员手动配置一次）：
 #   Settings → Secrets and variables → Actions → 新增 Secret：GIST_TOKEN
@@ -27,6 +28,7 @@ env:
   GIST_ID: efef37c0c3d7962d44fc02926e911362
   GIST_OWNER: huangxd-
   LOON_SCRIPT_URL: https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/danmu-loon.js
+  SHADOWROCKET_SCRIPT_URL: https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/danmu-shadowrocket.js
 
 jobs:
   build-and-upload:
@@ -50,6 +52,9 @@ jobs:
 
       - name: Build Loon plugin
         run: node build-loon-plugin.js --script-url "$LOON_SCRIPT_URL"
+
+      - name: Build Shadowrocket module
+        run: node build-shadowrocket-module.js --script-url "$SHADOWROCKET_SCRIPT_URL"
 
       - name: Build Bun artifacts (placeholder)
         run: node scripts/build-bun.js
