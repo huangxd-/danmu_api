@@ -1593,15 +1593,15 @@ export default class BilibiliSource extends BaseSource {
     };
 
     const ctx = bilibiliSegmentContext.get(segment);
+    const accessKey = String(globals.bilibiliAccessKey || '').trim();
     if (!ctx) {
-      const rawUrl = segment.url.split('#')[0];
-      const appAccessKey = segment.channel === 'app' ? String(globals.bilibiliAccessKey || '').trim() : '';
-      const requestUrl = appAccessKey
-        ? `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}access_key=${encodeURIComponent(appAccessKey)}`
-        : rawUrl;
+      const urlParams = Object.fromEntries(urlObj.searchParams);
+      const requestUrl = segment.channel === 'app' && accessKey && urlParams.oid && urlParams.segment_index
+        ? this._buildAppSegmentUrl(urlParams, accessKey)
+        : segment.url.split('#')[0];
       const response = await httpGet(requestUrl, {
         headers: {
-          "User-Agent": BILIBILI_WEB_USER_AGENT,
+          "User-Agent": segment.channel === 'app' ? "Mozilla/5.0 Android" : BILIBILI_WEB_USER_AGENT,
           "Referer": BILIBILI_WEB_REFERER,
           "Cookie": globals.bilibliCookie
         },
@@ -1611,9 +1611,13 @@ export default class BilibiliSource extends BaseSource {
       return await parsePayload(response);
     }
 
-    const accessKey = String(globals.bilibiliAccessKey || '').trim();
     const buildUrl = (channel) => channel === 'app'
-      ? `https://api.bilibili.com/x/v2/dm/list/seg.so?type=1&oid=${ctx.cid}${ctx.aid ? `&pid=${ctx.aid}` : ''}&segment_index=${ctx.index}&access_key=${encodeURIComponent(accessKey)}`
+      ? this._buildAppSegmentUrl({
+        type: 1,
+        oid: ctx.cid,
+        ...(ctx.aid ? { pid: ctx.aid } : {}),
+        segment_index: ctx.index,
+      }, accessKey)
       : `https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=${ctx.cid}${ctx.aid ? `&pid=${ctx.aid}` : ''}&segment_index=${ctx.index}`;
 
     const fetchChannel = (channel) => async () => {
@@ -1668,6 +1672,36 @@ export default class BilibiliSource extends BaseSource {
       .replace(/\)/g, '%29')
       .replace(/\*/g, '%2A')
       .replace(/%20/g, '+');
+  }
+
+  // APP 参数按 key 排序后序列化为 query
+  _stringifyAppParams(params) {
+    return Object.keys(params)
+      .sort()
+      .map(k => `${k}=${this._javaUrlEncode(String(params[k]))}`)
+      .join('&');
+  }
+
+  _signAppParams(params) {
+    return md5(this._stringifyAppParams(params) + BilibiliSource.APP_SEC);
+  }
+
+  // 补齐 Android 客户端公共参数并签名
+  // seg.so 仅在 platform=android 时校验 access_key，缺失则按匿名返回
+  _buildAppSignedQuery(params) {
+    const signed = {
+      ...params,
+      mobi_app: 'android',
+      platform: 'android',
+      build: '8140200',
+      ts: Math.floor(Date.now() / 1000),
+      appkey: BilibiliSource.APP_KEY,
+    };
+    return `${this._stringifyAppParams(signed)}&sign=${this._signAppParams(signed)}`;
+  }
+
+  _buildAppSegmentUrl(params, accessKey) {
+    return `https://api.bilibili.com/x/v2/dm/list/seg.so?${this._buildAppSignedQuery({ ...params, access_key: accessKey })}`;
   }
 
   // 港澳台代理搜索请求

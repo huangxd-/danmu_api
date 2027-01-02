@@ -147,6 +147,27 @@ function mockBinaryResponse(bytes) {
   };
 }
 
+function assertAppSegmentRequest(target, expected) {
+  const url = new URL(target);
+  assert.equal(`${url.origin}${url.pathname}`, 'https://api.bilibili.com/x/v2/dm/list/seg.so');
+  assert.equal(url.hash, '');
+  const { sign, ts, ...params } = Object.fromEntries(url.searchParams);
+  assert.deepEqual(params, {
+    access_key: expected.access_key,
+    appkey: BilibiliSource.APP_KEY,
+    build: '8140200',
+    mobi_app: 'android',
+    oid: expected.oid,
+    ...(expected.pid ? { pid: expected.pid } : {}),
+    platform: 'android',
+    segment_index: expected.segment_index,
+    type: '1',
+  });
+  assert.ok(Math.abs(Number(ts) - Math.floor(Date.now() / 1000)) < 60, `ts 应为当前时间: ${ts}`);
+  const unsigned = Object.keys(params).concat('ts').sort().map(k => `${k}=${k === 'ts' ? ts : params[k]}`).join('&');
+  assert.equal(sign, md5(unsigned + BilibiliSource.APP_SEC));
+}
+
 test('youku APK 通道返回 code=-1 时按数据结果回退到 CDN 通道', async () => {
   Globals.init({ SOURCE_CHANNELS: 'youku:apk,cdn,web' });
   const calls = [];
@@ -437,14 +458,21 @@ test('bilibili app 弹幕通道使用 BILIBILI_ACCESS_KEY 而非从 Cookie 猜�
   assert.doesNotMatch(segments.segmentList[0].url, /0123456789abcdef/);
 });
 
-test('bilibili app 通道仅在实际取数时拼接 access_key', async () => {
+test('bilibili APP 签名与官方 appsign 向量一致', () => {
+  const source = new BilibiliSource();
+  assert.equal(source._signAppParams({
+    appkey: BilibiliSource.APP_KEY, id: 114514, str: '1919810', test: 'いいよ，こいよ',
+  }), '01479cf20504d865519ac50f33ba3a7d');
+});
+
+test('bilibili app 通道仅在实际取数时签名请求', async () => {
   Globals.init({ SOURCE_CHANNELS: 'bilibili:app', BILIBILI_ACCESS_KEY: 'access123' });
   const source = new BilibiliSource();
   source._extractVideoInfo = async () => ({ cid: '123', aid: '456', duration: 70 });
   const calls = [];
-  const fetchImpl = async (url) => {
+  const fetchImpl = async (url, init) => {
     const target = String(url);
-    calls.push(target);
+    calls.push({ target, headers: init?.headers || {} });
     if (target.includes('/x/v2/dm/web/view')) return mockBinaryResponse(new Uint8Array(0));
     if (target.includes('/x/v2/dm/list/seg.so')) return mockBinaryResponse(new Uint8Array(0));
     throw new Error(`unexpected fetch: ${target}`);
@@ -452,11 +480,76 @@ test('bilibili app 通道仅在实际取数时拼接 access_key', async () => {
   const { segmentList } = await withMockFetch(fetchImpl, () =>
     source.getEpisodeDanmuSegments('https://www.bilibili.com/video/BV1xx411c7mD')
   );
-  assert.doesNotMatch(segmentList[0].url, /access_key=/);
+  assert.doesNotMatch(segmentList[0].url, /access_key=|platform=|sign=/);
   const items = await withMockFetch(fetchImpl, () => source.getEpisodeSegmentDanmu(segmentList[0]));
   assert.deepEqual(items, []);
-  assert.equal(calls.filter(target => target.includes('/x/v2/dm/list/seg.so')).length, 1);
-  assert.match(calls.at(-1), /access_key=access123/);
+  const segmentCalls = calls.filter(call => call.target.includes('/x/v2/dm/list/seg.so'));
+  assert.equal(segmentCalls.length, 1);
+  assertAppSegmentRequest(segmentCalls[0].target, { access_key: 'access123', oid: '123', pid: '456', segment_index: '1' });
+  assert.equal(segmentCalls[0].headers['User-Agent'], 'Mozilla/5.0 Android');
+});
+
+test('bilibili 默认通道 web 分段失败回退 app 时同样签名请求', async () => {
+  Globals.init({ BILIBILI_ACCESS_KEY: 'access123' });
+  const source = new BilibiliSource();
+  source._extractVideoInfo = async () => ({ cid: '123', aid: '456', duration: 70 });
+  const calls = [];
+  const fetchImpl = async (url) => {
+    const target = String(url);
+    calls.push(target);
+    if (target.includes('/x/v2/dm/web/view')) return mockBinaryResponse(new Uint8Array(0));
+    if (target.includes('/x/v2/dm/web/seg.so')) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    if (target.includes('/x/v2/dm/list/seg.so')) return mockBinaryResponse(new Uint8Array(0));
+    throw new Error(`unexpected fetch: ${target}`);
+  };
+  const { segmentList } = await withMockFetch(fetchImpl, () =>
+    source.getEpisodeDanmuSegments('https://www.bilibili.com/video/BV1xx411c7mD')
+  );
+  assert.match(segmentList[0].url, /\/x\/v2\/dm\/web\/seg\.so\?/);
+  const items = await withMockFetch(fetchImpl, () => source.getEpisodeSegmentDanmu(segmentList[0]));
+  assert.deepEqual(items, []);
+  const appCalls = calls.filter(target => target.includes('/x/v2/dm/list/seg.so'));
+  assert.equal(appCalls.length, 1);
+  assertAppSegmentRequest(appCalls[0], { access_key: 'access123', oid: '123', pid: '456', segment_index: '1' });
+});
+
+test('bilibili 序列化后的 app 分段按原 query 重新签名且不带 hash 元数据', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'bilibili:app', BILIBILI_ACCESS_KEY: 'access123' });
+  const source = new BilibiliSource();
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ target: String(url), headers: init?.headers || {} });
+    return mockBinaryResponse(new Uint8Array(0));
+  };
+  const segment = JSON.parse(JSON.stringify({
+    type: 'bilibili1',
+    channel: 'app',
+    segment_start: 0,
+    segment_end: 70,
+    url: 'https://api.bilibili.com/x/v2/dm/list/seg.so?type=1&oid=123&pid=456&segment_index=1#combine_start=0&combine_end=360&combine_offset=0',
+  }));
+  const items = await withMockFetch(fetchImpl, () => source.getEpisodeSegmentDanmu(segment));
+  assert.deepEqual(items, []);
+  assert.equal(calls.length, 1);
+  assertAppSegmentRequest(calls[0].target, { access_key: 'access123', oid: '123', pid: '456', segment_index: '1' });
+  assert.equal(calls[0].headers['User-Agent'], 'Mozilla/5.0 Android');
+});
+
+test('bilibili 序列化后的 app 分段缺少 access_key 时保持原 URL', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'bilibili:app' });
+  const source = new BilibiliSource();
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(String(url));
+    return mockBinaryResponse(new Uint8Array(0));
+  };
+  const items = await withMockFetch(fetchImpl, () => source.getEpisodeSegmentDanmu({
+    type: 'bilibili1',
+    channel: 'app',
+    url: 'https://api.bilibili.com/x/v2/dm/list/seg.so?type=1&oid=123&pid=456&segment_index=1',
+  }));
+  assert.deepEqual(items, []);
+  assert.deepEqual(calls, ['https://api.bilibili.com/x/v2/dm/list/seg.so?type=1&oid=123&pid=456&segment_index=1']);
 });
 
 test('iqiyi .br 通道无数据时按整集回退重建 .z 分片，不混用 60s/300s 粒度', async () => {
