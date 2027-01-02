@@ -6,7 +6,7 @@ dotenv.config();
 import test from 'node:test';
 import assert from 'node:assert';
 import { Globals, globals } from '../../configs/globals.js';
-import BilibiliSource, { applyCombinedSegmentWindow, parseDmSegConfig } from '../../sources/bilibili.js';
+import BilibiliSource, { applyCombinedSegmentWindow, bvidToAid, parseDmSegConfig } from '../../sources/bilibili.js';
 import { withMockFetch, mockJsonResponse, resetSearchState } from '../helpers/context.js';
 
 const SEASON_URL_PREFIX = 'https://api.bilibili.com/pgc/view/web/season?season_id=';
@@ -469,6 +469,175 @@ test('BilibiliSource should keep a regular episode whose title contains the prev
   ]);
 });
 
+// DmWebViewReply.dmSge: pageSize=360000ms, total=<1..127>.
+const dmViewResponse = (total) => new Response(
+  new Uint8Array([0x22, 0x06, 0x08, 0xc0, 0xfc, 0x15, 0x10, total])
+);
+
+test('bvidToAid 支持旧 AV 号和新版大整数 AV 号，拒绝无效 BV', () => {
+  assert.equal(bvidToAid('BV17x411w7KC'), '170001');
+  assert.equal(bvidToAid('BV1L9Uoa9EUx'), '111298867365120');
+  assert.equal(bvidToAid('BV1NP27ztEgJ'), '117857526679736');
+  assert.equal(bvidToAid('BV1i12rz1EnR'), '117874186257746');
+  for (const invalid of [undefined, '', 'BV1short', 'BV1000000000', 'BV1FFFFFFFFF', 'BV1fffffffff']) {
+    assert.equal(bvidToAid(invalid), undefined);
+  }
+});
+
+const segmentMetadataCases = [
+  {
+    label: 'BV 多 P',
+    id: 'https://www.bilibili.com/video/BV1NP27ztEgJ/?p=2',
+    metadataPath: '/x/web-interface/view',
+    metadata: { code: 0, data: { aid: 117857526679736, pages: [
+      { cid: 123, duration: 42 }, { cid: 44839276090, duration: 1963 },
+    ] } },
+    aid: 117857526679736, cid: 44839276090, duration: 1963, total: 6,
+  },
+  {
+    label: 'BV 缺少 aid（URL 转换）',
+    id: 'https://www.bilibili.com/video/BV1i12rz1EnR',
+    metadataPath: '/x/web-interface/view',
+    metadata: { code: 0, data: { pages: [{ cid: 44913001399, duration: 42 }] } },
+    aid: 117874186257746, cid: 44913001399, duration: 42, total: 1,
+  },
+  {
+    label: 'av',
+    id: 'https://www.bilibili.com/video/av123',
+    metadataPath: '/x/web-interface/view',
+    metadata: { code: 0, data: { pages: [{ cid: 456, duration: 42 }] } },
+    aid: 123, cid: 456, duration: 42, total: 1,
+  },
+  {
+    label: '番剧 ep',
+    id: 'https://www.bilibili.com/bangumi/play/ep323085',
+    metadataPath: '/pgc/view/web/season',
+    metadata: { code: 0, result: { episodes: [
+      { id: 323084, aid: 123, cid: 456, duration: 42000 },
+      { id: 323085, aid: 540491915, cid: 184593713, duration: 1494000 },
+    ] } },
+    aid: 540491915, cid: 184593713, duration: 1494, total: 5,
+  },
+  {
+    label: '番剧 ep 缺少 aid（元数据 BV 转换）',
+    id: 'https://www.bilibili.com/bangumi/play/ep123',
+    metadataPath: '/pgc/view/web/season',
+    metadata: { code: 0, result: { episodes: [
+      { id: 123, bvid: 'BV1L9Uoa9EUx', cid: 456, duration: 721000 },
+    ] } },
+    aid: 111298867365120, cid: 456, duration: 721, total: 3,
+  },
+  {
+    label: '番剧 ss',
+    id: 'https://www.bilibili.com/bangumi/play/ss396309',
+    metadataPath: '/pgc/view/web/season',
+    metadata: { code: 0, result: { episodes: [
+      { aid: 117794863579472, cid: 44496717229, duration: 2514000 },
+      { aid: 123, cid: 456, duration: 42000 },
+    ] } },
+    aid: 117794863579472, cid: 44496717229, duration: 2514, total: 7,
+  },
+];
+
+for (const fixture of segmentMetadataCases) {
+  test(`BilibiliSource ${fixture.label} 元数据与分段 URL 使用正确的 pid`, async () => {
+    Globals.init({ SOURCE_CHANNELS: 'bilibili:web' });
+    const source = new BilibiliSource();
+    const requests = [];
+    const result = await withMockFetch(async (url) => {
+      const target = new URL(url);
+      if (target.pathname === fixture.metadataPath) return mockJsonResponse(fixture.metadata, url);
+      if (target.pathname === '/x/v2/dm/web/view') {
+        requests.push(target);
+        return dmViewResponse(target.searchParams.get('pid') === String(fixture.aid) ? fixture.total : 100);
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    }, () => source.getEpisodeDanmuSegments(fixture.id));
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].searchParams.get('pid'), String(fixture.aid));
+    assert.equal(requests[0].searchParams.get('oid'), String(fixture.cid));
+    assert.equal(result.segmentList.length, fixture.total);
+    assert.equal(result.duration, fixture.duration);
+    for (const [i, segment] of result.segmentList.entries()) {
+      const url = new URL(segment.url);
+      assert.equal(url.searchParams.get('pid'), String(fixture.aid));
+      assert.equal(url.searchParams.get('oid'), String(fixture.cid));
+      assert.equal(url.searchParams.get('segment_index'), String(i + 1));
+      assert.equal(segment.segment_start, 360 * i);
+      assert.equal(segment.segment_end, Math.min(360 * (i + 1), fixture.duration));
+    }
+  });
+}
+
+test('BilibiliSource 原始 JSON 中超过安全整数的 aid/cid 全程无损', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'bilibili:web' });
+  const source = new BilibiliSource();
+  const aid = '9007199254740993';
+  const cid = '9223372036854775807';
+  const id = 'https://www.bilibili.com/video/BV1NP27ztEgJ';
+  const metadata = '{"code":0,"data":{"aid":9007199254740993,"pages":[{"cid":9223372036854775807,"duration":360}]}}';
+  const seen = [];
+  await withMockFetch(async (url) => {
+    const target = new URL(url);
+    if (target.pathname === '/x/web-interface/view') return new Response(metadata);
+    seen.push(target);
+    if (target.pathname === '/x/v2/dm/web/view') return dmViewResponse(1);
+    if (target.pathname === '/x/v2/dm/web/seg.so') return new Response(new Uint8Array());
+    throw new Error('unexpected fetch: ' + url);
+  }, async () => {
+    assert.deepEqual(await source._extractVideoInfo(id), { aid, cid, duration: 360, title: undefined });
+    const result = await source.getEpisodeDanmuSegments(id);
+    assert.equal(result.segmentList.length, 1);
+    assert.equal(new URL(result.segmentList[0].url).searchParams.get('pid'), aid);
+    assert.equal(new URL(result.segmentList[0].url).searchParams.get('oid'), cid);
+    await source.getEpisodeSegmentDanmu(result.segmentList[0]);
+  });
+  assert.equal(seen.length, 2);
+  for (const url of seen) {
+    assert.equal(url.searchParams.get('pid'), aid);
+    assert.equal(url.searchParams.get('oid'), cid);
+  }
+});
+
+test('BilibiliSource 番剧保留字符串和原始整数 ID，不改写标题', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'bilibili:web' });
+  const source = new BilibiliSource();
+  const aid = '18446744073709551615';
+  const cid = '9007199254740995';
+  const title = '标题内的 "aid":9007199254740993';
+  const metadata = '{"code":0,"result":{"episodes":[{"id":123,"aid":"' + aid + '","cid":' + cid
+    + ',"duration":360000,"share_copy":' + JSON.stringify(title) + '}]}}';
+  const result = await withMockFetch(async () => new Response(metadata),
+    () => source._extractVideoInfo('https://www.bilibili.com/bangumi/play/ep123'));
+  assert.deepEqual(result, { aid, cid, duration: 360, title });
+});
+
+test('BilibiliSource 缺少 aid 时忽略默认 total，按时长计算分段数', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'bilibili:web' });
+  const source = new BilibiliSource();
+  const result = await withMockFetch(async (url) => {
+    const target = new URL(url);
+    if (target.pathname === '/pgc/view/web/season') {
+      return mockJsonResponse({ code: 0, result: { episodes: [{ id: 123, cid: 456, duration: 1963000 }] } }, url);
+    }
+    if (target.pathname === '/x/v2/dm/web/view') return dmViewResponse(100);
+    throw new Error(`unexpected fetch: ${url}`);
+  }, () => source.getEpisodeDanmuSegments('https://www.bilibili.com/bangumi/play/ep123'));
+  assert.equal(result.segmentList.length, 6);
+  assert.equal(result.segmentList.at(-1).segment_end, 1963);
+});
+
+test('BilibiliSource 有 aid 时仍优先使用官方 total', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'bilibili:web' });
+  const source = new BilibiliSource();
+  source._extractVideoInfo = async () => ({ cid: 123, aid: 456, duration: 721 });
+  const result = await withMockFetch(
+    async () => dmViewResponse(2),
+    () => source.getEpisodeDanmuSegments('https://www.bilibili.com/video/BV1NP27ztEgJ')
+  );
+  assert.equal(result.segmentList.length, 2);
+});
+
 test('parseDmSegConfig 对截断或畸形 protobuf 安全返回而不死循环', () => {
   assert.deepEqual(parseDmSegConfig(new Uint8Array([0x22, 0x64, 0x08, 0x01])), { pageSize: 1, total: 0 });
   assert.deepEqual(parseDmSegConfig(new Uint8Array([0x22, 0x04, 0x08, 0x80, 0x80, 0x80])), { pageSize: 0, total: 0 });
@@ -502,4 +671,106 @@ test('BilibiliSource 未登录 nav(code=-101) 仍用 wbi_img 真实密钥而非�
   assert.equal(mixinKey, expected);
   assert.notEqual(mixinKey, 'dba4a5925b345b4598b7452c75070bca');
   assert.equal(BilibiliSource.WBI_MIXIN_KEY_CACHE.key, expected);
+});
+
+for (const proxy of [false, true]) {
+  test(`BilibiliSource 番剧无效 cid 继续回退到 Section (proxy=${proxy})`, async () => {
+    Globals.init({ SOURCE_CHANNELS: 'bilibili:web' });
+    const source = new BilibiliSource();
+    source._hasBilibiliProxy = () => proxy;
+    source._makeProxyUrl = (url) => url;
+    const seen = [];
+    const result = await withMockFetch(async (url) => {
+      const target = new URL(url);
+      seen.push(target.pathname);
+      if (target.pathname === '/pgc/view/web/season') {
+        const cid = target.searchParams.has('ep_id') ? undefined : 'invalid';
+        return mockJsonResponse({ code: 0, result: { episodes: [{ id: 123, cid, aid: 999, duration: 1000 }] } }, url);
+      }
+      if (target.pathname === '/pgc/web/season/section') {
+        return mockJsonResponse({ code: 0, result: { main_section: { episodes: [
+          { id: 123, cid: '9007199254740993', aid: '9007199254740995', duration: 721000, long_title: '正确集' },
+        ] } } }, url);
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    }, () => source._extractVideoInfo('https://www.bilibili.com/bangumi/play/ep123?season_id=456'));
+    assert.deepEqual(result, { cid: '9007199254740993', aid: '9007199254740995', duration: 721, title: '正确集' });
+    assert.deepEqual(seen, [
+      '/pgc/view/web/season',
+      ...(proxy ? ['/pgc/view/web/season'] : []),
+      '/pgc/web/season/section',
+    ]);
+  });
+}
+
+test('BilibiliSource 直连无效 cid 后接受有效代理元数据，不请求 Section', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'bilibili:web' });
+  const source = new BilibiliSource();
+  source._hasBilibiliProxy = () => true;
+  source._makeProxyUrl = (url) => url;
+  const seen = [];
+  const result = await withMockFetch(async (url) => {
+    const target = new URL(url);
+    seen.push(target.pathname);
+    assert.equal(target.pathname, '/pgc/view/web/season');
+    const ep = target.searchParams.has('ep_id')
+      ? { id: 123, cid: '0', aid: 999 }
+      : { id: 123, cid: '456', aid: '789', duration: 360000, long_title: '代理集' };
+    return mockJsonResponse({ code: 0, result: { episodes: [ep] } }, url);
+  }, () => source._extractVideoInfo('https://www.bilibili.com/bangumi/play/ep123?season_id=456'));
+  assert.deepEqual(result, { cid: '456', aid: '789', duration: 360, title: '代理集' });
+  assert.equal(seen.length, 2);
+});
+
+test('BilibiliSource 无 aid 和时长时记录分段数兜底来源', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'bilibili:web', LOG_LEVEL: 'info' });
+  const source = new BilibiliSource();
+  source._extractVideoInfo = async () => ({ cid: '456', duration: 0 });
+  const result = await withMockFetch(async () => dmViewResponse(100),
+    () => source.getEpisodeDanmuSegments('https://www.bilibili.com/bangumi/play/ep123'));
+  assert.equal(result.segmentList.length, 100);
+  assert.ok(globals.logBuffer.some(entry => entry.message.includes('maxLen=100, source=view.total (fallback)')));
+});
+
+test('BilibiliSource ep/ss 番剧共用 ID 校验及无效时长归一化', async () => {
+  Globals.init({ SOURCE_CHANNELS: 'bilibili:web' });
+  const source = new BilibiliSource();
+  for (const kind of ['ep', 'ss']) {
+    const id = `https://www.bilibili.com/bangumi/play/${kind}123`;
+    for (const duration of [undefined, null, 'invalid', -1000, 360000]) {
+      const result = await withMockFetch(async (url) => mockJsonResponse({
+        code: 0, result: { episodes: [
+          { id: 123, cid: '9007199254740993', bvid: 'BV1L9Uoa9EUx', duration, share_copy: '番剧集' },
+        ] },
+      }, url), () => source._extractVideoInfo(id));
+      assert.deepEqual(result, {
+        cid: '9007199254740993', aid: '111298867365120',
+        duration: duration === 360000 ? 360 : 0, title: '番剧集',
+      });
+    }
+    const invalid = await withMockFetch(async (url) => mockJsonResponse({
+      code: 0, result: { episodes: [{ id: 123, cid: '0', duration: 360000 }] },
+    }, url), () => source._extractVideoInfo(id));
+    assert.equal(invalid, null);
+  }
+});
+
+test('BilibiliSource 各分段数来源与数量保持一致', async () => {
+  const fixtures = [
+    { aid: '789', duration: 721, total: 2, count: 2, source: 'view.total (pid)' },
+    { duration: 721, total: 100, count: 3, source: 'duration' },
+    { duration: 0, total: 100, count: 100, source: 'view.total (fallback)' },
+    { duration: 0, total: 0, count: 36, source: 'default (fallback)' },
+  ];
+  for (const fixture of fixtures) {
+    Globals.init({ SOURCE_CHANNELS: 'bilibili:web', LOG_LEVEL: 'info' });
+    const source = new BilibiliSource();
+    source._extractVideoInfo = async () => ({ cid: '456', aid: fixture.aid, duration: fixture.duration });
+    const result = await withMockFetch(async () => dmViewResponse(fixture.total),
+      () => source.getEpisodeDanmuSegments('https://www.bilibili.com/bangumi/play/ep123'));
+    assert.equal(result.segmentList.length, fixture.count);
+    assert.ok(globals.logBuffer.some(entry => entry.message.includes(
+      `maxLen=${fixture.count}, source=${fixture.source}`
+    )));
+  }
 });

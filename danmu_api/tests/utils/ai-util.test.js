@@ -334,3 +334,55 @@ test('AI response validation preserves final text and keeps DeepSeek options pro
     await assert.rejects(deepseek.ask('choose'), { code: 'AI_EMPTY_RESPONSE' });
   }
 });
+
+test('decision verification requires a valid choice and never retries as chat', async () => {
+  for (const provider of ['jev', 'gemini-decision']) {
+    const ai = new AIClient({ provider, model: 'fixture', apiKey: 'test-key', baseURL: 'https://ai.example/v1' });
+    const requests = [];
+    let answer;
+    await withMockFetch(async (url, options) => {
+      requests.push(JSON.parse(options.body));
+      return Response.json({ answers: { match: answer } });
+    }, async () => {
+      answer = { type: 'choice', choice: 'ok' };
+      assert.equal((await ai.verify()).ok, true);
+      for (answer of [null, { choice: 'ok' }, { type: 'choice', choice: 'other' }, { type: 'choice', choice: 'constructor' }]) {
+        assert.equal((await ai.verify()).ok, false);
+      }
+      assert.equal(await ai.selectAnime({ animes: Array(255).fill({}) }), null);
+      assert.equal(requests.length, 5);
+      assert.ok(requests.every(body => body.questions.match.criteria.ok === 'OK'));
+    });
+  }
+});
+
+test('协议独立于模型名，验证和匹配共用完整代理端点', async () => {
+  for (const [provider, model, baseURL, expected] of [
+    ['systemone', 'group/decision', 'https://proxy.example/v1/systemone', 'https://proxy.example/v1/systemone'],
+    ['systemone', 'group/decision', 'https://gateway.example/custom', 'https://gateway.example/custom/systemone'],
+    ['gemini-decision', 'group/decision', 'https://gateway.example/custom', 'https://gateway.example/custom/decisions'],
+    ['openai', 'group/decision', 'https://gateway.example/custom', 'https://gateway.example/custom/chat/completions'],
+    ['jev', 'gpt-4o', 'https://proxy.example/v1', 'https://proxy.example/v1/systemone'],
+    ['gemini-decision', 'group/decision', 'https://proxy.example/v1/decisions?region=test', 'https://proxy.example/v1/decisions?region=test'],
+    ['openai', 'jev-latest', 'https://proxy.example/v1/chat/completions', 'https://proxy.example/v1/chat/completions'],
+  ]) {
+    const ai = new AIClient({ provider, model, baseURL, apiKey: 'fixture', systemPrompt: '选择匹配项' });
+    const calls = [];
+    await withMockFetch(async (url, options) => {
+      calls.push({ url: String(url), body: JSON.parse(options.body) });
+      if (provider === 'openai') return successResponse('{"animeIndex":0}');
+      const choice = calls.length === 1 ? 'ok' : 'anime_0';
+      return Response.json({ answers: { match: { type: 'choice', choice } } });
+    }, async () => {
+      assert.equal((await ai.verify()).ok, true);
+      assert.equal(await ai.selectAnime({ title: '样本', animes: [{ animeTitle: '样本' }] }), 0);
+    });
+    assert.equal(calls.length, 2);
+    for (const { url, body } of calls) {
+      assert.equal(url, expected);
+      assert.equal(body.model, model);
+      const field = provider === 'openai' ? 'messages' : provider === 'gemini-decision' ? 'input' : 'state';
+      assert.ok(body[field]);
+    }
+  }
+});

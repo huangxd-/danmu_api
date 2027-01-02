@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { gzipSync } from 'node:zlib';
 import { logviewJsContent } from '../../ui/js/logview.js';
-import { convertDanAny, setDanAnyBackendForTest } from '../../utils/dan-any.js';
+import { configureDanAny, convertDanAny, setDanAnyBackendForTest } from '../../utils/dan-any.js';
 import {
   buildLegacyLocalDanmuResourceKey,
   buildLocalDanmuResourceKey,
@@ -51,7 +51,7 @@ test('local XML parses Bilibili standard attributes via dan-any', async () => {
   assert.deepEqual(result.errors, []);
 });
 
-test('local ASS/SSA parses override tags, drawings, WrapStyle, style resets and escaped braces via dan-any', async () => {
+test('local ASS/SSA parses override tags, drawings, WrapStyle, style resets and escaped braces via dan-any', async context => {
   const ass = assFixture([
     String.raw`{\an7\move(1920,0,-200,0)\c&H0000FF&}滚动,弹幕`,
     String.raw`{\an7\pos(900,10)\c&H02F1FE&}顶部`,
@@ -68,6 +68,9 @@ test('local ASS/SSA parses override tags, drawings, WrapStyle, style resets and 
   ]);
   assert.deepEqual(result.errors, []);
 
+  // Full 解析复杂绘图/换行以及旧式 SSA；Lite 默认不会预热 Full。
+  configureDanAny({ mode: 'full' });
+  context.after(() => configureDanAny({ mode: 'lite' }));
   const drawingAss = assFixture([
     String.raw`{\p1}m 0 0 l 100 100{\p0}甲\h乙\n丙\N丁`,
     String.raw`{\p1}m 0 0 l 10 10`,

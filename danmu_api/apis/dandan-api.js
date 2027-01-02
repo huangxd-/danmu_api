@@ -2000,6 +2000,7 @@ async function matchAniAndEpByAi(season, episode, year, searchData, title, req, 
 
   const aiClient = new AIClient({
     apiKey: aiApiKey,
+    provider: globals.aiProvider,
     baseURL: aiBaseUrl,
     model: aiModel,
     systemPrompt: aiMatchPrompt
@@ -2029,25 +2030,7 @@ async function matchAniAndEpByAi(season, episode, year, searchData, title, req, 
   };
 
   try {
-    // userPrompt 只传入结构化数据
-    const userPrompt = JSON.stringify(matchData, null, 2);
-
-    const aiResponse = await aiClient.ask(userPrompt, { thinking: false });
-    // const aiResponse = '{ "animeIndex": 0 }';
-    log("info", `[system] [match] AI match response: ${aiResponse}`);
-
-    let parsedResponse;
-    try {
-      const jsonMatch = aiResponse.match(/```json\s*([\s\S]*?)\s*```|```([\s\S]*?)\s*```|({[\s\S]*})/);
-      const jsonString = jsonMatch ? (jsonMatch[1] || jsonMatch[2] || jsonMatch[3]) : aiResponse;
-      parsedResponse = JSON.parse(jsonString.trim());
-    } catch (parseError) {
-      log("error", `[system] [match] Failed to parse AI response: ${parseError.message}`);
-      return { resEpisode: null, resAnime: null };
-    }
-
-    const animeIndex = parsedResponse.animeIndex;
-
+    const animeIndex = await aiClient.selectAnime(matchData);
     if (animeIndex === null || animeIndex === undefined) {
       return { resEpisode: null, resAnime: null };
     }

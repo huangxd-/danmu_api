@@ -76,3 +76,17 @@ test('removed credentials and thrown verification errors remain nonfatal', async
   assert.equal(schedule({ ...config, apiKey: '' }), null);
   assert.equal(states.at(-1), false);
 });
+
+test('changing only the AI protocol requires fresh verification', async () => {
+  const providers = [];
+  const schedule = createAiVerifier({
+    verify: async ({ provider }) => {
+      providers.push(provider);
+      return { ok: true };
+    },
+    onStatus: () => {},
+  });
+  await schedule({ ...config, provider: 'jev' });
+  await schedule({ ...config, provider: 'gemini-decision' });
+  assert.deepEqual(providers, ['jev', 'gemini-decision']);
+});

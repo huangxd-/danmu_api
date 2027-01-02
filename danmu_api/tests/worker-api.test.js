@@ -1933,3 +1933,75 @@ test('Cloudflare returns the response while waitUntil owns AI verification', asy
   task.resolve({ ok: true });
   await Promise.all(background);
 });
+
+function verifyAiProvider(aiProvider, savedProvider = 'jev') {
+  return callWorker('http://localhost/admin-tok/api/ai/verify', {
+    method: 'POST',
+    env: { ADMIN_TOKEN: 'admin-tok', AI_PROVIDER: savedProvider, USE_BANGUMI_DATA: 'false' },
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      aiProvider, aiBaseUrl: 'https://proxy.example/v1', aiModel: 'group/decision', aiApiKey: 'fixture/credential',
+    }),
+  });
+}
+
+test('POST /api/ai/verify 未读到协议时沿用已保存配置，显式选择 OpenAI 时覆盖', async () => {
+  const calls = [];
+  await withMockFetch(async (url, options) => {
+    const body = JSON.parse(options.body);
+    calls.push({ url: String(url), body });
+    return Response.json(body.messages
+      ? { choices: [{ message: { content: 'OK' } }] }
+      : { answers: { match: { type: 'choice', choice: 'ok' } } });
+  }, async () => {
+    for (const saved of ['jev', 'systemone', 'gemini-decision']) {
+      const gemini = saved === 'gemini-decision';
+      for (const value of [undefined, null, '', '  ']) {
+        assert.equal((await verifyAiProvider(value, saved)).json.ok, true);
+        const { url, body } = calls.at(-1);
+        assert.equal(url, gemini ? 'https://proxy.example/v1/decisions' : 'https://proxy.example/v1/systemone');
+        assert.equal(body[gemini ? 'input' : 'state'], 'OK');
+        assert.equal(body.model, 'group/decision');
+      }
+      assert.equal((await verifyAiProvider(' OpenAI ', saved)).json.ok, true);
+      assert.equal(calls.at(-1).url, 'https://proxy.example/v1/chat/completions');
+      assert.ok(calls.at(-1).body.messages);
+    }
+    assert.equal(calls.length, 15);
+  });
+});
+
+test('POST /api/ai/verify 归一化协议并返回脱敏的决策接口错误', async () => {
+  const calls = [];
+  let reply;
+  await withMockFetch(async (url, options) => {
+    calls.push({ url: String(url), model: JSON.parse(options.body).model });
+    return reply;
+  }, async () => {
+    const unknown = await verifyAiProvider('unsupported');
+    assert.equal(unknown.json.ok, false);
+    assert.match(unknown.json.message, /AI_PROVIDER.*openai.*systemone.*gemini-decision/);
+    assert.equal(calls.length, 0);
+
+    for (const [status, data, expected] of [
+      [400, { error: { message: 'Unknown model' } }, 'Unknown model'],
+      [401, { error: 'Invalid key fixture/credential Bearer hidden-value' }, 'Invalid key'],
+      [403, { message: 'Denied\nX-Goog-Api-Key: hidden-value' }, 'Denied'],
+      [404, 'Path missing https://user:hidden-value@proxy.example/', 'Path missing'],
+      [422, { detail: [{ msg: 'Invalid input', input: 'hidden-value' }] }, 'Invalid input'],
+      [429, { detail: 'Quota exceeded fixture%2Fcredential ' + 'x'.repeat(500) }, 'Quota exceeded'],
+      [200, { error: { message: 'Invalid option' } }, 'Invalid option'],
+      [503, 'hidden-value', 'HTTP 503'],
+    ]) {
+      reply = typeof data === 'string' ? new Response(data, { status }) : Response.json(data, { status });
+      const { json } = await verifyAiProvider(' GeMiNi-DeCiSiOn ');
+      assert.equal(json.ok, false);
+      assert.ok(json.message.includes(`HTTP ${status}`));
+      assert.ok(json.message.includes(expected));
+      assert.ok(json.message.length < 320);
+      assert.doesNotMatch(json.message, /credential|hidden-value|[\r\n]/);
+      assert.deepEqual(calls.at(-1), { url: 'https://proxy.example/v1/decisions', model: 'group/decision' });
+    }
+    assert.equal(calls.length, 8);
+  });
+});

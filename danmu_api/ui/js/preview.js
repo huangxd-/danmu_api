@@ -48,7 +48,7 @@ const previewGroupDefinitions = {
         { name: '剧名清洗与映射', keys: ['TITLE_NOISE_FILTER', 'ANIME_TITLE_SIMPLIFIED', 'TITLE_TO_CHINESE', 'TITLE_MAPPING_TABLE', 'TITLE_MAPPING_TABLE_URL', 'AUTO_MATCH_MAPPING_TABLE', 'AUTO_MATCH_MAPPING_TABLE_URL'] },
         { name: '结果过滤', keys: ['ANIME_TITLE_FILTER', 'EPISODE_TITLE_FILTER', 'ENABLE_ANIME_EPISODE_FILTER'] },
         { name: '匹配严格度', keys: ['STRICT_TITLE_MATCH'] },
-        { name: 'AI 匹配', keys: ['AI_BASE_URL', 'AI_MODEL', 'AI_API_KEY', 'AI_MATCH_PROMPT'] },
+        { name: 'AI 匹配', keys: ['AI_PROVIDER', 'AI_BASE_URL', 'AI_MODEL', 'AI_API_KEY', 'AI_MATCH_PROMPT'] },
         { name: '动画元数据', keys: ['USE_BANGUMI_DATA'] }
     ],
     danmu: [

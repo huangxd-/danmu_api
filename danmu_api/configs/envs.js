@@ -2,6 +2,7 @@
  * 环境变量管理模块
  * 提供获取和设置环境变量的函数，支持 Cloudflare Workers 和 Node.js
  */
+import { normalizeAiProvider } from '../utils/ai-verify-util.js';
 import { danAnyFormats } from '../utils/dan-any.js';
 import { parseOffsetRules } from '../utils/offset-util.js';
 import { parseAutoMatchMappingRules } from '../utils/auto-match-mapping-util.js';
@@ -710,7 +711,11 @@ export class Envs {
    */
   static load(env = {}) {
     this.env = env;
-    const configuredAiMatchPrompt = this.get('AI_MATCH_PROMPT', this.DEFAULT_AI_MATCH_PROMPT, 'string');
+    const aiProvider = normalizeAiProvider(this.get('AI_PROVIDER', 'openai', 'string'));
+    this.accessedEnvVars.set('AI_PROVIDER', aiProvider);
+    const defaultPrompt = aiProvider === 'openai' ? this.DEFAULT_AI_MATCH_PROMPT
+      : '优先匹配 preferAnimeId，否则根据标题及别名、指定季、电影或剧集类型、年份、平台顺序 dynamicPlatformOrder 和集数完整性选择最佳候选。';
+    const configuredAiMatchPrompt = this.get('AI_MATCH_PROMPT', defaultPrompt, 'string');
     const mergeSourcePairs = this.resolveMergeSourcePairs();
     const platformOrderArr = this.resolvePlatformOrder();
     const platformOptions = [...new Set([
@@ -764,7 +769,8 @@ export class Envs {
       'EPISODE_TITLE_FILTER': { category: 'match', type: 'text', description: '剧集标题过滤规则', accessor: 'episodeTitleFilter' },
       'ENABLE_ANIME_EPISODE_FILTER': { category: 'match', type: 'boolean', description: '控制手动搜索的时候是否根据ANIME_TITLE_FILTER进行剧名过滤以及根据EPISODE_TITLE_FILTER进行集标题过滤', accessor: 'enableAnimeEpisodeFilter' },
       'STRICT_TITLE_MATCH': { category: 'match', type: 'boolean', description: '严格标题匹配模式', accessor: 'strictTitleMatch' },
-      'AI_BASE_URL': { category: 'match', type: 'text', description: 'AI服务基础URL，不填默认为https://api.openai.com/v1', accessor: 'aiBaseUrl' },
+      'AI_PROVIDER': { category: 'match', type: 'select', options: ['openai', 'systemone', 'jev', 'gemini-decision'], description: 'AI协议，默认 OpenAI 兼容。决策模型需同时设置对应的地址和模型名，详见 README', accessor: 'aiProvider' },
+      'AI_BASE_URL': { category: 'match', type: 'text', description: 'AI服务基础URL或完整接口地址，不填默认为https://api.openai.com/v1', accessor: 'aiBaseUrl' },
       'AI_MODEL': { category: 'match', type: 'text', description: 'AI模型名称，不填默认为gpt-4o', accessor: 'aiModel' },
       'AI_API_KEY': { category: 'match', type: 'text', description: 'AI服务API密钥，默认为空，需手动填写', accessor: 'aiApiKey' , sensitive: true },
       'AI_MATCH_PROMPT': { category: 'match', type: 'text', description: 'AI自动匹配提示词模板，不填提供默认提示词，默认提示词请查看README', accessor: 'aiMatchPrompt' },
@@ -786,7 +792,7 @@ export class Envs {
       'DANMU_WATERMARK_INTERVAL': { category: 'danmu', type: 'number', min: 30, max: 1800, description: '水印注入间隔（秒），默认 300，范围 30-1800；每次会加入少量随机抖动', accessor: 'danmuWatermarkInterval' },
       'DANMU_OFFSET': { category: 'danmu', type: 'text', sources: this.ALLOWED_SOURCES, description: '弹幕时间偏移配置，格式：剧名:秒 或 剧名/季:秒 或 剧名/季/集:秒，支持指定来源：剧名@来源:秒 或 剧名/季@来源1&来源2:秒，多条用逗号分隔，正数表示弹幕延后（向右），负数表示弹幕提前（向左）。支持百分比模式：在路径或来源末尾追加 %，如 东方/S03/E02@tencent%:11，按公式 原时间 * (视频时长 + 偏移秒数) / 视频时长 缩放全部弹幕时间。示例：overlord/S01:90,re-zero/S02@bilibili:120,re-zero/S02/E03@dandan&bilibili:10,东方/S03/E02@tencent%:11', accessor: 'danmuOffset' },
       'HONGGUO_MERGE_ALL_EPISODES': { category: 'danmu', type: 'boolean', description: '红果短剧合并全集弹幕，默认关闭。启用后保留真实集数，管理页获取全集前会确认并使用分片请求。', accessor: 'hongguoMergeAllEpisodes' },
-      'DAN_ANY_MODE': { category: 'danmu', type: 'select', options: ['auto', 'dual', 'lite', 'full'], description: 'dan-any 解析与转换模式：auto（默认，按有效内存/V8 堆上限/CPU 自动选择）、dual（前台轻量 + 后台全量热切换，低配或堆预算不足时保留 Lite）、lite（仅轻量引擎，内存与延迟最低）、full（直接全量引擎；低堆限或大批量任务超预算时拒绝并报错；低版本 Node 可能耗时较长）', accessor: 'danAnyMode' },
+      'DAN_ANY_MODE': { category: 'danmu', type: 'select', options: ['auto', 'dual', 'lite', 'full'], description: 'dan-any 解析与转换模式：lite（默认，仅轻量引擎，内存与延迟最低）、auto（按有效内存/V8 堆上限/CPU 自动选择）、dual（前台轻量 + 后台全量热切换，低配或堆预算不足时保留 Lite）、full（直接全量引擎；低堆限或大批量任务超预算时拒绝并报错；低版本 Node 可能耗时较长）', accessor: 'danAnyMode' },
       'DAN_ANY_BACKEND': { category: 'danmu', type: 'select', options: ['auto', 'wasm', 'js'], description: 'dan-any 计算后端：auto（默认，按设备内存水位、任务类型与 WasmGC 能力自动选最优后端，低内存环境不预热 WASM 防 OOM）、wasm（优先 WebAssembly）、js（强制纯 JS 后端）', accessor: 'danAnyBackend' },
       'DAN_ANY_NATIVE_DOWNGRADE': { category: 'danmu', type: 'select', options: ['raw_text', 'drop', 'off'], description: 'dan-any 高级弹幕（如 B 站 mode 7/BAS）降级策略：raw_text（默认，优先提取展示正文，无法解析的可打印文本保留原文）、drop（仅保留成功提取正文的记录，丢弃无法解析的高级弹幕）、off（关闭降级插件）', accessor: 'danAnyNativeDowngrade' },
       'DAN_ANY_EXPORT_EMBED': { category: 'danmu', type: 'select', options: ['default', 'embed', 'lossy', 'none'], description: 'dan-any 平台格式导出元数据模式：default（沿用适配器默认）、embed（嵌入无损还原元数据）、lossy（仅保留有损扩展）、none（纯净原生导出，不附带 dan_any 扩展字段）', accessor: 'danAnyExportEmbed' },
@@ -896,8 +902,8 @@ export class Envs {
       commentCachePersist: this.get('COMMENT_CACHE_PERSIST', true, 'boolean'), // 弹幕与全量格式二级持久化开关（默认 true）
       hongguoMergeAllEpisodes: this.get('HONGGUO_MERGE_ALL_EPISODES', false, 'boolean'), // 红果短剧是否合并全集弹幕（默认 false）
       danAnyMode: (() => {
-        const value = this.get('DAN_ANY_MODE', 'auto', 'string').trim().toLowerCase();
-        return ['auto', 'dual', 'lite', 'full'].includes(value) ? value : 'auto';
+        const value = this.get('DAN_ANY_MODE', 'lite', 'string').trim().toLowerCase();
+        return ['auto', 'dual', 'lite', 'full'].includes(value) ? value : 'lite';
       })(),
       danAnyBackend: (() => {
         const value = this.get('DAN_ANY_BACKEND', 'auto', 'string').trim().toLowerCase();
@@ -940,10 +946,11 @@ export class Envs {
       ipBlacklist: this.resolveIpBlacklist(), // IP 黑名单（支持正则）
       ssrfCheckMode: this.resolveSsrfCheckMode(),
       ssrfAllowCidrs: this.resolveSsrfAllowCidrs(),
+      aiProvider: aiProvider,
       aiBaseUrl: this.get('AI_BASE_URL', 'https://api.openai.com/v1', 'string'), // AI服务基础URL
       aiModel: this.get('AI_MODEL', 'gpt-4o', 'string'), // AI模型名称
       aiApiKey: this.get('AI_API_KEY', '', 'string', true), // AI服务API密钥
-      aiMatchPrompt: configuredAiMatchPrompt.trim() ? configuredAiMatchPrompt : this.DEFAULT_AI_MATCH_PROMPT, // AI自动匹配提示词模板
+      aiMatchPrompt: configuredAiMatchPrompt.trim() ? configuredAiMatchPrompt : defaultPrompt, // AI自动匹配提示词模板
       useBangumiData: this.get('USE_BANGUMI_DATA', false, 'boolean'), // Bangumi Data 数据辅助开关
       rememberLastSelect: this.get('REMEMBER_LAST_SELECT', true, 'boolean'), // 是否记住手动选择结果，用于match自动匹配时优选上次的选择（默认 true，记住）
       MAX_LAST_SELECT_MAP: this.get('MAX_LAST_SELECT_MAP', 100, 'number'), // 记住上次选择映射缓存大小限制（默认 100）
