@@ -115,7 +115,7 @@ export function resolveAssParams(envs) {
   const topArea = number('assTopArea', 0, 0, 100) / 100 || scrollArea;
   const bottomIgnoreReserve = boolean('assBottomIgnoreReserve', false);
   const scrollTimeMs = Math.round(number('assScrollDuration', 10, 1, 30) * 1000);
-  const fixTimeMs = Math.round(number('assStaticDuration', 5, 1, 30) * 1000);
+  const fixTimeMs = Math.round(number('assStaticDuration', 5, 0, 30) * 1000);
   const bold = boolean('assBold', false);
 
   return {
@@ -138,7 +138,7 @@ export function resolveAssParams(envs) {
   };
 }
 
-export function commentsToLiteRecords(comments, { forAss = false } = {}) {
+export function commentsToLiteRecords(comments, { forAss = false, hideStatic = false } = {}) {
   const records = [];
   for (let i = 0; i < comments.length; i++) {
     const comment = comments[i];
@@ -153,6 +153,7 @@ export function commentsToLiteRecords(comments, { forAss = false } = {}) {
       if (String(rawTime).trim() === '' || !Number.isFinite(time) || time < 0 || ![1, 4, 5].includes(rawMode) || !text.trim()) {
         continue;
       }
+      if (hideStatic && (rawMode === 4 || rawMode === 5)) continue;
     } else if (!Number.isFinite(time) || time < 0) {
       continue;
     }

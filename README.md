@@ -621,7 +621,7 @@ API 支持返回 Bilibili 标准 XML 格式的弹幕数据，通过查询参数 
 | ASS_TOP_AREA | 【可选】ASS 顶部弹幕可用高度百分比，默认`0`表示跟随 `ASS_DISPLAY_AREA`，范围`0-100`；设为`100`时顶部固定弹幕占满画布并挤掉底部弹幕 |
 | ASS_BOTTOM_IGNORE_RESERVE | 【可选】ASS 底部弹幕忽略底部字幕安全边距并贴到画布底边，默认`false` |
 | ASS_SCROLL_DURATION | 【可选】ASS 滚动弹幕时长，默认`10`秒，范围`1-30` |
-| ASS_STATIC_DURATION | 【可选】ASS 顶部/底部弹幕时长，默认`5`秒，范围`1-30` |
+| ASS_STATIC_DURATION | 【可选】ASS 顶部/底部弹幕时长，默认`5`秒，范围`0-30`；设为`0`时屏蔽顶部/底部弹幕 |
 | DANMU_PUSH_URL    | 【可选】弹幕推送地址，示例 `http://127.0.0.1:9978/action?do=refresh&type=danmaku&path=`       |
 | LOCAL_CACHE_ENABLED    | 【可选】Node/Docker 通用文件缓存开关，默认为 `true`，需已有 `.cache` 目录；设置 `false` 后不读取或写入通用文件缓存，包括收藏与定时计划；已配置 Upstash 时仍可持久化。不影响本地弹幕文件、Bangumi Data、内存缓存或 Redis。运行中开启时保存当前内存，不自动导入旧文件。       |
 | SEARCH_CACHE_MINUTES    | 【可选】搜索结果缓存时间（分钟），默认为`3`，避免短期内重复的不必要API请求，同时保证获取最新的结果列表，可根据需要调整：Vercel/Cloudflare建议`1-5`分钟，Docker可设置`5-30`分钟，设置为`0`表示不缓存       |

@@ -227,7 +227,7 @@ export async function parseDanAny(input, options = {}) {
 function convertAssLite(danmuData, envs) {
   if (!Array.isArray(danmuData?.comments)) return null;
   const params = resolveAssParams(envs);
-  const records = commentsToLiteRecords(danmuData.comments, { forAss: true });
+  const records = commentsToLiteRecords(danmuData.comments, { forAss: true, hideStatic: params.fixTimeMs === 0 });
   const data = lite().exportText(records, ASS_ADAPTER_ID, {
     assPlayResX: params.playResX,
     assPlayResY: params.playResY,
