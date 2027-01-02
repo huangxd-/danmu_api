@@ -712,6 +712,8 @@ export default class BilibiliSource extends BaseSource {
             if (data.code === 0 && data.result) {
                 // 优先从 main_section 获取分集，兼容 view 和 section 接口
                 rawEpisodes = data.result.main_section?.episodes || data.result.episodes || [];
+                const premiere = /^(19\d{2}|20\d{2})-/.exec(data.result.publish?.pub_time);
+                if (premiere) rawEpisodes._premiereYear = premiere[1];
                 // 从详情接口提取番剧主封面，供搜索结果未提供 imageUrl 时使用
                 if (data.result.cover) rawEpisodes._cover = data.result.cover;
                 // 季标题带配音版本标注（如「假面骑士ZZZ（中配）」），供标题标注与版本辨识使用
@@ -769,7 +771,8 @@ export default class BilibiliSource extends BaseSource {
     // 优先按标题中的集号升序，任一集无法提取集号时保持接口返回顺序
     this._sortEpisodesByNumber(episodes, episode => extractEpisodeNumberFromTitle(episode.title));
 
-    // 将详情接口封面、季标题与兄弟季列表转移到返回数组（.map() 产生新数组，不会继承原数组属性）
+    // 将详情接口首播年份、封面、季标题与兄弟季列表转移到返回数组（.map() 产生新数组，不会继承原数组属性）
+    if (rawEpisodes._premiereYear) episodes._premiereYear = rawEpisodes._premiereYear;
     if (rawEpisodes._cover) episodes._cover = rawEpisodes._cover;
     if (rawEpisodes._seasonTitle) episodes._seasonTitle = rawEpisodes._seasonTitle;
     if (rawEpisodes._seasons) episodes._seasons = rawEpisodes._seasons;
@@ -959,6 +962,11 @@ export default class BilibiliSource extends BaseSource {
                log("info", `[bilibili] ${anime.title} 无分集，跳过`);
                return;
              }
+             // 只在同季多篇章中选择与首播年份一致的豆瓣条目，避免改写独立续作年份。
+             if (eps._premiereYear && anime._doubanChapters?.length > 1) {
+               const premiereChapter = anime._doubanChapters.find(item => String(item.year) === eps._premiereYear);
+               if (premiereChapter) Object.assign(anime, premiereChapter);
+             }
              // 使用详情接口返回的番剧主封面填充搜索结果未提供的 imageUrl
              if (eps._cover) anime.imageUrl = eps._cover;
              // 豆瓣链路的条目用季标题补配音版本标注，并保留兄弟季供另一配音季参与候选
@@ -1015,7 +1023,8 @@ export default class BilibiliSource extends BaseSource {
             const selfSeasonTitle = selfSeason?.season_title || anime._seasonLabelSource;
             const sibling = anime._seasonSiblings.find(item => String(item.season_id) !== selfSeasonId
               && sameTitleExceptDubVersion(item.season_title, selfSeasonTitle));
-            if (sibling) {
+            // 豆瓣已直接提供的配音季由其自己的条目处理，避免重复写入。
+            if (sibling && !anime._doubanSeasonIds?.has(`ss${sibling.season_id}`)) {
               const siblingEps = await this.getEpisodes(`ss${sibling.season_id}`);
               if (siblingEps.length > 0) {
                 const siblingLinks = siblingEps.map((ep, index) => ({
