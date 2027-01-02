@@ -117,6 +117,7 @@ test('ASS configuration is registered in docs, example env and existing preview 
   assert.equal(config.envVarConfig.ASS_TOP_AREA.min, 0);
   assert.equal(config.envVarConfig.ASS_TOP_AREA.max, 100);
   assert.equal(config.envVarConfig.ASS_BOTTOM_IGNORE_RESERVE.type, 'boolean');
+  assert.equal(config.envVarConfig.ASS_STATIC_DURATION.min, 0);
   const item = config.categorizedEnvVars.danmu.find(entry => entry.key === 'ASS_FONT_NAME');
   assert.equal(item.type, 'combo');
   assert.deepEqual(item.options, Envs.ASS_FONT_PRESETS);

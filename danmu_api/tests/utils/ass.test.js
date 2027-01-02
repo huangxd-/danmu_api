@@ -76,6 +76,20 @@ test('ASS maps all six settings, including zero opacity, and falls back for inva
   assert.match(await render(comments, { assBottomIgnoreReserve: true }), /\\an2\\pos\(960,1080\)/);
 });
 
+test('ASS static duration 0 hides top and bottom danmaku while keeping scroll', async () => {
+  for (const mode of ['lite', 'full']) {
+    const ass = (await convertDanAny({ comments }, 'ass', { assStaticDuration: '0' }, { mode })).data;
+    const rows = events(ass);
+    assert.equal(rows.length, 2, `${mode} 仅保留滚动弹幕`);
+    assert.ok(rows.every(row => row.join(',').includes('\\move(')), `${mode} 输出仅含滚动弹幕`);
+    assert.doesNotMatch(ass, /顶部|底部/);
+    const onlyStatic = [{ p: '1.05,5,16777215,test', m: '顶部' }, { p: '1.05,4,255,test', m: '底部' }];
+    const empty = (await convertDanAny({ comments: onlyStatic }, 'ass', { assStaticDuration: '0' }, { mode })).data;
+    assert.match(empty, /^\[Script Info\]/, `${mode} 无弹幕时仍输出合法 ASS`);
+    assert.equal(events(empty).length, 0);
+  }
+});
+
 test('ASS defaults keep the 1080p style and scale with resolution', async () => {
   const style = ass => ass.split('\n').find(line => line.startsWith('Style: Default'));
   const playRes = ass => ass.match(/PlayResX: (\d+)\nPlayResY: (\d+)/).slice(1).map(Number);
