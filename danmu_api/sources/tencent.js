@@ -305,10 +305,20 @@ export default class TencentSource extends BaseSource {
     return chapters;
   }
 
-  // 子分类式章节仅取“正片”子分类：该值直接作为请求参数 chapter_name 发往分页接口，
-  // 与 tabs 分页路径以 chapter_name=正片 标识正片的方式一致；其余子分类（花絮/直播回放/彩蛋等）不请求。
+  // 子分类式章节中包含“正片”子分类（该值直接作为 chapter_name 发往分页接口），
+  // 其余子分类（纯享/陪看/特辑/花絮等）同样收录，仅调整顺序。
   isZhengpianChapter(ch) {
     return !!ch && ch.title === "正片";
+  }
+
+  // 章节请求顺序：子分类章节以“正片”打头、其余子分类保持接口原顺序；
+  // 分季章节（标题如 2021冬）按年份与播出季序排列。
+  orderChapters(chapterContexts) {
+    const zhengpian = chapterContexts.filter((ch) => this.isZhengpianChapter(ch));
+    if (zhengpian.length > 0) {
+      return [...zhengpian, ...chapterContexts.filter((ch) => !this.isZhengpianChapter(ch))];
+    }
+    return chapterContexts.slice().sort((a, b) => this.seasonOrderKey(a.title) - this.seasonOrderKey(b.title));
   }
 
   // 将季标题(如 2021冬)转为可排序的时间键，用于多季按时间先后排列；
@@ -329,6 +339,74 @@ export default class TencentSource extends BaseSource {
   // chapterInfo 自带的 pageContext 缺少 cid/page_num/req_type 等必填项，服务端会忽略并回落默认视图
   buildChapterPageContext(cid, chapterName, pageNum) {
     return `lid=&cid=${cid}&page_num=${pageNum}&page_size=30&id_type=1&req_type=6&req_from=web_vsite&req_from_second_type=&detail_page_type=1&year=&tab_type=4&chapter_name=${chapterName}&is_nocopyright=false`;
+  }
+
+  // 从 page_context 中提取 chapter_name，用于判断 tabs 已覆盖的章节，避免重复请求
+  chapterNameFromPageContext(pageContext) {
+    if (!pageContext) return '';
+    const match = String(pageContext).match(/chapter_name=([^&]*)/);
+    if (!match) return '';
+    try {
+      return decodeURIComponent(match[1]);
+    } catch {
+      return match[1];
+    }
+  }
+
+  // 翻页拉取单个章节（子分类或单季）的全部分集，仅排除 is_trailer=1 的预告
+  async fetchChapterEpisodes(episodesUrl, headers, cid, chapterName) {
+    const chapterEpisodes = [];
+    let pageNum = 0;
+    let hasNext = true;
+    while (hasNext) {
+      const chapterPayload = {
+        has_cache: 1,
+        page_params: {
+          req_from: "web_vsite",
+          page_id: "vsite_episode_list",
+          page_type: "detail_operation",
+          id_type: "1",
+          page_size: "",
+          cid,
+          vid: "",
+          lid: "",
+          page_num: "",
+          page_context: this.buildChapterPageContext(cid, chapterName, pageNum),
+          detail_page_type: "1"
+        }
+      };
+      const chapterResponse = await httpPost(episodesUrl, JSON.stringify(chapterPayload), { headers });
+      if (!chapterResponse || !chapterResponse.data) break;
+      const chapterData = typeof chapterResponse.data === "string" ? JSON.parse(chapterResponse.data) : chapterResponse.data;
+      if (chapterData.ret !== 0 || !chapterData.data) break;
+      hasNext = false;
+      let pageItemCount = 0;
+      if (chapterData.data.module_list_datas) {
+        for (const moduleListData of chapterData.data.module_list_datas) {
+          for (const moduleData of moduleListData.module_datas) {
+            const hasNextFlag = moduleData.module_params && moduleData.module_params.has_next;
+            if (hasNextFlag === true || hasNextFlag === "true") hasNext = true;
+            if (moduleData.item_data_lists && moduleData.item_data_lists.item_datas) {
+              for (const item of moduleData.item_data_lists.item_datas) {
+                if (item.item_params && item.item_params.vid && item.item_params.is_trailer !== "1") {
+                  pageItemCount++;
+                  chapterEpisodes.push({
+                    ...this.extractEpisodeMeta(item.item_params),
+                    order: parseInt(item.item_params.episode_on_chapter, 10) || 0
+                  });
+                }
+              }
+            }
+          }
+        }
+      }
+      if (pageItemCount === 0) break;
+      pageNum++;
+    }
+    // 单章节内按集序号排序（接口已按顺序返回时保持稳定）
+    chapterEpisodes.sort((a, b) => a.order - b.order);
+    // order 仅用于章节内排序，不进入分集数据
+    return chapterEpisodes.map(({ order, ...epMeta }) => epMeta);
   }
 
   // 从分集接口的 item_params 中提取标题相关字段，供 buildEpisodeTitle 统一组装。
@@ -506,73 +584,17 @@ export default class TencentSource extends BaseSource {
           }
         }
 
-        // 综艺等分季内容：各季收在 chapterInfo 下，逐季分页请求并合并
+        // 综艺等分季/分章节内容：各季与各子分类（正片/纯享/陪看/特辑等）收在 chapterInfo 下，
+        // 全部收集后按章节顺序分页请求并合并，避免只取正片导致其他分类弹幕搜索不到
         if (chapterContexts.length > 0) {
-          // 章节本身为子分类(正片/花絮)时仅取正片子分类；否则按季遍历
-          const zhengpianChapters = chapterContexts.filter((ch) => this.isZhengpianChapter(ch));
-          const targetChapters = zhengpianChapters.length > 0 ? zhengpianChapters : chapterContexts;
-          // 按季遍历时按时间先后排序；仅取正片子分类时保持原顺序
-          const orderedChapters = zhengpianChapters.length > 0
-            ? targetChapters
-            : targetChapters.slice().sort((a, b) => this.seasonOrderKey(a.title) - this.seasonOrderKey(b.title));
+          const orderedChapters = this.orderChapters(chapterContexts);
           for (const ch of orderedChapters) {
             try {
-              const seasonEpisodes = [];
-              let pageNum = 0;
-              let hasNext = true;
-              while (hasNext) {
-                const chapterPayload = {
-                  has_cache: 1,
-                  page_params: {
-                    req_from: "web_vsite",
-                    page_id: "vsite_episode_list",
-                    page_type: "detail_operation",
-                    id_type: "1",
-                    page_size: "",
-                    cid: id,
-                    vid: "",
-                    lid: "",
-                    page_num: "",
-                    page_context: this.buildChapterPageContext(id, ch.title, pageNum),
-                    detail_page_type: "1"
-                  }
-                };
-                const chapterResponse = await httpPost(episodesUrl, JSON.stringify(chapterPayload), { headers });
-                if (!chapterResponse || !chapterResponse.data) break;
-                const chapterData = typeof chapterResponse.data === "string" ? JSON.parse(chapterResponse.data) : chapterResponse.data;
-                if (chapterData.ret !== 0 || !chapterData.data) break;
-                hasNext = false;
-                let pageItemCount = 0;
-                if (chapterData.data.module_list_datas) {
-                  for (const moduleListData of chapterData.data.module_list_datas) {
-                    for (const moduleData of moduleListData.module_datas) {
-                      const hasNextFlag = moduleData.module_params && moduleData.module_params.has_next;
-                      if (hasNextFlag === true || hasNextFlag === "true") hasNext = true;
-                      if (moduleData.item_data_lists && moduleData.item_data_lists.item_datas) {
-                        for (const item of moduleData.item_data_lists.item_datas) {
-                          if (item.item_params && item.item_params.vid && item.item_params.is_trailer !== "1") {
-                            pageItemCount++;
-                            seasonEpisodes.push({
-                              ...this.extractEpisodeMeta(item.item_params),
-                              order: parseInt(item.item_params.episode_on_chapter, 10) || 0
-                            });
-                          }
-                        }
-                      }
-                    }
-                  }
-                }
-                if (pageItemCount === 0) break;
-                pageNum++;
-              }
-              // 单季内按集序号排序，再合并(跨季按 vid 去重)
-              seasonEpisodes.sort((a, b) => a.order - b.order);
-              for (const ep of seasonEpisodes) {
+              const chapterEpisodes = await this.fetchChapterEpisodes(episodesUrl, headers, id, ch.title);
+              for (const ep of chapterEpisodes) {
                 if (seenVids.has(ep.vid)) continue;
                 seenVids.add(ep.vid);
-                // order 仅用于季内排序，不进入分集数据
-                const { order, ...epMeta } = ep;
-                allEpisodes.push(epMeta);
+                allEpisodes.push(ep);
               }
             } catch (error) {
               log("error", `[tencent] 分季分集请求失败: ${error.message}`);
@@ -625,11 +647,36 @@ export default class TencentSource extends BaseSource {
                 if (moduleData.item_data_lists && moduleData.item_data_lists.item_datas) {
                   for (const item of moduleData.item_data_lists.item_datas) {
                     if (item.item_params && item.item_params.vid && item.item_params.is_trailer !== "1") {
+                      if (seenVids.has(item.item_params.vid)) continue;
+                      seenVids.add(item.item_params.vid);
                       allEpisodes.push(this.extractEpisodeMeta(item.item_params));
                     }
                   }
                 }
               }
+            }
+          }
+        }
+
+        // tabs 仅下发当前章节（正片）的分页；其余子分类（纯享/陪看/特辑等）需按 chapterInfo 补拉
+        if (chapterContexts.length > 0) {
+          const coveredChapterNames = new Set();
+          for (const tab of tabs) {
+            const name = this.chapterNameFromPageContext(tab.page_context);
+            if (name) coveredChapterNames.add(name);
+          }
+          const orderedChapters = this.orderChapters(chapterContexts)
+            .filter((ch) => !coveredChapterNames.has(ch.title));
+          for (const ch of orderedChapters) {
+            try {
+              const chapterEpisodes = await this.fetchChapterEpisodes(episodesUrl, headers, id, ch.title);
+              for (const ep of chapterEpisodes) {
+                if (seenVids.has(ep.vid)) continue;
+                seenVids.add(ep.vid);
+                allEpisodes.push(ep);
+              }
+            } catch (error) {
+              log("error", `[tencent] 分章分集请求失败: ${error.message}`);
             }
           }
         }
