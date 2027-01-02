@@ -155,6 +155,8 @@ test('Loon bundle: ping, token, UI and search-to-comment flow', async () => {
   assert.ok(urls.some(url => url.includes(encodeURIComponent('插件构建测试'))), urls.join(' '));
   assert.ok(!urls.some(url => url.includes('%25E6')), urls.join(' '));
   assert.strictEqual(search.response.status, 200, search.response.body);
+  assert.ok(!Object.keys(search.response.headers).some(key => key.toLowerCase() === 'content-length'),
+    '响应头不得残留 content-length（大小写不敏感删除）');
   const searchData = JSON.parse(search.response.body);
   assert.strictEqual(searchData.success, true);
   assert.ok(searchData.animes.length >= 1);
@@ -280,6 +282,23 @@ test('Loon bundle: search cache is scoped to source set, fresh-install defaults 
     '源集合变化后应重新搜索而非命中旧缓存',
   );
 
+  // 单源覆盖请求不得落盘 searchCache：指纹仍是正常源集合，
+  // 下次正常请求热缓存不被清掉
+  const searchCacheRaw = store.get('danmu-loon:snap:searchCache');
+  assert.strictEqual(typeof searchCacheRaw, 'string');
+  assert.strictEqual(searchCacheRaw, JSON.stringify(JSON.parse(searchCacheRaw)),
+    '快照落盘应为规范 JSON 字符串');
+  assert.notStrictEqual(JSON.parse(searchCacheRaw).sourceOrder, 'custom,bilibili',
+    '单源覆盖不得污染搜索缓存指纹');
+  const upstreamAfterIsolated = requests.filter(path => path === '/api/v2/search/anime').length;
+  const hotAfterIsolated = await runBundle(bundle, { request: get(base), store, requests, argument });
+  assert.strictEqual(hotAfterIsolated.response.status, 200, hotAfterIsolated.response.body);
+  assert.strictEqual(
+    requests.filter(path => path === '/api/v2/search/anime').length,
+    upstreamAfterIsolated,
+    '单源排查后正常请求应仍命中热缓存',
+  );
+
   // 初装默认与 Docker 一致：sources 留空且无 UI 覆盖时用服务端默认 4 源，
   // 搜索/弹幕缓存 3 分钟、VOD 超时 10000（envs.js 代码默认值，不注入覆盖）
   const unwrap = value => (value && typeof value === 'object' && 'value' in value ? value.value : value);
@@ -360,8 +379,28 @@ test('Loon bundle: env override persists across invocations, cron completes', as
   assert.strictEqual(deploy.response.status, 200, deploy.response.body);
   assert.match(deploy.response.body, /no redeployment needed/);
 
+  // cron 无到期收藏：跳过全量快照落盘，存储逐键不变
+  const storeBeforeCron = new Map(store);
   const cron = await runBundle(bundle, { store });
   assert.strictEqual(Object.keys(cron).length, 0);
+  assert.deepStrictEqual(store, storeBeforeCron, 'cron 无到期不应写快照键');
+
+  // cron 有到期收藏：照常刷新并落盘
+  const dueStore = new Map(store);
+  dueStore.set('danmu-loon:snap:favoritesCache', JSON.stringify({
+    '插件构建测试': {
+      results: [], details: [], timestamp: Date.now(),
+      refreshSchedule: {
+        frequency: 'daily', time: '09:00', nextRunAt: Date.now() - 1000,
+        retryAt: null, lastRunAt: null, lastStatus: '', lastError: '',
+      },
+    },
+  }));
+  const dueCron = await runBundle(bundle, { store: dueStore, requests: [] });
+  assert.strictEqual(Object.keys(dueCron).length, 0);
+  const favoritesAfter = JSON.parse(dueStore.get('danmu-loon:snap:favoritesCache'));
+  assert.ok(favoritesAfter['插件构建测试'].refreshSchedule.lastRunAt > 0,
+    'cron 有到期应刷新并落盘 lastRunAt');
 });
 
 test('Loon bundle: --no-ui build serves explicit stub and API still works', async () => {

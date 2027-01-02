@@ -9,7 +9,7 @@
 import { globals } from '../danmu_api/configs/globals.js';
 import { loadFavorites, saveFavorites } from '../danmu_api/utils/favorite-util.js';
 import { getTraceRecords, replaceTraceRecords, bumpTraceSequence } from '../danmu_api/utils/pipeline-trace.js';
-import { readJson, writeJson, hasPersistentStore } from './storage.js';
+import { readJson, writeRaw, hasPersistentStore } from './storage.js';
 import { getSourceEvents } from './budget.js';
 import { PLATFORM } from './platform.js';
 
@@ -39,6 +39,13 @@ let restored = false;
 let expectedSourceOrder = '';
 export function setExpectedSourceOrder(sourceOrder) {
   expectedSourceOrder = String(sourceOrder || '').split(',').map(s => s.trim()).filter(Boolean).join(',');
+}
+// 单源覆盖（?plugin_sources=）请求期间抑制 searchCache 落盘：指纹是覆盖
+// 后的单源集合，落盘会让下次正常请求恢复时整份热缓存被丢弃。业务代码
+// 中途经 redis-util 的单键保存也要一并抑制，故开关放在持久化层。
+let searchCacheSaveSuppressed = false;
+export function setSearchCacheSaveSuppressed(suppressed) {
+  searchCacheSaveSuppressed = Boolean(suppressed);
 }
 
 function snapshotValue(key) {
@@ -169,9 +176,12 @@ export function saveSnapshotKeys(keys) {
   let ok = true;
   for (const key of wanted) {
     if (!(key in BUDGETS)) continue;
+    if (key === 'searchCache' && searchCacheSaveSuppressed) continue;
     const raw = fitBudget(key, snapshotValue(key));
     if (raw === null) { ok = false; continue; }
-    if (!writeJson(SNAP_PREFIX + key, JSON.parse(raw), BUDGETS[key])) ok = false;
+    // fitBudget 已产出预算内 JSON 字符串，直接落盘，避免 parse+stringify
+    // 在大响应尾部再叠两份拷贝；落盘内容与旧 writeJson 路径逐字节一致
+    if (!writeRaw(SNAP_PREFIX + key, raw)) ok = false;
   }
   return ok;
 }

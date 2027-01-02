@@ -11,7 +11,7 @@ import { handleRequestWithTrace } from '../danmu_api/worker.js';
 import { Globals, globals } from '../danmu_api/configs/globals.js';
 import { installFetchShim, httpGet, httpPost } from './http-util.js';
 import { readJson, STORAGE_KEYS } from './storage.js';
-import { restoreSnapshots, saveAllSnapshots, setExpectedSourceOrder } from './persistence.js';
+import { restoreSnapshots, saveAllSnapshots, setExpectedSourceOrder, setSearchCacheSaveSuppressed } from './persistence.js';
 import { runDueFavoriteSchedules } from '../danmu_api/utils/favorite-schedule-util.js';
 import { refreshFavoriteByKeyword, persistFavorites } from '../danmu_api/apis/favorite-api.js';
 import { beginRequestBudget, clearRequestBudget, installSourceDeadlines } from './budget.js';
@@ -196,7 +196,9 @@ async function handleCron(env) {
     refresh: keyword => refreshFavoriteByKeyword(keyword, new URL(`http://${FAKE_HOST}/`)),
     persist: () => persistFavorites(),
   });
-  const saved = saveAllSnapshots();
+  // 无到期收藏时跳过全量快照落盘（schedule 归一化不落盘无碍，下次
+  // cron 重新归一化），避免每 6 小时空转写 10 个键叠加夜间唤醒
+  const saved = results.length ? saveAllSnapshots() : null;
   checkpoint('cron-done', { saved, results: JSON.stringify(results) });
   console.log(`${LOG_PREFIX} cron favorite refresh: ${JSON.stringify(results)}`);
   $done({});
@@ -249,9 +251,11 @@ async function main() {
   // loon_sources 查询参数覆盖启用源（正式功能：单源隔离排查/播放器按源调用，
   // 仅接受已注册源键，token 路径鉴权仍由 worker 负责）
   const pluginSources = parsed.searchParams.get('plugin_sources') || parsed.searchParams.get('loon_sources');
+  let pluginSourcesOverride = false;
   if (pluginSources) {
     const keys = [...new Set(pluginSources.split(',').map(key => key.trim()).filter(key => isRegisteredSource(key)))];
     if (keys.length) {
+      pluginSourcesOverride = true;
       env.SOURCE_ORDER = keys.join(',');
       if (typeof process !== 'undefined' && process.env) process.env.SOURCE_ORDER = env.SOURCE_ORDER;
     }
@@ -268,6 +272,8 @@ async function main() {
   beginRequestBudget(budgetKind);
 
   setExpectedSourceOrder(env.SOURCE_ORDER);
+  // 单源覆盖请求全程抑制 searchCache 落盘，保住正常源集合的热缓存指纹
+  setSearchCacheSaveSuppressed(pluginSourcesOverride);
   restoreSnapshots();
   const tasks = [];
   const lifecycleContext = {
@@ -297,8 +303,12 @@ async function main() {
 
   const responseHeaders = {};
   response.headers.forEach((value, key) => { responseHeaders[key] = value; });
-  delete responseHeaders['content-length'];
-  delete responseHeaders['content-encoding'];
+  // body 可能被下方兜底改写，旧长度/编码必须删；键名大小写不敏感
+  // （worker 头若为 Title-Case 写法，只删小写键会残留旧长度）
+  for (const key of Object.keys(responseHeaders)) {
+    const lower = key.toLowerCase();
+    if (lower === 'content-length' || lower === 'content-encoding') delete responseHeaders[key];
+  }
   let bodyText = await response.text();
 
   // /api/logs、/api/reqrecords 空体兜底：真机曾返回空响应无 JSON，
