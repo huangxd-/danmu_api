@@ -56,7 +56,7 @@ ${rawBase}/danmu-loon.plugin
 
 [![一键安装到 Loon](https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-Loon-0A84FF?style=for-the-badge)](https://www.nsloon.com/openloon/import?plugin=${rawBase}/danmu-loon.plugin)
 
-安装后请在插件参数里修改 \`token\` 默认值并设置 \`adminToken\`；注意管理 UI 保存的设置优先于插件参数，改 token/sources 前先确认 UI 里没存旧值；使用方式（MITM、网络共享、播放器地址等）见 danmu_api 仓库 README 的 Loon 节。
+安装后请在插件参数里修改 \`token\` 默认值并设置 \`adminToken\`；启用源在管理 UI 配置（默认 Docker 4 源）；注意管理 UI 保存的设置优先于插件参数，改 token 前先确认 UI 里没存旧值；使用方式（MITM、网络共享、播放器地址等）见 danmu_api 仓库 README 的 Loon 节。
 
 ## Shadowrocket（小火箭）模块
 
@@ -66,7 +66,7 @@ ${shadowrocketModuleUrl}
 
 [![一键安装到 Shadowrocket](https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-Shadowrocket-7D8EEB?style=for-the-badge)](${shadowrocketInstallUrl})
 
-安装后开启 HTTPS 解密（MITM）与脚本，在模块「编辑参数」里修改 \`token\` 默认值并设置 \`adminToken\`；播放器地址 \`http://danmu.shadowrocket/<token>\`，健康检查 \`http://danmu.shadowrocket/ping\`（含构建标记 \`build\`（版本号+构建提交短 SHA，与模块壳子 script-path 的 \`?v=\` 一致）)；Shadowrocket 版脚本引擎写死 \`webview\`（\`jsc\` 大弹幕集可能被内存杀）、并发不限（与 Loon 一致）、弹幕默认不限（上限可在管理 UI 用原有 \`DANMU_LIMIT\` 设置，设置后腾讯边下边采样）、不持久化二级弹幕缓存以降低内存峰值；注意管理 UI 保存的设置优先于模块参数，改 token/sources 前先确认 UI 里没存旧值；使用方式见 danmu_api 仓库 README 的 Shadowrocket 节。
+安装后开启 HTTPS 解密（MITM）与脚本，在模块「编辑参数」里修改 \`token\` 默认值并设置 \`adminToken\`；播放器地址 \`http://danmu.shadowrocket/<token>\`，健康检查 \`http://danmu.shadowrocket/ping\`（含构建标记 \`build\`（版本号+构建提交短 SHA，与模块壳子 script-path 的 \`?v=\` 一致）)；Shadowrocket 版脚本引擎写死 \`webview\`（\`jsc\` 大弹幕集可能被内存杀）、并发不限（与 Loon 一致）、弹幕默认不限（上限可在管理 UI 用原有 \`DANMU_LIMIT\` 设置，设置后腾讯边下边采样）、不持久化二级弹幕缓存以降低内存峰值；启用源在管理 UI 配置（默认 Docker 4 源）；注意管理 UI 保存的设置优先于模块参数，改 token 前先确认 UI 里没存旧值；使用方式见 danmu_api 仓库 README 的 Shadowrocket 节。
 
 ## Bun 单文件（占位）
 

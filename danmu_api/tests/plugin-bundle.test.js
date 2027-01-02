@@ -85,7 +85,7 @@ async function runBundle(bundle, { request = null, argument = {}, argumentRaw = 
     $argument: argumentRaw ?? {
       token: 'testtoken',
       adminToken: 'admintoken',
-      sources: 'custom',
+      SOURCE_ORDER: 'custom',
       CUSTOM_SOURCE_API_URL: 'https://loon.test',
       ...argument,
     },
@@ -121,6 +121,7 @@ test('Loon bundle: ping, token, UI and search-to-comment flow', async () => {
   // 引用带 ?v= 强制拉新版，bundle 内 checkpoint 标记同口径
   const loonDescriptor = await fs.readFile(new URL('../../dist/danmu-loon.plugin', import.meta.url), 'utf8');
   assert.match(loonDescriptor, /script\("danmu-loon\.js\?v=\d+\.\d+\.\d+\+(?:dev|[0-9a-f]{7})"/);
+  assert.ok(!loonDescriptor.includes('sources'), 'Loon descriptor 不得再有 sources 参数');
   assert.match(bundle, /\d+\.\d+\.\d+\+(?:dev|[0-9a-f]{7})/);
   const store = new Map();
   const requests = [];
@@ -219,7 +220,7 @@ test('Loon bundle: slow source soft deadline and hot search cache', async () => 
   const bundle = await fs.readFile(new URL('../../dist/danmu-loon.js', import.meta.url), 'utf8');
   const store = new Map();
   const requests = [];
-  const argument = { sources: 'custom,bilibili' };
+  const argument = { SOURCE_ORDER: 'custom,bilibili' };
   const url = `http://danmu.loon/testtoken/api/v2/search/anime?keyword=${encodeURIComponent('插件构建测试')}`;
 
   const startedAt = Date.now();
@@ -299,30 +300,31 @@ test('Loon bundle: search cache is scoped to source set, fresh-install defaults 
     '单源排查后正常请求应仍命中热缓存',
   );
 
-  // 初装默认与 Docker 一致：sources 留空且无 UI 覆盖时用服务端默认 4 源，
+  // 初装默认与 Docker 一致：无 UI 覆盖时用服务端默认 4 源，
   // 搜索/弹幕缓存 3 分钟、VOD 超时 10000（envs.js 代码默认值，不注入覆盖）
   const unwrap = value => (value && typeof value === 'object' && 'value' in value ? value.value : value);
   const freshStore = new Map();
   const config = await runBundle(bundle, {
     request: get('http://danmu.loon/admintoken/api/config'),
     store: freshStore,
-    argument: { sources: '' },
+    argument: { SOURCE_ORDER: '', sources: 'custom' },
   });
   assert.strictEqual(config.response.status, 200, config.response.body);
   const freshEnvs = JSON.parse(config.response.body).envs;
   assert.deepStrictEqual(unwrap(freshEnvs.SOURCE_ORDER), ['douban', '360', 'renren', 'hanjutv'],
-    `留空应为 Docker 默认 4 源，实际 ${JSON.stringify(freshEnvs.SOURCE_ORDER)}`);
+    `无 UI 覆盖应为 Docker 默认 4 源（旧 sources 参数残留忽略），实际 ${JSON.stringify(freshEnvs.SOURCE_ORDER)}`);
   assert.strictEqual(Number(unwrap(freshEnvs.SEARCH_CACHE_MINUTES)), 3);
   assert.strictEqual(Number(unwrap(freshEnvs.COMMENT_CACHE_MINUTES)), 3);
   assert.strictEqual(Number(unwrap(freshEnvs.VOD_REQUEST_TIMEOUT)), 10000);
   assert.ok(!Object.keys(freshEnvs).some(key => key.startsWith('LOON_')),
     '软截止预算已写死，配置里不应再有 LOON_* 预算项');
 
-  // 已保存配置仍优先于默认：插件参数 sources 覆盖默认源集合
+  // 启用源走管理 UI 保存的 env 覆盖；旧插件参数 sources 残留被忽略
+  const uiStore = new Map([['danmu-loon:env-overrides', JSON.stringify({ SOURCE_ORDER: 'iqiyi,tencent' })]]);
   const paramConfig = await runBundle(bundle, {
     request: get('http://danmu.loon/admintoken/api/config'),
-    store: new Map(),
-    argument: { sources: 'iqiyi,tencent' },
+    store: uiStore,
+    argument: { SOURCE_ORDER: '', sources: 'custom' },
   });
   assert.deepStrictEqual(unwrap(JSON.parse(paramConfig.response.body).envs.SOURCE_ORDER), ['iqiyi', 'tencent']);
 
@@ -335,13 +337,13 @@ test('Loon bundle: search cache is scoped to source set, fresh-install defaults 
       body: JSON.stringify({ key: 'SEARCH_CACHE_MINUTES', value: '45' }),
     },
     store: freshStore,
-    argument: { sources: '', SEARCH_CACHE_MINUTES: '30' },
+    argument: { SOURCE_ORDER: '', SEARCH_CACHE_MINUTES: '30' },
   });
   assert.strictEqual(setCache.response.status, 200, setCache.response.body);
   const savedConfig = await runBundle(bundle, {
     request: get('http://danmu.loon/admintoken/api/config'),
     store: freshStore,
-    argument: { sources: '', SEARCH_CACHE_MINUTES: '30' },
+    argument: { SOURCE_ORDER: '', SEARCH_CACHE_MINUTES: '30' },
   });
   assert.strictEqual(Number(unwrap(JSON.parse(savedConfig.response.body).envs.SEARCH_CACHE_MINUTES)), 45,
     '已保存 env 覆盖应优先于 Docker 默认');
@@ -426,7 +428,8 @@ test('Shadowrocket bundle: descriptor, argument string and search-to-comment flo
 
   // descriptor 解析断言：参数声明/占位、Host、MITM append、script-path 绝对
   // URL、argument 在脚本行末尾、pattern 只匹配假域名、cron 行完整
-  assert.match(descriptor, /#!arguments=token:87654321,adminToken:,sources:\n/);
+  assert.match(descriptor, /#!arguments=token:87654321,adminToken:\n/);
+  assert.ok(!descriptor.includes('sources'), 'descriptor 不得再有 sources 参数');
   assert.ok(!descriptor.includes('danmuLimit'), 'descriptor 不得再有 danmuLimit 参数');
   assert.ok(!descriptor.includes('{{{engine}}}'), 'engine 应写死 webview、无占位');
   assert.match(descriptor, /\[Host\]\ndanmu\.shadowrocket = 127\.0\.0\.1/);
@@ -443,21 +446,21 @@ test('Shadowrocket bundle: descriptor, argument string and search-to-comment flo
   assert.match(scriptLines[0], /requires-body=true/);
   assert.match(scriptLines[0], /timeout=60/);
   assert.match(scriptLines[1], /type=cron,cronexp=0 \*\/6 \* \* \*,wake-system=1,timeout=120/);
-  // 模拟宿主参数替换后 argument 应是可解析 JSON（sources 逗号不破坏结构）
+  // 模拟宿主参数替换后 argument 应是可解析 JSON，只剩 token/adminToken 两字段
   const argumentText = scriptLines[0].slice(scriptLines[0].indexOf('argument="') + 'argument="'.length, -1)
     .replaceAll('{{{token}}}', 'testtoken')
-    .replaceAll('{{{adminToken}}}', 'admintoken')
-    .replaceAll('{{{sources}}}', 'custom,bilibili');
+    .replaceAll('{{{adminToken}}}', 'admintoken');
   assert.deepStrictEqual(JSON.parse(argumentText), {
-    token: 'testtoken', adminToken: 'admintoken', sources: 'custom,bilibili',
+    token: 'testtoken', adminToken: 'admintoken',
   });
 
   const store = new Map();
   const requests = [];
   const logs = [];
-  // $argument 为 JSON 字符串（Shadowrocket 形状），sources 逗号分隔
+  // $argument 为 JSON 字符串（Shadowrocket 形状）；旧 sources 参数残留忽略，
+  // 源集合走 env 覆盖口径的 SOURCE_ORDER
   const argumentRaw = JSON.stringify({
-    token: 'testtoken', adminToken: 'admintoken', sources: 'custom',
+    token: 'testtoken', adminToken: 'admintoken', sources: 'bilibili', SOURCE_ORDER: 'custom',
     CUSTOM_SOURCE_API_URL: 'https://loon.test',
   });
   const run = options => runBundle(bundle, {
@@ -529,16 +532,16 @@ test('Shadowrocket bundle: no danmuLimit/engine params, DANMU_LIMIT default 0, s
   const bundle = await fs.readFile(new URL('../../dist/danmu-shadowrocket.js', import.meta.url), 'utf8');
   const unwrap = value => (value && typeof value === 'object' && 'value' in value ? value.value : value);
   const argumentFor = extra => JSON.stringify({
-    token: 'testtoken', adminToken: 'admintoken', sources: '',
+    token: 'testtoken', adminToken: 'admintoken',
     CUSTOM_SOURCE_API_URL: 'https://loon.test', ...extra,
   });
 
-  // sources 留空 = Docker 默认 4 源；DANMU_LIMIT 不由插件注入、默认 0 不限；
-  // 旧模块残留的 danmuLimit/engine 参数传入应被忽略、不报错
+  // 无 UI 覆盖 = Docker 默认 4 源；DANMU_LIMIT 不由插件注入、默认 0 不限；
+  // 旧模块残留的 danmuLimit/engine/sources 参数传入应被忽略、不报错
   const freshStore = new Map();
   const config = await runBundle(bundle, {
     request: get('http://danmu.shadowrocket/admintoken/api/config'),
-    store: freshStore, argumentRaw: argumentFor({ danmuLimit: '3', engine: 'jsc' }),
+    store: freshStore, argumentRaw: argumentFor({ danmuLimit: '3', engine: 'jsc', sources: 'custom' }),
     filename: 'danmu-shadowrocket.js',
   });
   assert.strictEqual(config.response.status, 200, config.response.body);
@@ -582,7 +585,7 @@ test('Shadowrocket bundle: missing host globals cold path via JSC polyfill', asy
   const store = new Map();
   const requests = [];
   const argumentRaw = JSON.stringify({
-    token: 'testtoken', adminToken: 'admintoken', sources: 'custom',
+    token: 'testtoken', adminToken: 'admintoken', sources: 'bilibili', SOURCE_ORDER: 'custom',
     CUSTOM_SOURCE_API_URL: 'https://loon.test',
   });
   const run = options => runBundle(bundle, {
@@ -619,7 +622,7 @@ test('Shadowrocket bundle: http-probe diagnostic endpoint removed', async () => 
   const bundle = await fs.readFile(new URL('../../dist/danmu-shadowrocket.js', import.meta.url), 'utf8');
   assert.ok(!bundle.includes('http-probe'), '发布产物不得残留探针端点');
   const argumentRaw = JSON.stringify({
-    token: 'testtoken', adminToken: 'admintoken', sources: 'custom',
+    token: 'testtoken', adminToken: 'admintoken', sources: 'bilibili', SOURCE_ORDER: 'custom',
     CUSTOM_SOURCE_API_URL: 'https://loon.test',
   });
   const requests = [];
@@ -637,7 +640,7 @@ test('Shadowrocket bundle: http concurrency unlimited', async () => {
   const bundle = await fs.readFile(new URL('../../dist/danmu-shadowrocket.js', import.meta.url), 'utf8');
   const store = new Map();
   const argumentRaw = JSON.stringify({
-    token: 'testtoken', adminToken: 'admintoken', sources: 'custom',
+    token: 'testtoken', adminToken: 'admintoken', sources: 'bilibili', SOURCE_ORDER: 'custom',
     CUSTOM_SOURCE_API_URL: 'https://loon.test',
   });
   const run = options => runBundle(bundle, {
@@ -685,7 +688,7 @@ test('Shadowrocket bundle: http concurrency unlimited', async () => {
     request: get(`http://danmu.shadowrocket/testtoken/api/v2/search/anime?keyword=${encodeURIComponent('并发上限测试')}`),
     store: new Map(),
     argumentRaw: JSON.stringify({
-      token: 'testtoken', adminToken: 'admintoken', sources: `${manySources},${manySources}`,
+      token: 'testtoken', adminToken: 'admintoken', SOURCE_ORDER: `${manySources},${manySources}`,
     }),
     httpClient: slowClient,
     filename: 'danmu-shadowrocket.js',
@@ -744,7 +747,7 @@ test('Shadowrocket bundle: tencent streaming sample, no L2 comment cache persist
   // 默认 0 不采样；用户在 UI 设上限时边下边采样仍受益）
   store.set('danmu-shadowrocket:env-overrides', JSON.stringify({ DANMU_LIMIT: '3' }));
   const argumentRaw = JSON.stringify({
-    token: 'testtoken', adminToken: 'admintoken', sources: 'tencent',
+    token: 'testtoken', adminToken: 'admintoken', SOURCE_ORDER: 'tencent',
   });
   const comment = await runBundle(bundle, {
     request: get('http://danmu.shadowrocket/testtoken/api/v2/comment/10129'),

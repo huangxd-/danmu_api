@@ -234,7 +234,7 @@ node build-loon-plugin.js --script-url <脚本托管地址>   # 插件壳子引�
 
 发布版由 GitHub Actions 在 `main` 更新后自动构建并上传到分发 Gist，Loon 中直接用此地址添加插件（壳子内引用同 Gist 的脚本，更新后自动拉取新版）：`https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/danmu-loon.plugin`
 
-插件参数：`token`（API 路径 token，强烈建议改掉默认值）、`adminToken`（管理 UI 与配置写入所需，留空则管理功能不可用）、`sources`（启用源，留空与 Docker 一致、默认 `douban,360,renren,hanjutv` 4 源；想多开在参数或管理 UI 里加，vod/custom/tmdb 还需另行配置上游或密钥）。管理 UI 在 `http://danmu.loon/<adminToken>`（根路径亦可）；健康检查 `GET /ping`。收藏定时刷新由插件内每 6 小时的 cron 脚本执行到期项。注意管理 UI 保存的设置（env 覆盖）优先于插件参数，改插件 token/sources 前先确认管理 UI 里没存旧值。
+插件参数：`token`（API 路径 token，强烈建议改掉默认值）、`adminToken`（管理 UI 与配置写入所需，留空则管理功能不可用）。启用源在管理 UI 配置，默认与 Docker 一致为 `douban,360,renren,hanjutv` 4 源；想多开在管理 UI 里加，vod/custom/tmdb 还需另行配置上游或密钥。管理 UI 在 `http://danmu.loon/<adminToken>`（根路径亦可）；健康检查 `GET /ping`。收藏定时刷新由插件内每 6 小时的 cron 脚本执行到期项。注意管理 UI 保存的设置（env 覆盖，含启用源）优先于插件参数，改插件 token 前先确认管理 UI 里没存旧值。
 
 使用方式：Loon 侧需开启 MITM（插件已声明 hostname `danmu.loon`）与脚本开关。本机播放器 API 地址填 `http://danmu.loon/<token>`（http 非 https，假域名无证书）。其他设备（局域网或 Tailscale）需先在 Loon 开启网络共享及共享里的 MITM 选项，设备把 HTTP 代理指向 iPhone 的局域网/Tailscale IP:7222 后访问同一地址；建议用 PAC 只把 `danmu.loon` 导向手机、其余直连，避免全部流量绕手机。手机需在线且 Loon 运行，锁屏久了脚本可能被系统回收、偶发几秒无响应。
 
@@ -270,7 +270,7 @@ node build-shadowrocket-module.js --script-url <脚本托管地址>   # 模块�
 
 发布版由 GitHub Actions 在 `main` 更新后自动构建并上传到分发 Gist，Shadowrocket 中直接用此地址添加模块（壳子内引用同 Gist 的脚本，更新后自动拉取新版）：`https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/danmu-shadowrocket.module`
 
-模块参数（在模块「编辑参数」里改，需 Shadowrocket 2.2.65+ 的模块参数支持）：`token`（API 路径 token，强烈建议改掉默认值，只用字母数字）、`adminToken`（管理 UI 与配置写入所需，留空则管理功能不可用）、`sources`（启用源，留空与 Docker 一致、默认 `douban,360,renren,hanjutv` 4 源；想多开逗号分隔如 `bilibili,tencent,iqiyi,youku`）。脚本引擎写死 `webview`（真机实测 `jsc` 在大弹幕集会被 iOS 网络扩展内存上限杀掉，`webview` 同集可用）；弹幕默认不限，上限可在管理 UI 用现有 `DANMU_LIMIT`（单位千条）设置。管理 UI 在 `http://danmu.shadowrocket/<adminToken>`；健康检查 `GET http://danmu.shadowrocket/ping`（返回 platform、version、构建标记 `build`（版本号+构建提交短 SHA，本地构建为 `版本号+dev`，与模块壳子 script-path 的 `?v=` 一致），可确认真机跑的产物版本）。收藏定时刷新由模块内每 6 小时的 cron 脚本执行到期项。注意管理 UI 保存的设置（env 覆盖）优先于模块参数，改模块 token/sources 前先确认管理 UI 里没存旧值。
+模块参数（在模块「编辑参数」里改，需 Shadowrocket 2.2.65+ 的模块参数支持）：`token`（API 路径 token，强烈建议改掉默认值，只用字母数字）、`adminToken`（管理 UI 与配置写入所需，留空则管理功能不可用）。启用源在管理 UI 配置，默认与 Docker 一致为 `douban,360,renren,hanjutv` 4 源；想多开在管理 UI 里加如 `bilibili,tencent,iqiyi,youku`。脚本引擎写死 `webview`（真机实测 `jsc` 在大弹幕集会被 iOS 网络扩展内存上限杀掉，`webview` 同集可用）；弹幕默认不限，上限可在管理 UI 用现有 `DANMU_LIMIT`（单位千条）设置。管理 UI 在 `http://danmu.shadowrocket/<adminToken>`；健康检查 `GET http://danmu.shadowrocket/ping`（返回 platform、version、构建标记 `build`（版本号+构建提交短 SHA，本地构建为 `版本号+dev`，与模块壳子 script-path 的 `?v=` 一致），可确认真机跑的产物版本）。收藏定时刷新由模块内每 6 小时的 cron 脚本执行到期项。注意管理 UI 保存的设置（env 覆盖，含启用源）优先于模块参数，改模块 token 前先确认管理 UI 里没存旧值。
 
 使用方式：Shadowrocket 侧需开启 HTTPS 解密（MITM，模块已声明 hostname `danmu.shadowrocket` 并写入 `[Host]` 与 DIRECT 规则，证书需已安装并信任）与脚本开关。本机播放器 API 地址填 `http://danmu.shadowrocket/<token>`（http 非 https，假域名无证书）。手机需在线且 Shadowrocket 运行。
 

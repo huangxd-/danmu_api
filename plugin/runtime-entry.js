@@ -28,11 +28,10 @@ if (!globalThis.Widget) globalThis.Widget = { http: { get: httpGet, post: httpPo
 const ARGUMENT_ENV_MAP = {
   token: 'TOKEN',
   adminToken: 'ADMIN_TOKEN',
-  sources: 'SOURCE_ORDER',
-  sourceOrder: 'SOURCE_ORDER',
-  // 模块参数只剩 token/adminToken/sources：engine 写死 webview、
+  // 模块参数只剩 token/adminToken：启用源在管理 UI 配置（env 覆盖
+  // SOURCE_ORDER），默认走 envs.js Docker 4 源；engine 写死 webview、
   // 弹幕默认不限（DANMU_LIMIT 默认 0，上限在管理 UI 设置）；旧模块残留
-  // 的 danmuLimit/engine 参数不在映射表内、非全大写 env 名，自动忽略
+  // 的 danmuLimit/engine/sources 参数不在映射表内、非全大写 env 名，自动忽略
 };
 
 function pluginArgumentEnv() {

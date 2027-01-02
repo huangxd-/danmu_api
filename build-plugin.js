@@ -224,7 +224,7 @@ const versionedScriptRef = scriptRef.includes('?')
 
 function loonDescriptor() {
   return `#!name=danmu_api
-#!desc=danmu_api v${Globals.VERSION} 原代码打包的 Loon 版弹幕 API（弹弹play+fongmi）：假域名 danmu.loon 由脚本拦截生成响应，无需自建服务器。①参数：token 强烈建议改掉默认值；adminToken 填了才能进管理 UI 改配置；sources 留空=Docker 默认 4 源 douban,360,renren,hanjutv，多开逗号分隔如 bilibili,tencent,iqiyi,youku。②Loon 前置：开启 MITM（hostname 含 danmu.loon）与脚本开关；其他设备使用还需开网络共享及共享里的 MITM 选项。③本机播放器 API 地址 http://danmu.loon/<token>（http 非 https）；管理 UI http://danmu.loon/<adminToken>。④其他设备：HTTP 代理指向 iPhone 局域网或 Tailscale IP:7222 后访问同一地址，建议 PAC 只把 danmu.loon 导向手机、其余直连。⑤收藏每 6 小时 cron 自动刷新。限制：手机需在线且 Loon 运行；maiduidui/dandan 部分网络下上游无结果；dan-any 二进制弹幕格式不支持；Redis/多实例/部署运维已裁剪。
+#!desc=danmu_api v${Globals.VERSION} 原代码打包的 Loon 版弹幕 API（弹弹play+fongmi）：假域名 danmu.loon 由脚本拦截生成响应，无需自建服务器。①参数：token 强烈建议改掉默认值；adminToken 填了才能进管理 UI 改配置；启用源在管理 UI 配置，默认与 Docker 一致为 douban,360,renren,hanjutv 4 源。②Loon 前置：开启 MITM（hostname 含 danmu.loon）与脚本开关；其他设备使用还需开网络共享及共享里的 MITM 选项。③本机播放器 API 地址 http://danmu.loon/<token>（http 非 https）；管理 UI http://danmu.loon/<adminToken>。④其他设备：HTTP 代理指向 iPhone 局域网或 Tailscale IP:7222 后访问同一地址，建议 PAC 只把 danmu.loon 导向手机、其余直连。⑤收藏每 6 小时 cron 自动刷新。限制：手机需在线且 Loon 运行；maiduidui/dandan 部分网络下上游无结果；dan-any 二进制弹幕格式不支持；Redis/多实例/部署运维已裁剪。
 #!author=huangxd-
 #!homepage=https://github.com/huangxd-/danmu_api
 #!loon_version=3.5.1(983)
@@ -234,11 +234,10 @@ function loonDescriptor() {
 [Argument]
 token = input,"87654321",tag=Token,desc=API 路径 token，强烈建议改掉默认值
 adminToken = input,"",tag=管理员 Token,desc=管理 UI/配置写入所需，留空则管理功能不可用
-sources = input,"",tag=启用源,desc=留空=Docker默认4源(douban,360,renren,hanjutv);想多开逗号分隔如 bilibili,tencent,iqiyi
 
 [Script]
-request if \${url} ~= /^http:\\/\\/danmu\\.loon\\// then script("${versionedScriptRef}", {\${token}, \${adminToken}, \${sources}}) with tag="danmu_api", timeout=60, requires_body=true
-cron "0 */6 * * *" then script("${versionedScriptRef}", {\${token}, \${adminToken}, \${sources}}) with tag="danmu_api收藏刷新", timeout=120
+request if \${url} ~= /^http:\\/\\/danmu\\.loon\\// then script("${versionedScriptRef}", {\${token}, \${adminToken}}) with tag="danmu_api", timeout=60, requires_body=true
+cron "0 */6 * * *" then script("${versionedScriptRef}", {\${token}, \${adminToken}}) with tag="danmu_api收藏刷新", timeout=120
 
 [Mitm]
 hostname = danmu.loon
@@ -251,14 +250,14 @@ function shadowrocketDescriptor() {
   // binary-body-mode=1 + max-size=-1：请求体按字节交给脚本（multipart
   // 上传不被宿主按文本解码损坏），入口兼容 body/bodyBytes 两种形状；
   // 两项在 Shadowrocket 上的确切语义未真机验证，不支持时应被宿主忽略。
-  const argument = 'argument="{"token":"{{{token}}}","adminToken":"{{{adminToken}}}","sources":"{{{sources}}}"}"';
+  const argument = 'argument="{"token":"{{{token}}}","adminToken":"{{{adminToken}}}"}"';
   return `#!name=danmu_api
-#!desc=danmu_api v${Globals.VERSION} 原代码打包的 Shadowrocket（小火箭）版弹幕 API（弹弹play+fongmi，构建 ${buildMarker}）：假域名 danmu.shadowrocket 由脚本拦截生成响应，无需自建服务器。①前置：开启 HTTPS 解密（MITM，模块已声明 hostname）与脚本，证书需已安装并信任。②本机播放器 API 地址 http://danmu.shadowrocket/<token>（http 非 https，假域名无证书）；管理 UI http://danmu.shadowrocket/<adminToken>；健康检查 http://danmu.shadowrocket/ping。③参数在模块「编辑参数」里改：token 强烈建议改掉默认值（只用字母数字，避免引号）；adminToken 填了才能进管理 UI 改配置；sources 留空=Docker 默认 4 源 douban,360,renren,hanjutv，多开逗号分隔如 bilibili,tencent,iqiyi,youku。脚本引擎写死 webview（jsc 在大弹幕集可能被内存杀）；弹幕默认不限，上限可在管理 UI 用 DANMU_LIMIT 设置。④收藏每 6 小时 cron 自动刷新。限制：手机需在线且 Shadowrocket 运行；dan-any 二进制弹幕格式不支持；Redis/多实例/部署运维已裁剪；大弹幕集受 iOS 网络扩展内存上限影响。
+#!desc=danmu_api v${Globals.VERSION} 原代码打包的 Shadowrocket（小火箭）版弹幕 API（弹弹play+fongmi，构建 ${buildMarker}）：假域名 danmu.shadowrocket 由脚本拦截生成响应，无需自建服务器。①前置：开启 HTTPS 解密（MITM，模块已声明 hostname）与脚本，证书需已安装并信任。②本机播放器 API 地址 http://danmu.shadowrocket/<token>（http 非 https，假域名无证书）；管理 UI http://danmu.shadowrocket/<adminToken>；健康检查 http://danmu.shadowrocket/ping。③参数在模块「编辑参数」里改：token 强烈建议改掉默认值（只用字母数字，避免引号）；adminToken 填了才能进管理 UI 改配置；启用源在管理 UI 配置，默认与 Docker 一致为 douban,360,renren,hanjutv 4 源。脚本引擎写死 webview（jsc 在大弹幕集可能被内存杀）；弹幕默认不限，上限可在管理 UI 用 DANMU_LIMIT 设置。④收藏每 6 小时 cron 自动刷新。限制：手机需在线且 Shadowrocket 运行；dan-any 二进制弹幕格式不支持；Redis/多实例/部署运维已裁剪；大弹幕集受 iOS 网络扩展内存上限影响。
 #!author=huangxd-
 #!homepage=https://github.com/huangxd-/danmu_api
 #!version=${Globals.VERSION}
-#!arguments=token:87654321,adminToken:,sources:
-#!arguments-desc=token：API 路径 token，强烈建议改掉默认值，只用字母数字\\nadminToken：管理 UI/配置写入所需，留空则管理功能不可用\\nsources：启用源，留空=Docker默认4源(douban,360,renren,hanjutv)，多开逗号分隔如 bilibili,tencent,iqiyi
+#!arguments=token:87654321,adminToken:
+#!arguments-desc=token：API 路径 token，强烈建议改掉默认值，只用字母数字\\nadminToken：管理 UI/配置写入所需，留空则管理功能不可用
 
 [Host]
 danmu.shadowrocket = 127.0.0.1
