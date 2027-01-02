@@ -8,6 +8,7 @@ import { titleMatches, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitl
 import { generateValidStartDate } from '../utils/time-util.js';
 import { searchBangumiData } from '../utils/bangumi-data-util.js';
 import { getCurrentMirrorBase, requestMirror } from '../utils/animeko-util.js';
+import { createCompatRegExp } from '../utils/regexp-compat.js';
 
 // =====================
 // 获取Animeko弹幕（https://github.com/open-ani/animeko）
@@ -23,6 +24,12 @@ const API_HEALTH = {
 const SUBJECT_CACHE = new Map();
 const SUBJECT_CACHE_TTL = 3 * 60 * 1000; // 缓存有效期：3 分钟 (180000 毫秒)
 const SUBJECT_CACHE_MAX_SIZE = 100; // 最大缓存条目数
+
+const EXPLICIT_SEASON_INFO_PATTERN = createCompatRegExp(
+  String.raw`第?\s*(?:\d+|[一二三四五六七八九十]+)\s*[季期部]|Season\s*\d+|S\d+|Part\s*\d+|Act\s*\d+|Phase\s*\d+|The\s+Final\s+Season|OVA|OAD|剧场版|劇場版|Movie|Film|续[篇集]|外传|SP|(?<!\d)\d+$|\S+[篇章]`,
+  'i',
+  String.raw`第?\s*(?:\d+|[一二三四五六七八九十]+)\s*[季期部]|Season\s*\d+|S\d+|Part\s*\d+|Act\s*\d+|Phase\s*\d+|The\s+Final\s+Season|OVA|OAD|剧场版|劇場版|Movie|Film|续[篇集]|外传|SP|\d+$|\S+[篇章]`,
+);
 
 /**
  * Animeko 源适配器 (基于 Bangumi API 搜索 + Animeko API 详情)
@@ -542,7 +549,7 @@ export default class AnimekoSource extends BaseSource {
   hasExplicitSeasonInfo(title) {
     if (!title) return false;
 
-    const pattern = /第?\s*(?:\d+|[一二三四五六七八九十]+)\s*[季期部]|Season\s*\d+|S\d+|Part\s*\d+|Act\s*\d+|Phase\s*\d+|The\s+Final\s+Season|OVA|OAD|剧场版|劇場版|Movie|Film|续[篇集]|外传|SP|(?<!\d)\d+$|\S+[篇章]/i
+    const pattern = EXPLICIT_SEASON_INFO_PATTERN;
 
     return pattern.test(title);
   }

@@ -196,7 +196,7 @@ fs.writeFileSync(`${outputFile}.meta.json`, JSON.stringify(result.metafile, null
 
 const scriptRef = scriptUrl || 'danmu-loon.js';
 const plugin = `#!name=danmu_api
-#!desc=danmu_api 原代码打包的 Loon 版弹幕 API（弹弹play+fongmi）：假域名 danmu.loon 由脚本拦截生成响应，无需自建服务器。①参数：token 强烈建议改掉默认值；adminToken 填了才能进管理 UI 改配置；sources 留空=Docker 默认 4 源 douban,360,renren,hanjutv，多开逗号分隔如 bilibili,tencent,iqiyi,youku。②Loon 前置：开启 MITM（hostname 含 danmu.loon）与脚本开关；其他设备使用还需开网络共享及共享里的 MITM 选项。③本机播放器 API 地址 http://danmu.loon/<token>（http 非 https）；管理 UI http://danmu.loon/<adminToken>/admin。④其他设备：HTTP 代理指向 iPhone 局域网或 Tailscale IP:7222 后访问同一地址，建议 PAC 只把 danmu.loon 导向手机、其余直连。⑤收藏每 6 小时 cron 自动刷新。限制：手机需在线且 Loon 运行；maiduidui/dandan 部分网络下上游无结果；dan-any 二进制弹幕格式不支持；Redis/多实例/部署运维已裁剪。
+#!desc=danmu_api v${Globals.VERSION} 原代码打包的 Loon 版弹幕 API（弹弹play+fongmi）：假域名 danmu.loon 由脚本拦截生成响应，无需自建服务器。①参数：token 强烈建议改掉默认值；adminToken 填了才能进管理 UI 改配置；sources 留空=Docker 默认 4 源 douban,360,renren,hanjutv，多开逗号分隔如 bilibili,tencent,iqiyi,youku。②Loon 前置：开启 MITM（hostname 含 danmu.loon）与脚本开关；其他设备使用还需开网络共享及共享里的 MITM 选项。③本机播放器 API 地址 http://danmu.loon/<token>（http 非 https）；管理 UI http://danmu.loon/<adminToken>。④其他设备：HTTP 代理指向 iPhone 局域网或 Tailscale IP:7222 后访问同一地址，建议 PAC 只把 danmu.loon 导向手机、其余直连。⑤收藏每 6 小时 cron 自动刷新。限制：手机需在线且 Loon 运行；maiduidui/dandan 部分网络下上游无结果；dan-any 二进制弹幕格式不支持；Redis/多实例/部署运维已裁剪。
 #!author=huangxd-
 #!homepage=https://github.com/huangxd-/danmu_api
 #!loon_version=3.5.1(983)

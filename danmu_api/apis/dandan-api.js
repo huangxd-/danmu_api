@@ -3,6 +3,7 @@ import { getPageTitle, jsonResponse, httpGet, sourceLogContext, runWithHttpCache
 import { log, probeCommentResponse, probeRecoveryCandidates } from '../utils/log-util.js'
 import { simplized } from '../utils/zh-util.js';
 import { platformKey, platformTitleKey } from '../utils/platform-util.js';
+import { createCompatRegExp } from '../utils/regexp-compat.js';
 import { setRedisKey, updateRedisCaches } from "../utils/redis-util.js";
 import { setLocalRedisKey, updateLocalRedisCaches } from "../utils/local-redis-util.js";
 import {
@@ -823,9 +824,15 @@ function resolveAnimeDetailForSearch(anime, requestAnimeDetailsMap) {
   return resolveCandidateDetail(anime, requestAnimeDetailsMap) || resolveCandidateDetail(anime, requestAnimeDetailsMap, resolveAnimeById);
 }
 
+const PLATFORM_TITLE_SUFFIX_PATTERN = createCompatRegExp(
+  String.raw`\s*(?:第[\d零一二三四五六七八九十百两]+[季期部]|(?<![a-z])(?:season|s|part)\s*\d+|(?<![a-z])(?:ova|oad|sp|specials?)|特别篇|特別篇|番外篇?)$`,
+  'i',
+  String.raw`\s*(?:第[\d零一二三四五六七八九十百两]+[季期部]|(?:season|s|part)\s*\d+|(?:ova|oad|sp|specials?)|特别篇|特別篇|番外篇?)$`,
+);
+
 function platformTitleKeys(title) {
   const key = platformTitleKey(title);
-  const base = key.replace(/\s*(?:第[\d零一二三四五六七八九十百两]+[季期部]|(?<![a-z])(?:season|s|part)\s*\d+|(?<![a-z])(?:ova|oad|sp|specials?)|特别篇|特別篇|番外篇?)$/i, '');
+  const base = key.replace(PLATFORM_TITLE_SUFFIX_PATTERN, '');
   return base && base !== key ? [key, base] : [key];
 }
 
@@ -2139,8 +2146,14 @@ function inferSeasonOffset(ranges) {
   return offsets.size === 1 ? [...offsets][0] : null;
 }
 
+const SEASON_SCOPED_EPISODE_PATTERN = createCompatRegExp(
+  String.raw`(?:(?<![a-z])s(?:eason)?\s*\d+|第\s*[\d零一二三四五六七八九十百两]+\s*季)[\s._-]*(?:ep?\s*(\d+)|第\s*(\d+)\s*[集话回])`,
+  'i',
+  String.raw`(?:s(?:eason)?\s*\d+|第\s*[\d零一二三四五六七八九十百两]+\s*季)[\s._-]*(?:ep?\s*(\d+)|第\s*(\d+)\s*[集话回])`,
+);
+
 function seasonScopedEpisodeNumber(title) {
-  const match = stripEpisodePlatform(title).match(/(?:(?<![a-z])s(?:eason)?\s*\d+|第\s*[\d零一二三四五六七八九十百两]+\s*季)[\s._-]*(?:ep?\s*(\d+)|第\s*(\d+)\s*[集话回])/i);
+  const match = stripEpisodePlatform(title).match(SEASON_SCOPED_EPISODE_PATTERN);
   return match ? Number(match[1] ?? match[2]) : null;
 }
 
@@ -2837,10 +2850,16 @@ function cleanSeriesFileTitle(title, year) {
   return base || title;
 }
 
+const SERIES_FILE_EPISODE_PATTERN = createCompatRegExp(
+  String.raw`^(.+?)(?:[.\s_]+|(?<=\S)-|(?<=[)）]))S(\d+)E(\d+)`,
+  'i',
+  String.raw`^(.+?)[.\s_-]+S(\d+)E(\d+)`,
+);
+
 export async function extractTitleSeasonEpisode(cleanFileName) {
   // Emby 可能传入完整路径；自动匹配只处理最后一级真实文件名。
   const fileName = String(cleanFileName || '').split(/[\\/]/).pop().trim();
-  const regex = /^(.+?)(?:[.\s_]+|(?<=\S)-|(?<=[)）]))S(\d+)E(\d+)/i;
+  const regex = SERIES_FILE_EPISODE_PATTERN;
   const match = fileName.match(regex);
 
   let title, season, episode, year;
@@ -3000,9 +3019,29 @@ function stripMatchReleaseYear(title, year) {
     .replace(new RegExp(`(?:[（(]\\s*${year}\\s*[)）]|[.\\s]${year})$`), '').trim();
 }
 
-const COMPATIBILITY_SEASON_PATTERN = /第\s*([0-9零一二三四五六七八九十百千壹贰貳叁參肆伍陆陸柒捌玖拾佰仟]+)\s*[季期部]|(?<![a-z0-9])(?:s(?:eason)?|part)\s*(\d+)(?=$|[^a-z0-9]|e(?:p(?:isode)?)?\s*\d)|(?<![a-z0-9])(\d+)(?:st|nd|rd|th)\s*season(?![a-z0-9])|([\u2160-\u217B])/gi;
-const COMPATIBILITY_EPISODE_SEASON_PATTERN = new RegExp(COMPATIBILITY_SEASON_PATTERN.source.replace('[季期部]', '季'), 'gi');
-const COMPATIBILITY_EXCLUDED_SERIES_PATTERN = /(?<![A-Za-z])(?:movie|film|ova|oad|spin[- ]?off)(?![A-Za-z])|剧场版|劇場版|电影|電影|特别篇|特別篇|特别版|特別版|外传|外傳|番外/i;
+const COMPATIBILITY_SEASON_SOURCE = String.raw`第\s*([0-9零一二三四五六七八九十百千壹贰貳叁參肆伍陆陸柒捌玖拾佰仟]+)\s*[季期部]|(?<![a-z0-9])(?:s(?:eason)?|part)\s*(\d+)(?=$|[^a-z0-9]|e(?:p(?:isode)?)?\s*\d)|(?<![a-z0-9])(\d+)(?:st|nd|rd|th)\s*season(?![a-z0-9])|([\u2160-\u217B])`;
+const COMPATIBILITY_SEASON_FALLBACK_SOURCE = String.raw`第\s*([0-9零一二三四五六七八九十百千壹贰貳叁參肆伍陆陸柒捌玖拾佰仟]+)\s*[季期部]|(?:s(?:eason)?|part)\s*(\d+)(?=$|[^a-z0-9]|e(?:p(?:isode)?)?\s*\d)|(\d+)(?:st|nd|rd|th)\s*season(?![a-z0-9])|([\u2160-\u217B])`;
+const COMPATIBILITY_SEASON_PATTERN = createCompatRegExp(COMPATIBILITY_SEASON_SOURCE, 'gi', COMPATIBILITY_SEASON_FALLBACK_SOURCE);
+const COMPATIBILITY_EPISODE_SEASON_PATTERN = createCompatRegExp(
+  COMPATIBILITY_SEASON_SOURCE.replace('[季期部]', '季'),
+  'gi',
+  COMPATIBILITY_SEASON_FALLBACK_SOURCE.replace('[季期部]', '季'),
+);
+const COMPATIBILITY_EXCLUDED_SERIES_PATTERN = createCompatRegExp(
+  String.raw`(?<![A-Za-z])(?:movie|film|ova|oad|spin[- ]?off)(?![A-Za-z])|剧场版|劇場版|电影|電影|特别篇|特別篇|特别版|特別版|外传|外傳|番外`,
+  'i',
+  String.raw`(?:movie|film|ova|oad|spin[- ]?off)(?![A-Za-z])|剧场版|劇場版|电影|電影|特别篇|特別篇|特别版|特別版|外传|外傳|番外`,
+);
+const COMPATIBILITY_EXPLICIT_EPISODE_PATTERN = createCompatRegExp(
+  String.raw`(?<![a-z])(?:episode|ep|e)\s*([0-9]+)`,
+  'i',
+  String.raw`(?:episode|ep|e)\s*([0-9]+)`,
+);
+const COMPATIBILITY_NUMERIC_SUFFIX_PATTERN = createCompatRegExp(
+  String.raw`(?<!\d)(\d{1,2})$|([一二三四五六七八九十壹贰叁肆伍陆柒捌玖拾]+)$`,
+  '',
+  String.raw`(\d{1,2})$|([一二三四五六七八九十壹贰叁肆伍陆柒捌玖拾]+)$`,
+);
 
 function compatibilitySeasonNumber(chinese, numeric, ordinal, roman) {
   if (roman) {
@@ -3014,7 +3053,7 @@ function compatibilitySeasonNumber(chinese, numeric, ordinal, roman) {
 
 function extractCompatibilityEpisodeNumber(title) {
   const clean = stripEpisodePlatform(title ?? '').replace(COMPATIBILITY_EPISODE_SEASON_PATTERN, ' ');
-  const explicit = clean.match(/(?<![a-z])(?:episode|ep|e)\s*([0-9]+)/i) || clean.match(/第\s*([0-9]+)\s*[集话回期]/);
+  const explicit = clean.match(COMPATIBILITY_EXPLICIT_EPISODE_PATTERN) || clean.match(/第\s*([0-9]+)\s*[集话回期]/);
   return explicit ? Number(explicit[1]) : extractEpisodeNumberFromTitle(clean, true);
 }
 
@@ -3066,7 +3105,7 @@ function matchesYearCompatibilityTitle(anime, queryKey, season, year, allowImpli
     });
     let baseKey = normalizeTitleForMatch(base).toLowerCase();
     if (!hasExplicitSeason && key !== queryKey) {
-      const suffix = baseKey.match(/(?<!\d)(\d{1,2})$|([一二三四五六七八九十壹贰叁肆伍陆柒捌玖拾]+)$/);
+      const suffix = baseKey.match(COMPATIBILITY_NUMERIC_SUFFIX_PATTERN);
       if (suffix && baseKey.slice(0, suffix.index) === queryKey) {
         const suffixSeason = convertChineseNumber(suffix[0]);
         if (suffixSeason > 0) {

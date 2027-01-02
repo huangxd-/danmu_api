@@ -24,7 +24,16 @@ if (!gistId) {
 }
 
 const rawBase = `https://gist.githubusercontent.com/${owner}/${gistId}/raw`;
-const readme = `# danmu_api 插件（Forward / Loon）
+const bunArtifacts = [
+  'danmu-api-linux-x64-baseline',
+  'danmu-api-linux-arm64',
+  'danmu-api-linux-x64-musl-baseline',
+  'danmu-api-linux-arm64-musl',
+  'danmu-api-windows-x64-baseline.exe',
+  'danmu-api-darwin-x64-baseline',
+  'danmu-api-darwin-arm64',
+];
+const readme = `# danmu_api 插件与 Bun 产物
 
 本 Gist 由 GitHub Actions 在 [danmu_api](https://github.com/huangxd-/danmu_api) 的 \`main\` 分支有新提交（含合入）后自动构建并更新，请勿手动编辑，手动改动会被下一次构建覆盖。
 
@@ -46,11 +55,18 @@ ${rawBase}/danmu-loon.plugin
 
 安装后请在插件参数里修改 \`token\` 默认值并设置 \`adminToken\`；使用方式（MITM、网络共享、播放器地址等）见 danmu_api 仓库 README 的 Loon 节。
 
+## Bun 单文件（占位）
+
+以下文件名与 PR #634 的七平台构建产物保持一致。当前仅发布占位文件，请勿直接运行；正式构建接入后将同步更新。
+
+${bunArtifacts.map(name => `- \`${name}\`：${rawBase}/${name}`).join('\n')}
+
 ## 文件说明
 
 - \`logvar-danmu.js\`：Forward 插件产物
 - \`danmu-loon.js\`：Loon 插件脚本本体
 - \`danmu-loon.plugin\`：Loon 插件壳子（引用上面的脚本地址）
+- \`danmu-api-*\`：Bun 七平台构建占位文件
 - \`README.md\`：本说明
 `;
 
@@ -58,6 +74,7 @@ const files = [
   ['logvar-danmu.js', () => fs.readFileSync('dist/logvar-danmu.js', 'utf8')],
   ['danmu-loon.js', () => fs.readFileSync('dist/danmu-loon.js', 'utf8')],
   ['danmu-loon.plugin', () => fs.readFileSync('dist/danmu-loon.plugin', 'utf8')],
+  ...bunArtifacts.map(name => [name, () => fs.readFileSync(`dist/${name}`, 'utf8')]),
   ['README.md', () => readme],
 ];
 
