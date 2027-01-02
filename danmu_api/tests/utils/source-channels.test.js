@@ -25,6 +25,15 @@ test('resolveSourceChannels 按用户配置顺序并去重', () => {
   assert.deepEqual(resolveSourceChannels('tencent'), DEFAULT_SOURCE_CHANNELS.tencent);
 });
 
+test('resolveSourceChannels bilibili 默认顺序为 web_wbi、app、web，creator 仅显式配置时启用', () => {
+  Globals.init({});
+  assert.deepEqual(resolveSourceChannels('bilibili'), ['web_wbi', 'web']);
+  Globals.init({ BILIBILI_ACCESS_KEY: 'k', BILIBILI_COOKIE: 'SESSDATA=abc' });
+  assert.deepEqual(resolveSourceChannels('bilibili'), ['web_wbi', 'app', 'web']);
+  Globals.init({ SOURCE_CHANNELS: 'bilibili:web_wbi,creator', BILIBILI_COOKIE: 'SESSDATA=abc' });
+  assert.deepEqual(resolveSourceChannels('bilibili'), ['web_wbi', 'creator']);
+});
+
 test('resolveSourceChannels 需要登录态的通道仅在 Cookie 含 SESSDATA 时启用', () => {
   Globals.init({ SOURCE_CHANNELS: 'bilibili:creator,web' });
   assert.deepEqual(resolveSourceChannels('bilibili'), ['web']);
@@ -72,7 +81,7 @@ test('runChannelFallback 空数组视为成功响应，异常或无响应才回�
 test('resolveSourceChannels 忽略未知通道且凭据门控失败时回退默认通道', () => {
   Globals.init({ SOURCE_CHANNELS: 'aiyifan:weeb;bilibili:app' });
   assert.deepEqual(resolveSourceChannels('aiyifan'), ['app', 'web']);
-  assert.deepEqual(resolveSourceChannels('bilibili'), ['web']);
+  assert.deepEqual(resolveSourceChannels('bilibili'), ['web_wbi', 'web']);
 });
 
 test('runChannelFallback 兼容字符串 label 参数', async () => {

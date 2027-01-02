@@ -16,6 +16,7 @@ import { searchBangumiData } from '../utils/bangumi-data-util.js';
 import { resolveSourceChannels, runChannelFallback, parseChannelJson, assertChannelSuccess } from '../utils/source-channels.js';
 
 const bilibiliSegmentContext = new WeakMap();
+let wbiMixinKeyTask = null;
 
 const BILIBILI_WEB_REFERER = 'https://www.bilibili.com/';
 const BILIBILI_CREATOR_ORIGIN = 'https://member.bilibili.com';
@@ -295,6 +296,13 @@ export default class BilibiliSource extends BaseSource {
       return cache.key;
     }
 
+    if (!wbiMixinKeyTask) {
+      wbiMixinKeyTask = this._fetchWbiMixinKey().finally(() => { wbiMixinKeyTask = null; });
+    }
+    return wbiMixinKeyTask;
+  }
+
+  async _fetchWbiMixinKey() {
     log("info", "[bilibili] WBI mixin key 已过期或不存在，正在获取新的...");
 
     try {
@@ -329,8 +337,7 @@ export default class BilibiliSource extends BaseSource {
         .join('')
         .substring(0, 32);
 
-      cache.key = mixinKey;
-      cache.timestamp = now;
+      BilibiliSource.WBI_MIXIN_KEY_CACHE = { key: mixinKey, timestamp: Math.floor(Date.now() / 1000) };
 
       log("info", "[bilibili] 成功获取新的 WBI mixin key");
       return mixinKey;
@@ -360,6 +367,13 @@ export default class BilibiliSource extends BaseSource {
 
     signedParams.w_rid = wRid;
     return signedParams;
+  }
+
+  async _buildWbiSegmentUrl(params) {
+    const signed = this._getWbiSignedParams(params, await this._getWbiMixinKey());
+    return `https://api.bilibili.com/x/v2/dm/wbi/web/seg.so?${Object.keys(signed)
+      .map(key => `${encodeURIComponent(key)}=${encodeURIComponent(signed[key])}`)
+      .join('&')}`;
   }
 
   /**
@@ -1593,32 +1607,52 @@ export default class BilibiliSource extends BaseSource {
     };
 
     const ctx = bilibiliSegmentContext.get(segment);
+    const accessKey = String(globals.bilibiliAccessKey || '').trim();
     if (!ctx) {
-      const rawUrl = segment.url.split('#')[0];
-      const appAccessKey = segment.channel === 'app' ? String(globals.bilibiliAccessKey || '').trim() : '';
-      const requestUrl = appAccessKey
-        ? `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}access_key=${encodeURIComponent(appAccessKey)}`
-        : rawUrl;
-      const response = await httpGet(requestUrl, {
+      const urlParams = Object.fromEntries(urlObj.searchParams);
+      delete urlParams.sign;
+      delete urlParams.w_rid;
+      const hasSegmentParams = Boolean(urlParams.oid && urlParams.segment_index);
+      const request = (requestUrl) => httpGet(requestUrl, {
         headers: {
-          "User-Agent": BILIBILI_WEB_USER_AGENT,
+          "User-Agent": segment.channel === 'app' ? "Mozilla/5.0 Android" : BILIBILI_WEB_USER_AGENT,
           "Referer": BILIBILI_WEB_REFERER,
           "Cookie": globals.bilibliCookie
         },
         base64Data: true,
         retries: 1,
       });
-      return await parsePayload(response);
+      if (segment.channel === 'app' && accessKey && hasSegmentParams) {
+        return await parsePayload(await request(this._buildAppSegmentUrl(urlParams, accessKey)));
+      }
+      if (segment.channel === 'app' && !accessKey) {
+        log("warn", `[bilibili] 未配置 BILIBILI_ACCESS_KEY，app 分段按原地址请求`);
+      }
+      if (segment.channel === 'web_wbi' && hasSegmentParams) {
+        try {
+          return await parsePayload(await request(await this._buildWbiSegmentUrl(urlParams)));
+        } catch (error) {
+          log("warn", `[bilibili] web_wbi 分段失败，回退 web: ${error?.message || error}`);
+        }
+      }
+      return await parsePayload(await request(segment.url.split('#')[0]));
     }
 
-    const accessKey = String(globals.bilibiliAccessKey || '').trim();
-    const buildUrl = (channel) => channel === 'app'
-      ? `https://api.bilibili.com/x/v2/dm/list/seg.so?type=1&oid=${ctx.cid}${ctx.aid ? `&pid=${ctx.aid}` : ''}&segment_index=${ctx.index}&access_key=${encodeURIComponent(accessKey)}`
-      : `https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=${ctx.cid}${ctx.aid ? `&pid=${ctx.aid}` : ''}&segment_index=${ctx.index}`;
+    const segmentParams = {
+      type: 1,
+      oid: ctx.cid,
+      ...(ctx.aid ? { pid: ctx.aid } : {}),
+      segment_index: ctx.index,
+    };
+    const buildUrl = async (channel) => {
+      if (channel === 'app') return this._buildAppSegmentUrl(segmentParams, accessKey);
+      if (channel === 'web_wbi') return await this._buildWbiSegmentUrl(segmentParams);
+      return `https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=${ctx.cid}${ctx.aid ? `&pid=${ctx.aid}` : ''}&segment_index=${ctx.index}`;
+    };
 
     const fetchChannel = (channel) => async () => {
       if (channel === 'app' && !accessKey) throw new Error('缺少 BILIBILI_ACCESS_KEY');
-      const response = await httpGet(buildUrl(channel), {
+      const response = await httpGet(await buildUrl(channel), {
         headers: {
           "User-Agent": channel === 'app'
             ? "Mozilla/5.0 Android"
@@ -1633,6 +1667,7 @@ export default class BilibiliSource extends BaseSource {
     };
 
     const { result } = await runChannelFallback("bilibili", {
+      web_wbi: fetchChannel("web_wbi"),
       web: fetchChannel("web"),
       app: fetchChannel("app"),
     }, { label: `cid=${ctx.cid} index=${ctx.index}`, throwOnError: true });
@@ -1670,6 +1705,34 @@ export default class BilibiliSource extends BaseSource {
       .replace(/%20/g, '+');
   }
 
+  _stringifyAppParams(params) {
+    return Object.keys(params)
+      .sort()
+      .map(k => `${k}=${this._javaUrlEncode(String(params[k]))}`)
+      .join('&');
+  }
+
+  _signAppParams(params) {
+    return md5(this._stringifyAppParams(params) + BilibiliSource.APP_SEC);
+  }
+
+  // seg.so 仅在 platform=android 时校验 access_key，缺失则按匿名返回
+  _buildAppSignedQuery(params) {
+    const signed = {
+      ...params,
+      mobi_app: 'android',
+      platform: 'android',
+      build: '8140200',
+      ts: Math.floor(Date.now() / 1000),
+      appkey: BilibiliSource.APP_KEY,
+    };
+    return `${this._stringifyAppParams(signed)}&sign=${this._signAppParams(signed)}`;
+  }
+
+  _buildAppSegmentUrl(params, accessKey) {
+    return `https://api.bilibili.com/x/v2/dm/list/seg.so?${this._buildAppSignedQuery({ ...params, access_key: accessKey })}`;
+  }
+
   // 港澳台代理搜索请求
   async _searchOverseaRequest(keyword, appType, webSearchType, label="Original", signal = null) {
     const rawCookie = globals.bilibliCookie || "";
@@ -1681,11 +1744,8 @@ export default class BilibiliSource extends BaseSource {
     if (akMatch) {
         log("info", `[bilibili][${label}] 检测到 Access Key，启用 APP 端接口模式 (Type: ${appType})...`);
         try {
-            const params = { keyword, type: appType, area: 'tw', mobi_app: 'android', platform: 'android', build: '8140200', ts: Math.floor(Date.now()/1000), appkey: BilibiliSource.APP_KEY, access_key: akMatch[1], disable_rcmd: 1 };
-            const qs = Object.keys(params).sort().map(k => `${k}=${this._javaUrlEncode(String(params[k]))}`).join('&');
-            const sign = md5(qs + BilibiliSource.APP_SEC);
-
-            const target = `https://app.bilibili.com/x/v2/search/type?${qs}&sign=${sign}`;
+            const params = { keyword, type: appType, area: 'tw', access_key: akMatch[1], disable_rcmd: 1 };
+            const target = `https://app.bilibili.com/x/v2/search/type?${this._buildAppSignedQuery(params)}`;
             const url = globals.makeProxyUrl(target);
 
             const data = await this._fetchAppSearchWithStream(url, { "User-Agent": "Mozilla/5.0 Android", "X-From-Biliroaming": "1.0.0" }, label, signal);
