@@ -1625,6 +1625,9 @@ export default class BilibiliSource extends BaseSource {
       if (segment.channel === 'app' && accessKey && hasSegmentParams) {
         return await parsePayload(await request(this._buildAppSegmentUrl(urlParams, accessKey)));
       }
+      if (segment.channel === 'app' && !accessKey) {
+        log("warn", `[bilibili] 未配置 BILIBILI_ACCESS_KEY，app 分段按原地址请求`);
+      }
       if (segment.channel === 'web_wbi' && hasSegmentParams) {
         try {
           return await parsePayload(await request(await this._buildWbiSegmentUrl(urlParams)));
@@ -1741,11 +1744,8 @@ export default class BilibiliSource extends BaseSource {
     if (akMatch) {
         log("info", `[bilibili][${label}] 检测到 Access Key，启用 APP 端接口模式 (Type: ${appType})...`);
         try {
-            const params = { keyword, type: appType, area: 'tw', mobi_app: 'android', platform: 'android', build: '8140200', ts: Math.floor(Date.now()/1000), appkey: BilibiliSource.APP_KEY, access_key: akMatch[1], disable_rcmd: 1 };
-            const qs = Object.keys(params).sort().map(k => `${k}=${this._javaUrlEncode(String(params[k]))}`).join('&');
-            const sign = md5(qs + BilibiliSource.APP_SEC);
-
-            const target = `https://app.bilibili.com/x/v2/search/type?${qs}&sign=${sign}`;
+            const params = { keyword, type: appType, area: 'tw', access_key: akMatch[1], disable_rcmd: 1 };
+            const target = `https://app.bilibili.com/x/v2/search/type?${this._buildAppSignedQuery(params)}`;
             const url = globals.makeProxyUrl(target);
 
             const data = await this._fetchAppSearchWithStream(url, { "User-Agent": "Mozilla/5.0 Android", "X-From-Biliroaming": "1.0.0" }, label, signal);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Globals } from '../../configs/globals.js';
+import { Globals, globals } from '../../configs/globals.js';
 import { md5 } from '../../utils/codec-util.js';
 import { withMockFetch, mockJsonResponse } from '../helpers/context.js';
 import YoukuSource, { isYoukuCdnTokenError } from '../../sources/youku.js';
@@ -683,7 +683,7 @@ test('bilibili 序列化后的 web_wbi 分段被风控时回退旧版 web 地址
   assert.equal(calls[2], 'https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=123&pid=456&segment_index=1');
 });
 
-test('bilibili 序列化后的 app 分段缺少 access_key 时保持原 URL', async () => {
+test('bilibili 序列化后的 app 分段缺少 access_key 时保持原 URL 并记录 warn', async () => {
   Globals.init({ SOURCE_CHANNELS: 'bilibili:app' });
   const source = new BilibiliSource();
   const calls = [];
@@ -698,6 +698,45 @@ test('bilibili 序列化后的 app 分段缺少 access_key 时保持原 URL', as
   }));
   assert.deepEqual(items, []);
   assert.deepEqual(calls, ['https://api.bilibili.com/x/v2/dm/list/seg.so?type=1&oid=123&pid=456&segment_index=1']);
+  assert.ok(globals.logBuffer.some(entry => entry.level === 'warn' && entry.message.includes('未配置 BILIBILI_ACCESS_KEY')));
+});
+
+test('bilibili 港澳台 App 搜索复用 APP 签名并使用 Java 风格 URL 编码', async () => {
+  const accessKey = '0123456789abcdef0123456789abcdef';
+  Globals.init({ BILIBILI_COOKIE: `SESSDATA=abc; access_key=${accessKey}`, PROXY_URL: 'bilibili@https://proxy.example' });
+  const source = new BilibiliSource();
+  const originalMakeProxyUrl = globals.makeProxyUrl;
+  globals.makeProxyUrl = (targetUrl) => targetUrl;
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(String(url));
+    return new Response(JSON.stringify({ code: 0, data: { items: [] } }), { headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    await withMockFetch(fetchImpl, () => source._searchOverseaRequest('测试 视频', 7, '', 'Original'));
+  } finally {
+    globals.makeProxyUrl = originalMakeProxyUrl;
+  }
+  assert.equal(calls.length, 1);
+  const url = new URL(calls[0]);
+  assert.equal(`${url.origin}${url.pathname}`, 'https://app.bilibili.com/x/v2/search/type');
+  const pairs = url.search.slice(1).split('&');
+  const unsigned = pairs.filter(pair => !pair.startsWith('sign='));
+  const params = Object.fromEntries(url.searchParams);
+  assert.deepEqual(Object.keys(params).sort(), [
+    'access_key', 'appkey', 'area', 'build', 'disable_rcmd', 'keyword', 'mobi_app', 'platform', 'sign', 'ts', 'type',
+  ]);
+  assert.equal(params.access_key, accessKey);
+  assert.equal(params.appkey, BilibiliSource.APP_KEY);
+  assert.equal(params.area, 'tw');
+  assert.equal(params.build, '8140200');
+  assert.equal(params.disable_rcmd, '1');
+  assert.equal(params.mobi_app, 'android');
+  assert.equal(params.platform, 'android');
+  assert.equal(params.type, '7');
+  assert.ok(Math.abs(Number(params.ts) - Math.floor(Date.now() / 1000)) < 5, `ts 应为当前时间: ${params.ts}`);
+  assert.ok(unsigned.includes(`keyword=${encodeURIComponent('测试 视频').replace(/%20/g, '+')}`));
+  assert.equal(url.searchParams.get('sign'), md5(unsigned.slice().sort().join('&') + BilibiliSource.APP_SEC));
 });
 
 test('iqiyi .br 通道无数据时按整集回退重建 .z 分片，不混用 60s/300s 粒度', async () => {
