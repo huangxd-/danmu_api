@@ -1,4 +1,4 @@
-import { jsonResponse } from './http-util.js';
+import { httpGet, jsonResponse } from './http-util.js';
 import { log } from './log-util.js';
 import { globals } from '../configs/globals.js';
 import { HandlerFactory } from '../configs/handlers/handler-factory.js';
@@ -93,6 +93,31 @@ function parseExpiresFromCookie(cookie) {
   return Math.floor(Date.now() / 1000) + (30 * 24 * 60 * 60);
 }
 
+// B站 Cookie 相关请求（扫码 generate/poll、nav 校验）的平台门控分发：
+// 仅 Shadowrocket 走 httpGet——插件版裸 fetch 靠垫片桥接且带 binary-mode，
+// Shadowrocket webview 下实测挂死整实例，httpGet 是各源已真机验证的路径。
+// Loon/Node/其他部署保持原裸 fetch 路径与原错误分支，行为不变。
+// globals.deployPlatform 由 worker 入口设置：插件传 loon/shadowrocket，
+// Node 传 node，云部署为各自平台名。
+function isShadowrocketPlatform() {
+  return String(globals.deployPlatform || '').toLowerCase() === 'shadowrocket';
+}
+
+// 返回 { viaHttpGet, data, headers }（Shadowrocket，data 为已解析 JSON）
+// 或 { viaHttpGet: false, response }（其他部署，调用方按原代码处理 Response）。
+async function biliGet(url, headers, fetchInit = {}) {
+  if (isShadowrocketPlatform()) {
+    const { data, headers: responseHeaders } = await httpGet(url, {
+      headers,
+      timeout: 10000,
+      bypassCache: true,
+    });
+    return { viaHttpGet: true, data, headers: responseHeaders };
+  }
+  const response = await fetch(url, { ...fetchInit, headers });
+  return { viaHttpGet: false, response };
+}
+
 /**
  * 验证 Cookie 有效性
  */
@@ -107,33 +132,42 @@ async function verifyCookieValidity(cookie) {
   }
 
   try {
-    const response = await fetch('https://api.bilibili.com/x/web-interface/nav', {
-      method: 'GET',
-      headers: {
-        'Cookie': cookie,
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        'Referer': 'https://www.bilibili.com/',
-        'Origin': 'https://www.bilibili.com',
-        'Accept': 'application/json, text/plain, */*',
-        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8'
-      }
-    });
-
-    // 非 2xx 直接报错（B站有时会返回风控页/HTML）
-    if (!response.ok) {
-      const text = await response.text().catch(() => '');
-      return {
-        isValid: false,
-        error: `验证请求失败：HTTP ${response.status}${text ? ' - ' + text.slice(0, 80) : ''}`
-      };
-    }
+    const result = await biliGet('https://api.bilibili.com/x/web-interface/nav', {
+      'Cookie': cookie,
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      'Referer': 'https://www.bilibili.com/',
+      'Origin': 'https://www.bilibili.com',
+      'Accept': 'application/json, text/plain, */*',
+      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8'
+    }, { method: 'GET' });
 
     let data;
-    try {
-      data = await response.json();
-    } catch (e) {
-      const text = await response.text().catch(() => '');
-      return { isValid: false, error: `验证响应解析失败：${text ? text.slice(0, 80) : e.message}` };
+    if (result.viaHttpGet) {
+      // Shadowrocket httpGet 非 2xx 直接抛错进 catch；data 为已解析 JSON，
+      // 解析失败时为原文字符串。
+      data = result.data;
+      if (!data || typeof data !== 'object') {
+        const text = typeof data === 'string' ? data : '';
+        return { isValid: false, error: `验证响应解析失败：${text ? text.slice(0, 80) : '响应为空'}` };
+      }
+    } else {
+      const response = result.response;
+
+      // 非 2xx 直接报错（B站有时会返回风控页/HTML）
+      if (!response.ok) {
+        const text = await response.text().catch(() => '');
+        return {
+          isValid: false,
+          error: `验证请求失败：HTTP ${response.status}${text ? ' - ' + text.slice(0, 80) : ''}`
+        };
+      }
+
+      try {
+        data = await response.json();
+      } catch (e) {
+        const text = await response.text().catch(() => '');
+        return { isValid: false, error: `验证响应解析失败：${text ? text.slice(0, 80) : e.message}` };
+      }
     }
 
     // 登录成功
@@ -239,22 +273,35 @@ export async function handleCookieVerify(request) {
   }
 }
 
+const BILI_QR_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  'Referer': 'https://www.bilibili.com/'
+};
+
+// 错误文本可能内嵌完整 URL（含 qrcode_key），进日志前统一脱敏
+function redactQrSecrets(text) {
+  return String(text || '').replace(/qrcode_key=[^&\s'")]+/g, 'qrcode_key=***');
+}
+
 /**
  * 生成二维码
+ *
+ * 请求经 biliGet 平台门控：仅 Shadowrocket 走 httpGet（裸 fetch 垫片在
+ * 其 webview 下实测挂死整实例），Loon/Node/其他部署保持原裸 fetch。
  */
 export async function handleQRGenerate() {
+  const viaShadowrocket = isShadowrocketPlatform();
+  if (viaShadowrocket) log('info', '[cookie] 开始生成 Bilibili 登录二维码');
   try {
-    const response = await fetch('https://passport.bilibili.com/x/passport-login/web/qrcode/generate', {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        'Referer': 'https://www.bilibili.com/'
-      }
-    });
+    const result = await biliGet(
+      'https://passport.bilibili.com/x/passport-login/web/qrcode/generate',
+      BILI_QR_HEADERS
+    );
+    const data = result.viaHttpGet ? result.data : await result.response.json();
 
-    const data = await response.json();
-
-    if (data.code !== 0) {
-      return jsonResponse({ success: false, message: data.message || '生成二维码失败' }, 500);
+    if (result.viaHttpGet ? (data?.code !== 0 || !data?.data?.qrcode_key) : data.code !== 0) {
+      if (viaShadowrocket) log('error', `[cookie] 生成二维码失败: code=${data?.code ?? 'unknown'}`);
+      return jsonResponse({ success: false, message: data?.message || '生成二维码失败' }, 500);
     }
 
     // 记录会话
@@ -263,17 +310,24 @@ export async function handleQRGenerate() {
       status: 'generated'
     });
 
+    if (viaShadowrocket) log('info', '[cookie] 二维码生成成功，等待扫码');
     return jsonResponse({
       success: true,
       data: data.data
     });
   } catch (error) {
-    return jsonResponse({ success: false, message: error.message }, 500);
+    if (!viaShadowrocket) {
+      return jsonResponse({ success: false, message: error.message }, 500);
+    }
+    log('error', `[cookie] 生成二维码请求失败: ${redactQrSecrets(error.message)}`);
+    return jsonResponse({ success: false, message: redactQrSecrets(error.message) }, 500);
   }
 }
 
 /**
  * 从响应头 Set-Cookie 提取登录所需 Cookie
+ *
+ * 非 Shadowrocket 裸 fetch 路径的原实现，保持不变。
  */
 function extractLoginCookieFromResponse(response) {
   const cookieMap = new Map();
@@ -324,10 +378,75 @@ function extractLoginCookieFromResponse(response) {
 }
 
 /**
+ * 从 httpGet 返回的 headers 普通对象提取登录所需 Cookie
+ *
+ * 仅 Shadowrocket 路径使用：插件版 httpGet headers 为小写键普通对象，
+ * 多条 set-cookie 以换行合并（宿主也可能逗号合并）。
+ */
+function extractLoginCookieFromHeaders(headers) {
+  const cookieMap = new Map();
+  const LOGIN_COOKIE_NAMES = new Set(['SESSDATA', 'bili_jct', 'DedeUserID', 'DedeUserID__ckMd5', 'sid']);
+
+  let setCookies = [];
+  try {
+    if (headers && typeof headers.getSetCookie === 'function') {
+      setCookies = headers.getSetCookie() || [];
+    } else if (headers && typeof headers.get === 'function') {
+      const sc = headers.get('set-cookie');
+      if (sc) setCookies = [sc];
+    } else if (headers && typeof headers === 'object') {
+      const key = Object.keys(headers).find(k => k.toLowerCase() === 'set-cookie');
+      const sc = key ? headers[key] : null;
+      if (Array.isArray(sc)) setCookies = sc;
+      else if (sc) setCookies = [String(sc)];
+    }
+  } catch (_) {
+    setCookies = [];
+  }
+
+  // 先按换行/逗号（后跟 name=）拆多条合并，再逐段解析 name=value，
+  // 只收登录所需字段，Domain/Path/Expires 等属性段自动忽略；
+  // 这样服务端 ';' 合并成一条时也能把后面的 bili_jct 等一并收齐。
+  for (const sc of setCookies) {
+    if (!sc || typeof sc !== 'string') continue;
+    for (const piece of sc.split(/\n|,(?=\s*[A-Za-z0-9_]+=)/)) {
+      for (const segment of piece.split(';')) {
+        const idx = segment.indexOf('=');
+        if (idx <= 0) continue;
+        const name = segment.slice(0, idx).trim();
+        if (!LOGIN_COOKIE_NAMES.has(name)) continue;
+        const value = segment.slice(idx + 1).trim();
+        if (value) cookieMap.set(name, value);
+      }
+    }
+  }
+
+  const sess = cookieMap.get('SESSDATA');
+  const biliJct = cookieMap.get('bili_jct');
+  const dede = cookieMap.get('DedeUserID');
+  const dedeMd5 = cookieMap.get('DedeUserID__ckMd5');
+  const sid = cookieMap.get('sid');
+
+  if (!sess) {
+    return null;
+  }
+
+  // 组装 Cookie（最小可用集合 + 常见字段）
+  const parts = [`SESSDATA=${sess}`];
+  if (biliJct) parts.push(`bili_jct=${biliJct}`);
+  if (dede) parts.push(`DedeUserID=${dede}`);
+  if (dedeMd5) parts.push(`DedeUserID__ckMd5=${dedeMd5}`);
+  if (sid) parts.push(`sid=${sid}`);
+
+  return parts.join('; ');
+}
+
+/**
  * 检查二维码扫描状态
  */
 export async function handleQRCheck(request) {
   let qrcodeKey = null;
+  const viaShadowrocket = isShadowrocketPlatform();
   try {
     const body = await request.json();
     qrcodeKey = body.qrcodeKey || body.qrcode_key;
@@ -336,23 +455,24 @@ export async function handleQRCheck(request) {
       return jsonResponse({ success: false, message: '缺少qrcodeKey参数' }, 400);
     }
 
-    const response = await fetch(
-      `https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=${qrcodeKey}`,
-      {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-          'Referer': 'https://www.bilibili.com/'
-        }
-      }
+    // Shadowrocket 路径对 qrcode_key 编码且插件版 httpGet 日志自带脱敏；
+    // 非 Shadowrocket 保持原裸 fetch URL 拼法不变。
+    const poll = await biliGet(
+      viaShadowrocket
+        ? `https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=${encodeURIComponent(qrcodeKey)}`
+        : `https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=${qrcodeKey}`,
+      BILI_QR_HEADERS
     );
+    const data = poll.viaHttpGet ? poll.data : await poll.response.json();
 
-    const data = await response.json();
     let cookie = null;
 
     // 登录成功
     if (data?.data?.code === 0) {
       // 优先从 Set-Cookie 里拿
-      cookie = extractLoginCookieFromResponse(response);
+      cookie = poll.viaHttpGet
+        ? extractLoginCookieFromHeaders(poll.headers)
+        : extractLoginCookieFromResponse(poll.response);
 
       // 兜底：极少数情况下可能从 url 参数拿到（保留旧逻辑）
       if (!cookie && data?.data?.url) {
@@ -387,9 +507,20 @@ export async function handleQRCheck(request) {
       result.data.cookie = cookie;
     }
 
+    // 仅 Shadowrocket 打扫码状态日志；轮询等待态（86101）不打避免刷屏
+    if (viaShadowrocket && data?.data?.code === 0) {
+      log('info', `[cookie] 扫码登录成功，Cookie ${cookie ? '已提取' : '提取失败'}`);
+    } else if (viaShadowrocket && data?.data?.code !== 86101 && data?.data?.code !== 86090) {
+      log('info', `[cookie] 扫码状态 code=${data?.data?.code ?? 'unknown'}`);
+    }
+
     return jsonResponse(result);
   } catch (error) {
-    return jsonResponse({ success: false, message: error.message }, 500);
+    if (!viaShadowrocket) {
+      return jsonResponse({ success: false, message: error.message }, 500);
+    }
+    log('error', `[cookie] 检查扫码状态失败: ${redactQrSecrets(error.message)}`);
+    return jsonResponse({ success: false, message: redactQrSecrets(error.message) }, 500);
   } finally {
     // 检查完成后清理会话记录，防止长期运行后内存累积
     if (qrcodeKey) {

@@ -14,7 +14,10 @@
     "build-forward-widget:debug": "node build-forward-widget.js --debug",
     "build-loon-plugin": "node build-loon-plugin.js",
     "build-loon-plugin:debug": "node build-loon-plugin.js --debug",
-    "build-loon-plugin:no-ui": "node build-loon-plugin.js --no-ui"
+    "build-loon-plugin:no-ui": "node build-loon-plugin.js --no-ui",
+    "build-shadowrocket-module": "node build-shadowrocket-module.js",
+    "build-shadowrocket-module:debug": "node build-shadowrocket-module.js --debug",
+    "build-shadowrocket-module:no-ui": "node build-shadowrocket-module.js --no-ui"
   },
   "author": "",
   "license": "ISC",

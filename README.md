@@ -18,7 +18,7 @@ LogVar 弹幕 API 服务器
 
 ---
 
-一个人人都能部署的基于 js 的弹幕 API 服务器，支持爱优腾芒哔咪人韩巴狐乐西埋帆红弹幕直接获取，兼容弹弹play的搜索、详情查询和弹幕获取接口规范，并提供日志记录，支持vercel/netlify/edgeone/cloudflare/docker/hf/forward/rex/loon等部署方式，不用提前下载弹幕，没有nas或小鸡也能一键部署。
+一个人人都能部署的基于 js 的弹幕 API 服务器，支持爱优腾芒哔咪人韩巴狐乐西埋帆红弹幕直接获取，兼容弹弹play的搜索、详情查询和弹幕获取接口规范，并提供日志记录，支持vercel/netlify/edgeone/cloudflare/docker/hf/forward/rex/loon/shadowrocket等部署方式，不用提前下载弹幕，没有nas或小鸡也能一键部署。
 
 本项目仅为个人学习爱好开发，代码开源。如有任何侵权行为，请联系本人删除。
 
@@ -35,6 +35,7 @@ LogVar 弹幕 API 服务器
 - 插件
   - [Forward/Rex](#forwardrex-真机调试)
   - [Loon](#loon-插件)
+  - [Shadowrocket](#shadowrocket-小火箭模块)
   - [Bun 单文件](#bun-单文件)
 - Docker
   - [使用 Docker 运行](#使用-docker-运行)
@@ -103,7 +104,7 @@ LogVar 弹幕 API 服务器
   - Redis 分布式缓存支持，包括本地redis和upstash redis（可选）
   - 配置 Redis 可持久化原有查询信息和永久收藏；弹幕缓存可通过 `COMMENT_CACHE_PERSIST` 写入 Redis 或本地二级缓存，搜索结果仍只保存在实例内存中
   - 本地和Docker部署支持实时保存缓存到文件（挂载.cache目录即可）
-- **部署支持**：支持本地运行、Docker 容器化、Vercel 一键部署、Netlify 一键部署、EdgeOne Makers 一键部署、Cloudflare 一键部署、Hugging Face Spaces部署、Docker 一键启动、Forward/Rex 插件一键安装和 Loon 插件一键安装。
+- **部署支持**：支持本地运行、Docker 容器化、Vercel 一键部署、Netlify 一键部署、EdgeOne Makers 一键部署、Cloudflare 一键部署、Hugging Face Spaces部署、Docker 一键启动、Forward/Rex 插件一键安装、Loon 插件一键安装和 Shadowrocket 模块安装。
 - **续季首播年份兼容**：`POST /api/v2/match` 默认兼容 Plex / Sonarr 等文件名沿用整部剧首播年份的情况，例如 `Classroom of the Elite (2017) - S03E01` 对应第三季 `(2024)`。仅在原匹配流程全部失败后尝试，要求剧名或别名一致、季号一致、目标集有明确集号，且候选年份晚于文件名年份。支持 `S03`、`Season 3`、`3rd Season`、`第三季`、Unicode 罗马数字等季号；主标题与别名的明确季号有冲突时拒绝补偿，普通别名中的数字不作为季号。分集本身标明其他季或多个冲突季号时也会排除，不把重复平台链接或综艺上中下期当作新集。类型或标题中的电影、剧场版、特别篇、外传等标记不能借基础别名绕过；请求本身是“电影少女”等完整剧名且候选一致时不按标题关键词误排除。英文名需要源提供对应别名或使用现有中文翻译功能。不增加搜索或 AI 调用，也不会替换已有命中结果。
   - 多个不同年份的合格候选仍返回未匹配，确认歧义后立即停止扫描；接口详情中的候选数是停止前确认的数量，不代表全部结果。同一年份的多个源按现有平台和手动优选规则选择。补偿仅对目标季集生效，不扩展跨季顺延，不作用于第一季、显式季集映射目标或当前季有手动集数偏移的请求。歧义场景可通过 `AUTO_MATCH_MAPPING_TABLE` 指定目标剧名、年份和季集；年份不是作品唯一标识，单个新版候选或同年同名的不同版本仍不能完全排除误匹配。
 - **媒体库剧集文件名**：`POST /api/v2/match` 在中文翻译和源搜索之前，清理 `Title (2019) - S01E01`、`Title（2019） S01E01`、`Title - S01E01` 的末尾年份和独立分隔符。年份仍作为匹配条件保留；`The Office (US)`、`Dr. Stone`、`Spider-Man`、`86` 等剧名内容不删除，多年份歧义不猜测，电影和原点号命名不改。翻译关闭或失败时同样用干净标题搜索；`TITLE_NOISE_FILTER` 仍在翻译后执行。
@@ -183,6 +184,7 @@ node --test danmu_api/tests/utils/merge-util.test.js
 node --test danmu_api/tests/manual/live-source-checks.js  # 真实联网，手工执行
 npm run build-forward-widget              # dist/logvar-danmu.js
 npm run build-loon-plugin                # dist/danmu-loon.js + danmu-loon.plugin
+npm run build-shadowrocket-module        # dist/danmu-shadowrocket.js + danmu-shadowrocket.module
 npm run test:rex-jsc                     # macOS；离线模拟 JavaScriptCore
 npm run test:rex-jsc:live -- --env-file config/.env --report /tmp/rex-jsc-live.json
 ```
@@ -221,7 +223,7 @@ GET http://127.0.0.1:9321/87654321/api/logs
 
 [![一键安装到 Loon](https://img.shields.io/badge/%E4%B8%80%E9%94%AE%E5%AE%89%E8%A3%85-Loon-0A84FF?style=for-the-badge)](https://www.nsloon.com/openloon/import?plugin=https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/danmu-loon.plugin)
 
-与 Forward 相同路线：`build-loon-plugin.js` 用 esbuild 直接打包原代码，构建期把 HTTP、持久化、handler 等模块替换为 `loon/` 下的 Loon 版实现，生成可在 Loon 中运行的插件。假域名 `danmu.loon` 的请求被脚本拦截，调用方把代理指向 iPhone 的 Loon 代理（需开启网络共享与 MITM 选项）后访问 `http://danmu.loon/<token>/` 即可，SenPlayer 等播放器同理。
+与 Forward 相同路线：`build-loon-plugin.js` 用 esbuild 直接打包原代码，构建期把 HTTP、持久化、handler 等模块替换为 `plugin/` 下的插件版实现（Loon 与 Shadowrocket 共用同一适配层），生成可在 Loon 中运行的插件。假域名 `danmu.loon` 的请求被脚本拦截，调用方把代理指向 iPhone 的 Loon 代理（需开启网络共享与 MITM 选项）后访问 `http://danmu.loon/<token>/` 即可，SenPlayer 等播放器同理。
 
 ```bash
 npm run build-loon-plugin            # dist/danmu-loon.js + dist/danmu-loon.plugin
@@ -232,7 +234,7 @@ node build-loon-plugin.js --script-url <脚本托管地址>   # 插件壳子引�
 
 发布版由 GitHub Actions 在 `main` 更新后自动构建并上传到分发 Gist，Loon 中直接用此地址添加插件（壳子内引用同 Gist 的脚本，更新后自动拉取新版）：`https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/danmu-loon.plugin`
 
-插件参数：`token`（API 路径 token，强烈建议改掉默认值）、`adminToken`（管理 UI 与配置写入所需，留空则管理功能不可用）、`sources`（启用源，留空与 Docker 一致、默认 `douban,360,renren,hanjutv` 4 源；想多开在参数或管理 UI 里加，vod/custom/tmdb 还需另行配置上游或密钥）。管理 UI 在 `http://danmu.loon/<adminToken>`（根路径亦可）；健康检查 `GET /ping`。收藏定时刷新由插件内每 6 小时的 cron 脚本执行到期项。
+插件参数：`token`（API 路径 token，强烈建议改掉默认值）、`adminToken`（管理 UI 与配置写入所需，留空则管理功能不可用）、`sources`（启用源，留空与 Docker 一致、默认 `douban,360,renren,hanjutv` 4 源；想多开在参数或管理 UI 里加，vod/custom/tmdb 还需另行配置上游或密钥）。管理 UI 在 `http://danmu.loon/<adminToken>`（根路径亦可）；健康检查 `GET /ping`。收藏定时刷新由插件内每 6 小时的 cron 脚本执行到期项。注意管理 UI 保存的设置（env 覆盖）优先于插件参数，改插件 token/sources 前先确认管理 UI 里没存旧值。
 
 使用方式：Loon 侧需开启 MITM（插件已声明 hostname `danmu.loon`）与脚本开关。本机播放器 API 地址填 `http://danmu.loon/<token>`（http 非 https，假域名无证书）。其他设备（局域网或 Tailscale）需先在 Loon 开启网络共享及共享里的 MITM 选项，设备把 HTTP 代理指向 iPhone 的局域网/Tailscale IP:7222 后访问同一地址；建议用 PAC 只把 `danmu.loon` 导向手机、其余直连，避免全部流量绕手机。手机需在线且 Loon 运行，锁屏久了脚本可能被系统回收、偶发几秒无响应。
 
@@ -240,7 +242,7 @@ node build-loon-plugin.js --script-url <脚本托管地址>   # 插件壳子引�
 
 裁剪（Loon 脚本环境无文件系统与长驻进程）：Redis/Upstash/本地 Redis 与多实例共享、部署运维、Bangumi-Data 数据集、dan-any Full（WASM）与二进制导出格式（`bili.pb` 等，请求时明确报错不回退 JSON）、实时日志推送、代理服务、SSRF 的 DNS 解析与 IP 固定、服务端限流/IP 黑名单、gzip/zlib/brotli 压缩的本地弹幕文件解析。
 
-search/match 软截止（Loon 版专属，固定预算不可配置）：search 总预算 15 秒、match 总预算 20 秒、单源 search 截止 8 秒、单源分集处理截止 7 秒。超预算的慢源被舍弃、快源结果先交卷（可能漏慢源同名结果，如 dandan/maiduidui 在部分网络下会被舍弃）；预算内 HTTP 不重试、单次超时压到剩余预算。搜索/弹幕缓存默认与 Docker 一致为 3 分钟（`SEARCH_CACHE_MINUTES`/`COMMENT_CACHE_MINUTES` 可改）并跨脚本调用落 `$persistentStore`，热搜直接命中；有源被舍弃时新缓存有效期最多压到约 5 分钟。单次调用可用 `?loon_sources=bilibili,tencent` 临时覆盖启用源（单源排查用）；`GET /<token>/api/debug/loon-http-log` 返回上一请求的脱敏 HTTP 诊断与单源截止事件。
+search/match 软截止（Loon 版专属，固定预算不可配置）：search 总预算 15 秒、match 总预算 20 秒、单源 search 截止 8 秒、单源分集处理截止 7 秒。超预算的慢源被舍弃、快源结果先交卷（可能漏慢源同名结果，如 dandan/maiduidui 在部分网络下会被舍弃）；预算内 HTTP 不重试、单次超时压到剩余预算。搜索/弹幕缓存默认与 Docker 一致为 3 分钟（`SEARCH_CACHE_MINUTES`/`COMMENT_CACHE_MINUTES` 可改）并跨脚本调用落 `$persistentStore`，热搜直接命中；有源被舍弃时新缓存有效期最多压到约 5 分钟。单次调用可用 `?loon_sources=bilibili,tencent` 临时覆盖启用源（单源排查用）。
 
 降级与已知限制：
 
@@ -252,6 +254,27 @@ search/match 软截止（Loon 版专属，固定预算不可配置）：search �
 - 宿主无真 AsyncLocalStorage，上下文隔离是单槽位近似：并发源的日志归属、追踪记录可能串台（不影响弹幕结果本身）。
 - 本地弹幕存储无并发索引锁：同一时刻并发上传/删除可能互相覆盖索引，单用户顺序操作无此问题。
 - 带 UI 构建约 1.9MB、无 UI 约 1.3MB，真机解析耗时与内存需实测；大弹幕响应经代理/Tailscale 传输可能较慢。
+
+## Shadowrocket 小火箭模块
+
+与 Loon 相同路线、共用同一份核心代码与 `plugin/` 适配层：`build-shadowrocket-module.js`（`build-plugin.js --target shadowrocket`）用 esbuild 直接打包原代码，生成可在 Shadowrocket 中运行的模块。假域名 `danmu.shadowrocket` 的请求被脚本拦截生成响应，本机播放器访问 `http://danmu.shadowrocket/<token>/` 即可，SenPlayer 等播放器同理。
+
+```bash
+npm run build-shadowrocket-module            # dist/danmu-shadowrocket.js + dist/danmu-shadowrocket.module
+npm run build-shadowrocket-module:no-ui      # 不含管理 UI，体积更小，API 不受影响
+npm run build-shadowrocket-module:debug      # 未压缩版，便于排查
+node build-shadowrocket-module.js --script-url <脚本托管地址>   # 模块壳子引用远程脚本（自动更新）
+```
+
+发布版将由 GitHub Actions 在 `main` 更新后自动构建并上传到分发 Gist，Shadowrocket 中直接用此地址添加模块（壳子内引用同 Gist 的脚本，更新后自动拉取新版）：`https://gist.githubusercontent.com/huangxd-/efef37c0c3d7962d44fc02926e911362/raw/danmu-shadowrocket.module`（该地址在 Shadowrocket 构建合入 `main` 且 workflow 增加构建步骤后生效；真机验证阶段请使用测试 Gist 地址。）
+
+模块参数（在模块「编辑参数」里改，需 Shadowrocket 2.2.65+ 的模块参数支持）：`token`（API 路径 token，强烈建议改掉默认值，只用字母数字）、`adminToken`（管理 UI 与配置写入所需，留空则管理功能不可用）、`sources`（启用源，留空与 Docker 一致、默认 `douban,360,renren,hanjutv` 4 源；想多开逗号分隔如 `bilibili,tencent,iqiyi,youku`）。脚本引擎写死 `webview`（真机实测 `jsc` 在大弹幕集会被 iOS 网络扩展内存上限杀掉，`webview` 同集可用）；弹幕默认不限，上限可在管理 UI 用现有 `DANMU_LIMIT`（单位千条）设置。管理 UI 在 `http://danmu.shadowrocket/<adminToken>`；健康检查 `GET http://danmu.shadowrocket/ping`（返回 platform、version、构建标记 `build`（版本号+构建提交短 SHA，本地构建为 `版本号+dev`，与模块壳子 script-path 的 `?v=` 一致），可确认真机跑的产物版本）。收藏定时刷新由模块内每 6 小时的 cron 脚本执行到期项。注意管理 UI 保存的设置（env 覆盖）优先于模块参数，改模块 token/sources 前先确认管理 UI 里没存旧值。
+
+使用方式：Shadowrocket 侧需开启 HTTPS 解密（MITM，模块已声明 hostname `danmu.shadowrocket` 并写入 `[Host]` 与 DIRECT 规则，证书需已安装并信任）与脚本开关。本机播放器 API 地址填 `http://danmu.shadowrocket/<token>`（http 非 https，假域名无证书）。手机需在线且 Shadowrocket 运行。
+
+保留与裁剪与 Loon 版一致（全部源、search/match/bangumi/comment、ASS/XML/JSON 与 dan-any Lite 文本格式、管理 UI 改配置落 `$persistentStore`、收藏、本地弹幕、Cookie 与 B 站扫码；裁剪 Redis/多实例、部署运维、Bangumi-Data、dan-any Full 与二进制导出格式、代理/SSRF 固定/服务端限流）。search/match 软截止同 Loon 版（search 15 秒、match 20 秒、单源 search 8 秒、单源分集处理 7 秒）；单次调用可用 `?plugin_sources=bilibili,tencent`（兼容 `?loon_sources=`）临时覆盖启用源。脚本日志带 `[danmu-shadowrocket] checkpoint` 检查点（启动构建标记、请求路径、状态、耗时、落盘成败）。
+
+内存与已知限制：iOS 网络扩展进程有内存上限（无官方数字），大弹幕集的分片下载/解压/解析是峰值所在。Shadowrocket 版脚本引擎写死 `webview`（内存不挤 NE 上限、真机大弹幕集可用；`jsc` 在大弹幕集可能被内存杀），`$httpClient` 并发不限、与 Loon 版一致（腾讯分片默认 100 并发）；弹幕默认不限（`DANMU_LIMIT=0`），在管理 UI 设置 `DANMU_LIMIT>0` 后腾讯源边下边采样（每段下载后立即按段配额等间隔采样再累积，累积量级接近上限而非全量），且不持久化二级弹幕缓存（全量序列化本身即峰值，旧缓存会被清理）；其他源采样仍在分片解析之后、只能缩小响应不能消除解析峰值，超大集仍可能被系统杀掉或转圈，可在管理 UI 降低 `DANMU_LIMIT`，或改用 Loon 版/服务端部署。B 站扫码与 Cookie 校验已真机验证可用（generate/poll/nav 仅 Shadowrocket 平台门控走 httpGet 而非裸 fetch 垫片，Loon/Node 保持原裸 fetch 路径）；`$persistentStore` 容量、GBK 编码还原、`auto-redirect=false` 与 cron 真机触发仍待真机验证；SSRF 只做主机字符串校验，不要把插件版当作与 Node 版等价的安全边界。
 
 ## Bun 单文件
 

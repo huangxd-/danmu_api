@@ -1,4 +1,4 @@
-// dan-any Lite 路径共享纯函数：服务端 dan-any.js 与 Loon 版 loon/dan-any.js 共用，
+// dan-any Lite 路径共享纯函数：服务端 dan-any.js 与 插件版 plugin/dan-any.js 共用，
 // 改记录映射/ASS 参数/XML 清洗只改这里，不再两处同步。
 import { log } from './log-util.js';
 

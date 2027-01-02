@@ -4,7 +4,7 @@ dotenv.config();
 import test from 'node:test';
 import assert from 'node:assert';
 import { Globals, globals } from '../../configs/globals.js';
-import TencentSource from '../../sources/tencent.js';
+import TencentSource, { tencentSegmentSampleQuota, sampleSegmentDanmu } from '../../sources/tencent.js';
 import { withMockFetch } from '../helpers/context.js';
 
 const VID = 'c4102g9a01t';
@@ -515,4 +515,24 @@ test('tencent json 分片缺少 barrage_list 时抛出错误并回退 pb 通道'
   assert.equal(items[0].content, 'PB弹幕');
   assert.ok(calls.some(target => target.includes('/barrage/app/segment/')), 'JSON 畸形时应尝试 PB 备用通道');
   Globals.init({});
+});
+
+test('tencent 边下边采样配额仅 shadowrocket 且 DANMU_LIMIT>0 时生效', () => {
+  // 90 段、上限 3 千条：配额 = ceil(3000*1.5/90) = 50/段，累积约 4500
+  assert.strictEqual(tencentSegmentSampleQuota(90, 3, 'shadowrocket'), 50);
+  assert.strictEqual(tencentSegmentSampleQuota(12, 3, 'shadowrocket'), 375);
+  assert.strictEqual(tencentSegmentSampleQuota(90, 0, 'shadowrocket'), 0, 'DANMU_LIMIT=0 不采样');
+  assert.strictEqual(tencentSegmentSampleQuota(90, 3, 'loon'), 0, 'Loon 不采样');
+  assert.strictEqual(tencentSegmentSampleQuota(90, 3, 'node'), 0, '服务端不采样');
+  assert.strictEqual(tencentSegmentSampleQuota(90, undefined, 'shadowrocket'), 0);
+});
+
+test('tencent 分段等间隔采样保留时序覆盖', () => {
+  const items = Array.from({ length: 1000 }, (_, i) => i);
+  const sampled = sampleSegmentDanmu(items, 50);
+  assert.strictEqual(sampled.length, 50);
+  assert.strictEqual(sampled[0], 0);
+  assert.ok(sampled[49] >= 960 && sampled[49] < 1000, '末尾应覆盖到段尾附近');
+  assert.strictEqual(sampleSegmentDanmu(items, 0), items, '配额 0 原样返回');
+  assert.strictEqual(sampleSegmentDanmu(items.slice(0, 10), 50).length, 10, '不足配额不裁');
 });

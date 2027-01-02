@@ -1,0 +1,726 @@
+// 插件产物（Loon / Shadowrocket 共用 plugin/ 适配层）：Node vm mock 宿主
+// （$request/$done/$httpClient/$persistentStore/$argument）跑双平台 bundle，
+// 验证 ping、token、管理 UI、search→comment 链路（含 XML/ASS/二进制格式）、
+// env 持久化、cron、--no-ui、Shadowrocket descriptor/参数/缺失全局冷路径。
+import test from 'node:test';
+import assert from 'node:assert';
+import vm from 'node:vm';
+import fs from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+
+const repoRoot = new URL('../../', import.meta.url);
+
+function build(args = [], script = 'build-loon-plugin.js') {
+  execFileSync(process.execPath, [script, ...args], {
+    cwd: repoRoot,
+    timeout: 60000,
+    stdio: 'pipe',
+  });
+}
+
+const COMMENTS = [{ p: '1,1,16777215', m: '插件构建回归测试' }];
+
+function makeHttpClient(requests, urls = []) {
+  const handler = (options, callback) => {
+    const request = new URL(options.url);
+    requests.push(request.pathname);
+    urls.push(options.url);
+    const reply = data => callback(null, { status: 200, headers: { 'content-type': 'application/json' } }, JSON.stringify(data));
+    if (request.hostname === 'passport.bilibili.com') {
+      reply({ code: 0, data: { url: 'https://example.invalid/qr', qrcode_key: 'testkey' } });
+      return;
+    }
+    if (request.hostname.includes('bilibili.com')) {
+      // 慢源模拟：永不回调，靠 Loon 单源软截止放弃等待
+      return;
+    }
+    if (request.origin !== 'https://loon.test') {
+      callback(new Error(`unexpected upstream: ${options.url}`));
+      return;
+    }
+    if (request.pathname === '/api/v2/search/anime') {
+      reply({ animes: [{
+        animeId: 9001,
+        bangumiId: '9001',
+        animeTitle: '插件构建测试',
+        startDate: '2026-01-01',
+        type: 'tvseries',
+        typeDescription: 'TV',
+      }] });
+    } else if (request.pathname === '/api/v2/bangumi/9001') {
+      reply({ bangumi: { episodes: [{
+        episodeId: 900101,
+        episodeTitle: '第1集',
+        episodeNumber: '1',
+      }] } });
+    } else if (request.pathname === '/api/v2/comment/900101') {
+      reply({ comments: COMMENTS });
+    } else {
+      callback(new Error(`unexpected upstream path: ${request.pathname}`));
+    }
+  };
+  return { get: handler, post: handler, put: handler, patch: handler, delete: handler };
+}
+
+// 每次调用一个全新 vm context（模拟 Loon 脚本冷启动），
+// persistentStore 的 Map 可跨调用共享以验证落盘。
+async function runBundle(bundle, { request = null, argument = {}, argumentRaw = null, store = new Map(), requests = [], urls = [], timerScale = 1, omitGlobals = false, logs = null, filename = 'danmu-plugin.js', httpClient = null } = {}) {
+  let doneArg;
+  let doneCount = 0;
+  const context = vm.createContext({
+    // Loon 宿主自带这些原生全局；omitGlobals 时不注入，验证 Shadowrocket
+    // JSC 条件 polyfill 的冷路径（未缓存 search/comment）
+    ...(omitGlobals ? {} : {
+      URL, URLSearchParams, TextEncoder, TextDecoder, Headers, Response, Request,
+      AbortController, AbortSignal, Blob, File, FormData, Buffer, btoa, atob,
+      structuredClone, queueMicrotask, crypto: globalThis.crypto,
+    }),
+    console: {
+      log: (...args) => { if (logs) logs.push(args.join(' ')); },
+      info() {}, warn() {}, error() {}, debug() {},
+    },
+    // timerScale>1 时宿主计时器加速，固定预算的软截止可在测试里快速触发
+    setTimeout: (fn, ms, ...args) => setTimeout(fn, Math.max(0, (ms || 0) / timerScale), ...args),
+    clearTimeout,
+    $argument: argumentRaw ?? {
+      token: 'testtoken',
+      adminToken: 'admintoken',
+      sources: 'custom',
+      CUSTOM_SOURCE_API_URL: 'https://loon.test',
+      ...argument,
+    },
+    $persistentStore: {
+      read: key => (store.has(key) ? store.get(key) : null),
+      write: (value, key) => {
+        if (value === undefined) store.delete(key);
+        else store.set(key, value);
+        return true;
+      },
+    },
+    // 模拟宿主自带原生 fetch 但调用即失败（真机 Load failed）：垫片必须覆盖它
+    fetch: () => Promise.reject(new Error('Load failed')),
+    $httpClient: httpClient || makeHttpClient(requests, urls),
+    $done: arg => { doneCount++; doneArg = arg; },
+    ...(request ? { $request: request } : {}),
+  });
+  new vm.Script(bundle, { filename }).runInContext(context, { timeout: 10000 });
+  const deadline = Date.now() + 15000;
+  while (doneCount === 0 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.strictEqual(doneCount, 1, '$done 应恰好调用一次');
+  return doneArg;
+}
+
+const get = url => ({ url, method: 'GET', headers: {} });
+
+test('Loon bundle: ping, token, UI and search-to-comment flow', async () => {
+  build();
+  const bundle = await fs.readFile(new URL('../../dist/danmu-loon.js', import.meta.url), 'utf8');
+  // 构建标记双平台统一自动生成（版本号+短SHA，本地 dev）：壳子 script
+  // 引用带 ?v= 强制拉新版，bundle 内 checkpoint 标记同口径
+  const loonDescriptor = await fs.readFile(new URL('../../dist/danmu-loon.plugin', import.meta.url), 'utf8');
+  assert.match(loonDescriptor, /script\("danmu-loon\.js\?v=\d+\.\d+\.\d+\+(?:dev|[0-9a-f]{7})"/);
+  assert.match(bundle, /\d+\.\d+\.\d+\+(?:dev|[0-9a-f]{7})/);
+  const store = new Map();
+  const requests = [];
+
+  const ping = await runBundle(bundle, { request: get('http://danmu.loon/ping'), store, requests });
+  assert.strictEqual(ping.response.status, 200);
+  const loonPing = JSON.parse(ping.response.body);
+  assert.strictEqual(loonPing.platform, 'loon');
+  // Loon ping 保持原形状：无 Shadowrocket 的 build 字段、无 lastRun
+  assert.ok(!('build' in loonPing) && !('lastRun' in loonPing), ping.response.body);
+
+  const wrongToken = await runBundle(bundle, {
+    request: get('http://danmu.loon/wrongtoken/api/v2/search/anime?keyword=x'),
+    store, requests,
+  });
+  assert.strictEqual(wrongToken.response.status, 401);
+
+  const ui = await runBundle(bundle, { request: get('http://danmu.loon/admintoken/admin'), store, requests });
+  assert.strictEqual(ui.response.status, 200);
+  assert.match(ui.response.body, /<html/i);
+  // loon 为本地持久化平台：UI 配置检查应与 node 同等放行，
+  // 不得要求 DEPLOY_PLATFROM_PROJECT/TOKEN；本地弹幕不得误判云端
+  assert.match(ui.response.body, /\['node', 'loon', 'shadowrocket'\]\.includes\(deployPlatform\.toLowerCase\(\)\)/);
+  assert.match(ui.response.body, /localDanmuIsCloud = false/);
+
+  const urls = [];
+  const search = await runBundle(bundle, {
+    request: get(`http://danmu.loon/testtoken/api/v2/search/anime?keyword=${encodeURIComponent('插件构建测试')}`),
+    store, requests, urls,
+  });
+  // 上游 URL 的已编码关键词不得被二次编码（%E6 -> %25E6 会让上游收到乱码）
+  assert.ok(urls.some(url => url.includes(encodeURIComponent('插件构建测试'))), urls.join(' '));
+  assert.ok(!urls.some(url => url.includes('%25E6')), urls.join(' '));
+  assert.strictEqual(search.response.status, 200, search.response.body);
+  const searchData = JSON.parse(search.response.body);
+  assert.strictEqual(searchData.success, true);
+  assert.ok(searchData.animes.length >= 1);
+  const animeId = searchData.animes[0].animeId;
+
+  const bangumi = await runBundle(bundle, {
+    request: get(`http://danmu.loon/testtoken/api/v2/bangumi/${animeId}`),
+    store, requests,
+  });
+  assert.strictEqual(bangumi.response.status, 200, bangumi.response.body);
+  const episodeId = JSON.parse(bangumi.response.body).bangumi.episodes[0].episodeId;
+
+  const comment = await runBundle(bundle, {
+    request: get(`http://danmu.loon/testtoken/api/v2/comment/${episodeId}`),
+    store, requests,
+  });
+  assert.strictEqual(comment.response.status, 200, comment.response.body);
+  const commentData = JSON.parse(comment.response.body);
+  assert.strictEqual(commentData.comments[0].m, COMMENTS[0].m);
+
+  const xml = await runBundle(bundle, {
+    request: get(`http://danmu.loon/testtoken/api/v2/comment/${episodeId}?format=xml`),
+    store, requests,
+  });
+  assert.strictEqual(xml.response.status, 200, xml.response.body);
+  assert.match(xml.response.body, /<d p=/);
+
+  const ass = await runBundle(bundle, {
+    request: get(`http://danmu.loon/testtoken/api/v2/comment/${episodeId}?format=ass`),
+    store, requests,
+  });
+  assert.strictEqual(ass.response.status, 200, ass.response.body);
+  assert.match(ass.response.body, /\[Script Info\]/);
+
+  const binary = await runBundle(bundle, {
+    request: get(`http://danmu.loon/testtoken/api/v2/comment/${episodeId}?format=bili.pb`),
+    store, requests,
+  });
+  assert.notStrictEqual(binary.response.status, 200, '二进制格式应明确报错而非回退 JSON');
+  assert.match(binary.response.body, /二进制|Loon/);
+
+  const qr = await runBundle(bundle, {
+    request: {
+      url: 'http://danmu.loon/admintoken/api/cookie/qr/generate',
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    },
+    store, requests,
+  });
+  assert.strictEqual(qr.response.status, 200, qr.response.body);
+  assert.strictEqual(JSON.parse(qr.response.body).success, true, '扫码生成应走 $httpClient 桥而非宿主原生 fetch');
+
+  assert.ok(requests.includes('/api/v2/search/anime'));
+  assert.ok(requests.includes('/api/v2/comment/900101'));
+  assert.ok(![...store.keys()].some(key => key.endsWith(':lastRun')), [...store.keys()].join(','));
+});
+
+test('Loon bundle: slow source soft deadline and hot search cache', async () => {
+  const bundle = await fs.readFile(new URL('../../dist/danmu-loon.js', import.meta.url), 'utf8');
+  const store = new Map();
+  const requests = [];
+  const argument = { sources: 'custom,bilibili' };
+  const url = `http://danmu.loon/testtoken/api/v2/search/anime?keyword=${encodeURIComponent('插件构建测试')}`;
+
+  const startedAt = Date.now();
+  const search = await runBundle(bundle, { request: get(url), store, requests, argument, timerScale: 10 });
+  const coldMs = Date.now() - startedAt;
+  assert.strictEqual(search.response.status, 200, search.response.body);
+  assert.ok(JSON.parse(search.response.body).animes.length >= 1, '快源结果应保留');
+  assert.ok(coldMs < 4000, `慢源不应拖过预算（计时缩放 10 倍），实际 ${coldMs}ms`);
+
+  // debug 诊断端点已删除：请求应回 404，且不落诊断存储键
+  for (const debugPath of ['plugin-http-log', 'loon-http-log']) {
+    const debug = await runBundle(bundle, {
+      request: get(`http://danmu.loon/testtoken/api/debug/${debugPath}`),
+      store, requests, argument,
+    });
+    assert.strictEqual(debug.response.status, 404, `${debugPath} 应已删除: ${debug.response.body}`);
+  }
+  assert.ok(![...store.keys()].some(key => key.includes('http-log')), [...store.keys()].join(','));
+  assert.ok(!bundle.includes('persistHttpDiagnostics'), '产物不应残留诊断落盘');
+
+  const upstreamSearches = requests.filter(path => path === '/api/v2/search/anime').length;
+  const hotStartedAt = Date.now();
+  const hot = await runBundle(bundle, { request: get(url), store, requests, argument });
+  assert.strictEqual(hot.response.status, 200, hot.response.body);
+  assert.ok(JSON.parse(hot.response.body).animes.length >= 1);
+  assert.ok(Date.now() - hotStartedAt < 3000, '热搜应走跨调用 searchCache');
+  assert.strictEqual(
+    requests.filter(path => path === '/api/v2/search/anime').length,
+    upstreamSearches,
+    '热搜不应再打上游 search',
+  );
+});
+
+test('Loon bundle: search cache is scoped to source set, fresh-install defaults match Docker', async () => {
+  const bundle = await fs.readFile(new URL('../../dist/danmu-loon.js', import.meta.url), 'utf8');
+  const store = new Map();
+  const requests = [];
+  const keyword = encodeURIComponent('插件构建测试');
+  const base = `http://danmu.loon/testtoken/api/v2/search/anime?keyword=${keyword}`;
+  const argument = {};
+
+  const first = await runBundle(bundle, { request: get(base), store, requests, argument });
+  assert.strictEqual(first.response.status, 200, first.response.body);
+  const upstreamAfterFirst = requests.filter(path => path === '/api/v2/search/anime').length;
+  assert.ok(upstreamAfterFirst >= 1);
+
+  // 同源集合热搜走缓存
+  const hot = await runBundle(bundle, { request: get(base), store, requests, argument });
+  assert.strictEqual(hot.response.status, 200, hot.response.body);
+  assert.strictEqual(requests.filter(path => path === '/api/v2/search/anime').length, upstreamAfterFirst);
+
+  // 换源集合（loon_sources 隔离）不得命中旧源集合的缓存冒充结果，必须重新上游搜索
+  const isolated = await runBundle(bundle, {
+    request: get(`${base}&loon_sources=custom,bilibili,custom`),
+    store, requests, argument, timerScale: 10,
+  });
+  assert.strictEqual(isolated.response.status, 200, isolated.response.body);
+  assert.ok(
+    requests.filter(path => path === '/api/v2/search/anime').length > upstreamAfterFirst,
+    '源集合变化后应重新搜索而非命中旧缓存',
+  );
+
+  // 初装默认与 Docker 一致：sources 留空且无 UI 覆盖时用服务端默认 4 源，
+  // 搜索/弹幕缓存 3 分钟、VOD 超时 10000（envs.js 代码默认值，不注入覆盖）
+  const unwrap = value => (value && typeof value === 'object' && 'value' in value ? value.value : value);
+  const freshStore = new Map();
+  const config = await runBundle(bundle, {
+    request: get('http://danmu.loon/admintoken/api/config'),
+    store: freshStore,
+    argument: { sources: '' },
+  });
+  assert.strictEqual(config.response.status, 200, config.response.body);
+  const freshEnvs = JSON.parse(config.response.body).envs;
+  assert.deepStrictEqual(unwrap(freshEnvs.SOURCE_ORDER), ['douban', '360', 'renren', 'hanjutv'],
+    `留空应为 Docker 默认 4 源，实际 ${JSON.stringify(freshEnvs.SOURCE_ORDER)}`);
+  assert.strictEqual(Number(unwrap(freshEnvs.SEARCH_CACHE_MINUTES)), 3);
+  assert.strictEqual(Number(unwrap(freshEnvs.COMMENT_CACHE_MINUTES)), 3);
+  assert.strictEqual(Number(unwrap(freshEnvs.VOD_REQUEST_TIMEOUT)), 10000);
+  assert.ok(!Object.keys(freshEnvs).some(key => key.startsWith('LOON_')),
+    '软截止预算已写死，配置里不应再有 LOON_* 预算项');
+
+  // 已保存配置仍优先于默认：插件参数 sources 覆盖默认源集合
+  const paramConfig = await runBundle(bundle, {
+    request: get('http://danmu.loon/admintoken/api/config'),
+    store: new Map(),
+    argument: { sources: 'iqiyi,tencent' },
+  });
+  assert.deepStrictEqual(unwrap(JSON.parse(paramConfig.response.body).envs.SOURCE_ORDER), ['iqiyi', 'tencent']);
+
+  // 管理 UI 保存的 env 覆盖优先于默认与插件参数
+  const setCache = await runBundle(bundle, {
+    request: {
+      url: 'http://danmu.loon/admintoken/api/env/set',
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ key: 'SEARCH_CACHE_MINUTES', value: '45' }),
+    },
+    store: freshStore,
+    argument: { sources: '', SEARCH_CACHE_MINUTES: '30' },
+  });
+  assert.strictEqual(setCache.response.status, 200, setCache.response.body);
+  const savedConfig = await runBundle(bundle, {
+    request: get('http://danmu.loon/admintoken/api/config'),
+    store: freshStore,
+    argument: { sources: '', SEARCH_CACHE_MINUTES: '30' },
+  });
+  assert.strictEqual(Number(unwrap(JSON.parse(savedConfig.response.body).envs.SEARCH_CACHE_MINUTES)), 45,
+    '已保存 env 覆盖应优先于 Docker 默认');
+});
+
+test('Loon bundle: env override persists across invocations, cron completes', async () => {
+  const bundle = await fs.readFile(new URL('../../dist/danmu-loon.js', import.meta.url), 'utf8');
+  const store = new Map();
+
+  const setEnv = await runBundle(bundle, {
+    request: {
+      url: 'http://danmu.loon/admintoken/api/env/set',
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ key: 'DANMU_OFFSET', value: '3' }),
+    },
+    store,
+  });
+  assert.strictEqual(setEnv.response.status, 200, setEnv.response.body);
+  assert.ok([...store.keys()].some(key => key.includes('env')), 'env 覆盖应落 persistentStore');
+
+  const config = await runBundle(bundle, {
+    request: get('http://danmu.loon/admintoken/api/config'),
+    store,
+  });
+  assert.strictEqual(config.response.status, 200, config.response.body);
+  const configData = JSON.parse(config.response.body);
+  assert.strictEqual(configData.envs.deployPlatform, 'loon');
+  assert.strictEqual(String(configData.originalEnvVars.DANMU_OFFSET), '3', 'env 编辑应读回');
+
+  const deploy = await runBundle(bundle, {
+    request: { url: 'http://danmu.loon/admintoken/api/deploy', method: 'POST', headers: {}, body: '{}' },
+    store,
+  });
+  assert.strictEqual(deploy.response.status, 200, deploy.response.body);
+  assert.match(deploy.response.body, /no redeployment needed/);
+
+  const cron = await runBundle(bundle, { store });
+  assert.strictEqual(Object.keys(cron).length, 0);
+});
+
+test('Loon bundle: --no-ui build serves explicit stub and API still works', async () => {
+  build(['--no-ui']);
+  const bundle = await fs.readFile(new URL('../../dist/danmu-loon.js', import.meta.url), 'utf8');
+  const store = new Map();
+
+  const ui = await runBundle(bundle, { request: get('http://danmu.loon/admintoken/admin'), store });
+  assert.strictEqual(ui.response.status, 200);
+  assert.match(ui.response.body, /--no-ui/);
+
+  const ping = await runBundle(bundle, { request: get('http://danmu.loon/ping'), store });
+  assert.strictEqual(ping.response.status, 200);
+
+  // 还原默认（带 UI）产物供装机
+  build();
+});
+
+test('Shadowrocket bundle: descriptor, argument string and search-to-comment flow', async () => {
+  build(['--script-url', 'https://gist.example.invalid/raw/danmu-shadowrocket.js'], 'build-shadowrocket-module.js');
+  const bundle = await fs.readFile(new URL('../../dist/danmu-shadowrocket.js', import.meta.url), 'utf8');
+  const descriptor = await fs.readFile(new URL('../../dist/danmu-shadowrocket.module', import.meta.url), 'utf8');
+
+  // descriptor 解析断言：参数声明/占位、Host、MITM append、script-path 绝对
+  // URL、argument 在脚本行末尾、pattern 只匹配假域名、cron 行完整
+  assert.match(descriptor, /#!arguments=token:87654321,adminToken:,sources:\n/);
+  assert.ok(!descriptor.includes('danmuLimit'), 'descriptor 不得再有 danmuLimit 参数');
+  assert.ok(!descriptor.includes('{{{engine}}}'), 'engine 应写死 webview、无占位');
+  assert.match(descriptor, /\[Host\]\ndanmu\.shadowrocket = 127\.0\.0\.1/);
+  assert.match(descriptor, /\[MITM\]\nhostname = %APPEND% danmu\.shadowrocket/);
+  const scriptLines = descriptor.split('\n').filter(line => line.startsWith('danmu_api'));
+  assert.strictEqual(scriptLines.length, 2);
+  for (const line of scriptLines) {
+    assert.match(line, /script-path=https:\/\/gist\.example\.invalid\/raw\/danmu-shadowrocket\.js\?v=\d+\.\d+\.\d+\+(?:dev|[0-9a-f]{7}),/);
+    assert.ok(line.trimEnd().endsWith('}"'), `argument 应在脚本行末尾: ${line}`);
+    assert.match(line, /engine=webview,/);
+    assert.match(line, /\{\{\{token\}\}\}/);
+  }
+  assert.match(scriptLines[0], /type=http-request,pattern=\^http:\/\/danmu\\\.shadowrocket\//);
+  assert.match(scriptLines[0], /requires-body=true/);
+  assert.match(scriptLines[0], /timeout=60/);
+  assert.match(scriptLines[1], /type=cron,cronexp=0 \*\/6 \* \* \*,wake-system=1,timeout=120/);
+  // 模拟宿主参数替换后 argument 应是可解析 JSON（sources 逗号不破坏结构）
+  const argumentText = scriptLines[0].slice(scriptLines[0].indexOf('argument="') + 'argument="'.length, -1)
+    .replaceAll('{{{token}}}', 'testtoken')
+    .replaceAll('{{{adminToken}}}', 'admintoken')
+    .replaceAll('{{{sources}}}', 'custom,bilibili');
+  assert.deepStrictEqual(JSON.parse(argumentText), {
+    token: 'testtoken', adminToken: 'admintoken', sources: 'custom,bilibili',
+  });
+
+  const store = new Map();
+  const requests = [];
+  const logs = [];
+  // $argument 为 JSON 字符串（Shadowrocket 形状），sources 逗号分隔
+  const argumentRaw = JSON.stringify({
+    token: 'testtoken', adminToken: 'admintoken', sources: 'custom',
+    CUSTOM_SOURCE_API_URL: 'https://loon.test',
+  });
+  const run = options => runBundle(bundle, {
+    store, requests, logs, argumentRaw, filename: 'danmu-shadowrocket.js', ...options,
+  });
+
+  const ping = await run({ request: get('http://danmu.shadowrocket/ping') });
+  assert.strictEqual(ping.response.status, 200);
+  const pingData = JSON.parse(ping.response.body);
+  assert.strictEqual(pingData.platform, 'shadowrocket');
+  assert.ok(pingData.version);
+  assert.match(pingData.build, /^\d+\.\d+\.\d+\+(?:dev|[0-9a-f]{7})$/, '构建标记应为版本号+短SHA（本地 dev）');
+  assert.ok(!('lastRun' in pingData), 'ping 不得再带 lastRun 诊断字段');
+  assert.ok(!/lastRun(?!At)|comment-segments/.test(bundle), '发布产物不得残留 lastRun 诊断代码');
+
+  const wrongToken = await run({
+    request: get('http://danmu.shadowrocket/wrongtoken/api/v2/search/anime?keyword=x'),
+  });
+  assert.strictEqual(wrongToken.response.status, 401);
+
+  const ui = await run({ request: get('http://danmu.shadowrocket/admintoken/admin') });
+  assert.strictEqual(ui.response.status, 200);
+  assert.match(ui.response.body, /<html/i);
+  assert.match(ui.response.body, /localDanmuIsCloud = false/);
+
+  const search = await run({
+    request: get(`http://danmu.shadowrocket/testtoken/api/v2/search/anime?keyword=${encodeURIComponent('插件构建测试')}`),
+  });
+  assert.strictEqual(search.response.status, 200, search.response.body);
+  const animeId = JSON.parse(search.response.body).animes[0].animeId;
+
+  const bangumi = await run({
+    request: get(`http://danmu.shadowrocket/testtoken/api/v2/bangumi/${animeId}`),
+  });
+  assert.strictEqual(bangumi.response.status, 200, bangumi.response.body);
+  const episodeId = JSON.parse(bangumi.response.body).bangumi.episodes[0].episodeId;
+
+  for (const [format, pattern] of [['json', /插件构建回归测试/], ['xml', /<d p=/], ['ass', /\[Script Info\]/]]) {
+    const comment = await run({
+      request: get(`http://danmu.shadowrocket/testtoken/api/v2/comment/${episodeId}?format=${format}`),
+    });
+    assert.strictEqual(comment.response.status, 200, comment.response.body);
+    assert.match(comment.response.body, pattern);
+  }
+  const binary = await run({
+    request: get(`http://danmu.shadowrocket/testtoken/api/v2/comment/${episodeId}?format=bili.pb`),
+  });
+  assert.notStrictEqual(binary.response.status, 200);
+  assert.match(binary.response.body, /二进制|Shadowrocket/);
+
+  // 存储前缀与日志检查点（不含 token）
+  assert.ok([...store.keys()].length > 0);
+  assert.ok([...store.keys()].every(key => key.startsWith('danmu-shadowrocket:')),
+    [...store.keys()].join(','));
+  assert.ok(logs.some(line => line.includes('[danmu-shadowrocket] checkpoint start')
+    && /build=\d+\.\d+\.\d+\+(?:dev|[0-9a-f]{7})/.test(line)), logs.join('\n'));
+  assert.ok(logs.some(line => line.includes('checkpoint done') && line.includes('status=200') && !line.includes('count=')), logs.join('\n'));
+  assert.ok(!logs.join('\n').includes('testtoken'), '日志不得含 token');
+
+  const pingAfter = await run({ request: get('http://danmu.shadowrocket/ping') });
+  assert.ok(!('lastRun' in JSON.parse(pingAfter.response.body)), 'ping 不得再带 lastRun');
+  assert.ok(![...store.keys()].some(key => key.endsWith(':lastRun')), [...store.keys()].join(','));
+
+  const cron = await run({});
+  assert.strictEqual(Object.keys(cron).length, 0);
+});
+
+test('Shadowrocket bundle: no danmuLimit/engine params, DANMU_LIMIT default 0, saved override, Docker defaults', async () => {
+  const bundle = await fs.readFile(new URL('../../dist/danmu-shadowrocket.js', import.meta.url), 'utf8');
+  const unwrap = value => (value && typeof value === 'object' && 'value' in value ? value.value : value);
+  const argumentFor = extra => JSON.stringify({
+    token: 'testtoken', adminToken: 'admintoken', sources: '',
+    CUSTOM_SOURCE_API_URL: 'https://loon.test', ...extra,
+  });
+
+  // sources 留空 = Docker 默认 4 源；DANMU_LIMIT 不由插件注入、默认 0 不限；
+  // 旧模块残留的 danmuLimit/engine 参数传入应被忽略、不报错
+  const freshStore = new Map();
+  const config = await runBundle(bundle, {
+    request: get('http://danmu.shadowrocket/admintoken/api/config'),
+    store: freshStore, argumentRaw: argumentFor({ danmuLimit: '3', engine: 'jsc' }),
+    filename: 'danmu-shadowrocket.js',
+  });
+  assert.strictEqual(config.response.status, 200, config.response.body);
+  const envs = JSON.parse(config.response.body).envs;
+  assert.deepStrictEqual(unwrap(envs.SOURCE_ORDER), ['douban', '360', 'renren', 'hanjutv']);
+  assert.strictEqual(Number(unwrap(envs.DANMU_LIMIT)), 0,
+    '旧 danmuLimit 参数应被忽略，DANMU_LIMIT 默认 0 不限');
+  assert.strictEqual(JSON.parse(config.response.body).envs.deployPlatform, 'shadowrocket');
+
+  // 管理 UI 保存 DANMU_LIMIT=5 后生效（bodyBytes 形状），旧参数仍被忽略
+  const setLimit = await runBundle(bundle, {
+    request: {
+      url: 'http://danmu.shadowrocket/admintoken/api/env/set',
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      bodyBytes: new TextEncoder().encode(JSON.stringify({ key: 'DANMU_LIMIT', value: '5' })),
+    },
+    store: freshStore, argumentRaw: argumentFor({ danmuLimit: '3', engine: 'jsc' }),
+    filename: 'danmu-shadowrocket.js',
+  });
+  assert.strictEqual(setLimit.response.status, 200, setLimit.response.body);
+  const savedConfig = await runBundle(bundle, {
+    request: get('http://danmu.shadowrocket/admintoken/api/config'),
+    store: freshStore, argumentRaw: argumentFor({ danmuLimit: '3', engine: 'jsc' }),
+    filename: 'danmu-shadowrocket.js',
+  });
+  assert.strictEqual(Number(unwrap(JSON.parse(savedConfig.response.body).envs.DANMU_LIMIT)), 5,
+    '管理 UI 已保存 DANMU_LIMIT 应生效');
+
+  // 无任何上限配置时默认不限
+  const unlimited = await runBundle(bundle, {
+    request: get('http://danmu.shadowrocket/admintoken/api/config'),
+    store: new Map(), argumentRaw: argumentFor({}),
+    filename: 'danmu-shadowrocket.js',
+  });
+  assert.strictEqual(Number(unwrap(JSON.parse(unlimited.response.body).envs.DANMU_LIMIT)), 0);
+});
+
+test('Shadowrocket bundle: missing host globals cold path via JSC polyfill', async () => {
+  const bundle = await fs.readFile(new URL('../../dist/danmu-shadowrocket.js', import.meta.url), 'utf8');
+  const store = new Map();
+  const requests = [];
+  const argumentRaw = JSON.stringify({
+    token: 'testtoken', adminToken: 'admintoken', sources: 'custom',
+    CUSTOM_SOURCE_API_URL: 'https://loon.test',
+  });
+  const run = options => runBundle(bundle, {
+    store, requests, argumentRaw, omitGlobals: true,
+    filename: 'danmu-shadowrocket.js', ...options,
+  });
+
+  const ping = await run({ request: get('http://danmu.shadowrocket/ping') });
+  assert.strictEqual(JSON.parse(ping.response.body).platform, 'shadowrocket');
+
+  // 冷路径：无缓存 search → bangumi → comment，全程靠 polyfill 全局
+  const search = await run({
+    request: get(`http://danmu.shadowrocket/testtoken/api/v2/search/anime?keyword=${encodeURIComponent('插件构建测试')}`),
+  });
+  assert.strictEqual(search.response.status, 200, search.response.body);
+  const animeId = JSON.parse(search.response.body).animes[0].animeId;
+  const bangumi = await run({
+    request: get(`http://danmu.shadowrocket/testtoken/api/v2/bangumi/${animeId}`),
+  });
+  assert.strictEqual(bangumi.response.status, 200, bangumi.response.body);
+  const episodeId = JSON.parse(bangumi.response.body).bangumi.episodes[0].episodeId;
+  const comment = await run({
+    request: get(`http://danmu.shadowrocket/testtoken/api/v2/comment/${episodeId}`),
+  });
+  assert.strictEqual(comment.response.status, 200, comment.response.body);
+  assert.strictEqual(JSON.parse(comment.response.body).comments[0].m, COMMENTS[0].m);
+
+  const ui = await run({ request: get('http://danmu.shadowrocket/admintoken/admin') });
+  assert.strictEqual(ui.response.status, 200, ui.response.body.slice(0, 200));
+});
+
+test('Shadowrocket bundle: http-probe diagnostic endpoint removed', async () => {
+  build(['--script-url', 'https://gist.example.invalid/raw/danmu-shadowrocket.js'], 'build-shadowrocket-module.js');
+  const bundle = await fs.readFile(new URL('../../dist/danmu-shadowrocket.js', import.meta.url), 'utf8');
+  assert.ok(!bundle.includes('http-probe'), '发布产物不得残留探针端点');
+  const argumentRaw = JSON.stringify({
+    token: 'testtoken', adminToken: 'admintoken', sources: 'custom',
+    CUSTOM_SOURCE_API_URL: 'https://loon.test',
+  });
+  const requests = [];
+  const probe = await runBundle(bundle, {
+    request: get('http://danmu.shadowrocket/testtoken/api/debug/http-probe?url=https%3A%2F%2Fexample.invalid%2F'),
+    argumentRaw, requests, filename: 'danmu-shadowrocket.js',
+  });
+  assert.strictEqual(probe.response.status, 404, probe.response.body);
+  assert.match(probe.response.body, /Not found/);
+  assert.strictEqual(requests.length, 0, '探针删除后不得再向任意 URL 发请求');
+});
+
+test('Shadowrocket bundle: http concurrency unlimited', async () => {
+  build(['--script-url', 'https://gist.example.invalid/raw/danmu-shadowrocket.js'], 'build-shadowrocket-module.js');
+  const bundle = await fs.readFile(new URL('../../dist/danmu-shadowrocket.js', import.meta.url), 'utf8');
+  const store = new Map();
+  const argumentRaw = JSON.stringify({
+    token: 'testtoken', adminToken: 'admintoken', sources: 'custom',
+    CUSTOM_SOURCE_API_URL: 'https://loon.test',
+  });
+  const run = options => runBundle(bundle, {
+    store, argumentRaw, filename: 'danmu-shadowrocket.js', ...options,
+  });
+
+  const ping = await run({ request: get('http://danmu.shadowrocket/ping') });
+  assert.ok(!('lastRun' in JSON.parse(ping.response.body)), 'ping 不得再带 lastRun');
+
+  const search = await run({
+    request: get(`http://danmu.shadowrocket/testtoken/api/v2/search/anime?keyword=${encodeURIComponent('插件构建测试')}`),
+  });
+  assert.strictEqual(search.response.status, 200, search.response.body);
+  const animeId = JSON.parse(search.response.body).animes[0].animeId;
+  const bangumi = await run({
+    request: get(`http://danmu.shadowrocket/testtoken/api/v2/bangumi/${animeId}`),
+  });
+  const episodeId = JSON.parse(bangumi.response.body).bangumi.episodes[0].episodeId;
+
+  const comment = await run({
+    request: get(`http://danmu.shadowrocket/testtoken/api/v2/comment/${episodeId}`),
+  });
+  assert.strictEqual(comment.response.status, 200, comment.response.body);
+  assert.ok(![...store.keys()].some(key => key.endsWith(':lastRun')), [...store.keys()].join(','));
+
+  // 并发不限流：与 Loon 一致，多源并行搜索时宿主同时在途的 $httpClient
+  // 请求峰值可超过此前 32 的排队上限（腾讯分片同走此路径）
+  let active = 0;
+  let maxActive = 0;
+  let totalCalls = 0;
+  const slowClient = {};
+  for (const method of ['get', 'post', 'put', 'patch', 'delete']) {
+    slowClient[method] = (options, callback) => {
+      totalCalls++;
+      active++;
+      maxActive = Math.max(maxActive, active);
+      setTimeout(() => {
+        active--;
+        callback(null, { status: 200, headers: { 'content-type': 'application/json' } }, '{}');
+      }, 80);
+    };
+  }
+  const manySources = 'tencent,iqiyi,youku,bilibili,imgo,migu,sohu,leshi,xigua,renren,hanjutv,bahamut,dandan,maiduidui,aiyifan,hongguo,animeko,lanerc,5dm,360';
+  await runBundle(bundle, {
+    request: get(`http://danmu.shadowrocket/testtoken/api/v2/search/anime?keyword=${encodeURIComponent('并发上限测试')}`),
+    store: new Map(),
+    argumentRaw: JSON.stringify({
+      token: 'testtoken', adminToken: 'admintoken', sources: `${manySources},${manySources}`,
+    }),
+    httpClient: slowClient,
+    filename: 'danmu-shadowrocket.js',
+  });
+  assert.ok(totalCalls > 32, `应有超过 32 个上游请求，实际 ${totalCalls}`);
+  assert.ok(maxActive > 32, `Shadowrocket 并发应不限流、峰值超过 32，实际峰值 ${maxActive}（总请求 ${totalCalls}）`);
+});
+
+test('Shadowrocket bundle: tencent streaming sample, no L2 comment cache persistence', async () => {
+  build(['--script-url', 'https://gist.example.invalid/raw/danmu-shadowrocket.js'], 'build-shadowrocket-module.js');
+  const bundle = await fs.readFile(new URL('../../dist/danmu-shadowrocket.js', import.meta.url), 'utf8');
+  const store = new Map();
+  // 种子：腾讯剧集映射（comment 按 episodeId 解析）+ 旧版遗留的 L2 弹幕缓存
+  store.set('danmu-shadowrocket:snap:episodeIds', JSON.stringify([
+    { id: 10129, url: 'https://v.qq.com/x/cover/abc123/vid123456.html', title: '【qq】 第1集' },
+  ]));
+  store.set('danmu-shadowrocket:snap:episodeNum', '10129');
+  store.set('danmu-shadowrocket:eph:comment-cache:c:legacy', JSON.stringify({ v: 1, ts: Date.now(), comments: [{ p: '1,1,1', m: '旧缓存' }] }));
+  store.set('danmu-shadowrocket:eph:comment-cache:f:legacy', JSON.stringify({ v: 1, ts: Date.now(), converted: { type: 'json', data: {} } }));
+  store.set('danmu-shadowrocket:ephemeral-index', JSON.stringify({
+    'comment-cache:c:legacy': { exp: Date.now() + 3600_000, size: 10, at: Date.now() },
+    'comment-cache:f:legacy': { exp: Date.now() + 3600_000, size: 10, at: Date.now() },
+  }));
+
+  const segmentTotal = 12;
+  const perSegment = 1000;
+  const handler = (options, callback) => {
+    const url = new URL(options.url);
+    const reply = (data, type = 'application/json') => callback(
+      null, { status: 200, headers: { 'content-type': type } },
+      typeof data === 'string' ? data : JSON.stringify(data));
+    if (url.hostname === 'v.qq.com') {
+      reply('<html><head><title>测试剧_腾讯视频</title></head></html>', 'text/html');
+    } else if (url.pathname.startsWith('/barrage/base/')) {
+      const segmentIndex = {};
+      for (let i = 0; i < segmentTotal; i++) {
+        segmentIndex[i] = { segment_name: `t/v1/${i * 30000}/${(i + 1) * 30000}`, segment_start: i * 30000 };
+      }
+      reply({ segment_index: segmentIndex });
+    } else if (url.pathname.startsWith('/barrage/segment/')) {
+      const seg = Number(url.pathname.split('/').at(-2)) / 30000;
+      reply({
+        barrage_list: Array.from({ length: perSegment }, (_, i) => ({
+          time_offset: seg * 30000 + i * 30,
+          content: `弹幕${seg}-${i}`,
+          content_style: '',
+          up_count: 0,
+        })),
+      });
+    } else {
+      callback(new Error(`unexpected upstream: ${options.url}`));
+    }
+  };
+  const httpClient = { get: handler, post: handler, put: handler, patch: handler, delete: handler };
+  // 上限由管理 UI 已保存的 DANMU_LIMIT=3 提供（sr5 起无 danmuLimit 参数，
+  // 默认 0 不采样；用户在 UI 设上限时边下边采样仍受益）
+  store.set('danmu-shadowrocket:env-overrides', JSON.stringify({ DANMU_LIMIT: '3' }));
+  const argumentRaw = JSON.stringify({
+    token: 'testtoken', adminToken: 'admintoken', sources: 'tencent',
+  });
+  const comment = await runBundle(bundle, {
+    request: get('http://danmu.shadowrocket/testtoken/api/v2/comment/10129'),
+    store, argumentRaw, httpClient, filename: 'danmu-shadowrocket.js',
+  });
+  assert.strictEqual(comment.response.status, 200, comment.response.body.slice(0, 300));
+  const comments = JSON.parse(comment.response.body).comments;
+  assert.ok(comments.length > 0 && comments.length <= 3000,
+    `边下边采样后最终应约上限 3000 条，实际 ${comments.length}`);
+
+  assert.ok(![...store.keys()].some(key => key.endsWith(':lastRun')), [...store.keys()].join(','));
+
+  // 快照不含 comment 缓存；旧 L2 遗留被清且本次不新写
+  const keys = [...store.keys()];
+  assert.ok(!keys.some(key => key.includes('snap:comment')), keys.join(','));
+  assert.ok(!keys.some(key => key.includes('comment-cache:')),
+    `Shadowrocket 不应持久化 L2 弹幕缓存: ${keys.join(',')}`);
+});

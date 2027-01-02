@@ -10,6 +10,28 @@ import { SegmentListResponse } from '../models/dandan-model.js';
 import { resolveSourceChannels, runChannelFallback } from '../utils/source-channels.js';
 import { importSourceDanAny } from '../utils/dan-any.js';
 
+
+// Shadowrocket 边下边采样：webview 堆内存上限下全部分片弹幕全量累积再走规范化/
+// dan-any 转换拷贝是峰值主因。仅当部署平台为 shadowrocket 且现有
+// DANMU_LIMIT>0 时，每段下载后立即按段配额等间隔采样再累积，配额 =
+// 上限*1000*1.5/分段数（1.5 倍余量留给屏蔽词/去重，后续 dan-any Lite
+// 仍按 DANMU_LIMIT 做最终采样，返回口径不变）。DANMU_LIMIT=0 或其他
+// 平台（服务端/Loon）返回 0 = 不采样，行为与原来完全一致。
+export function tencentSegmentSampleQuota(segmentCount, danmuLimit, deployPlatform) {
+  const limit = Number(danmuLimit) || 0;
+  if (String(deployPlatform || '').toLowerCase() !== 'shadowrocket' || limit <= 0) return 0;
+  const segments = Math.max(1, Number(segmentCount) || 1);
+  return Math.max(1, Math.ceil((limit * 1000 * 1.5) / segments));
+}
+
+export function sampleSegmentDanmu(items, quota) {
+  if (!Array.isArray(items) || !quota || items.length <= quota) return items;
+  const sampled = [];
+  const step = items.length / quota;
+  for (let i = 0; i < quota; i++) sampled.push(items[Math.floor(i * step)]);
+  return sampled;
+}
+
 const api_danmaku_segment = "https://dm.video.qq.com/barrage/segment/";
 const api_danmaku_app_segment = "https://dm.video.qq.com/barrage/app/segment/";
 
@@ -797,11 +819,20 @@ export default class TencentSource extends BaseSource {
 
     // 分批请求弹幕分片，防止长视频一次性 fan-out 数百个上游请求
     const concurrency = Math.max(1, Number(globals.tencentConcurrency) || 100);
+    const sampleQuota = tencentSegmentSampleQuota(
+      segmentList.length,
+      globals.envs?.danmuLimit ?? globals.danmuLimit,
+      globals.deployPlatform,
+    );
+    if (sampleQuota > 0) log("info", `[tencent] 边下边采样: 每段配额 ${sampleQuota} 条（${segmentList.length} 段）`);
     let contents = [];
     let fulfilledCount = 0;
     for (let batchStart = 0; batchStart < segmentList.length; batchStart += concurrency) {
       const batch = segmentList.slice(batchStart, batchStart + concurrency);
-      const batchPromises = batch.map(segment => this.getEpisodeSegmentDanmu(segment));
+      // 采样挂在每段 promise 上：allSettled 只保留采样后数组，
+      // 全量段数组随 promise 完成即可回收，不等整批下载完
+      const batchPromises = batch.map(segment => this.getEpisodeSegmentDanmu(segment)
+        .then(items => sampleSegmentDanmu(items, sampleQuota)));
       const batchResults = await Promise.allSettled(batchPromises);
 
       for (let batchIndex = 0; batchIndex < batch.length; batchIndex++) {
